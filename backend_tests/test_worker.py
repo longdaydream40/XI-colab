@@ -1,0 +1,261 @@
+import base64
+import hashlib
+import io
+import json
+import shutil
+import subprocess
+import tarfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
+
+import pytest
+import requests
+
+from comfy_backend import transfer
+from comfy_backend.worker import Worker, WorkerError, free_port, nginx_config, unpack
+
+
+@pytest.fixture
+def worker(tmp_path):
+    root = tmp_path / "worker"
+    root.mkdir()
+    return Worker(root, {"session_id": "123-456", "idle_minutes": 5, "max_runtime_minutes": 30})
+
+
+def test_archive_package_checks_before_extracting(tmp_path):
+    pkg = tmp_path / "bundle.tar.gz"
+    with tarfile.open(pkg, "w:gz") as archive:
+        member = tarfile.TarInfo("ComfyUI/main.py")
+        member.size = 4
+        archive.addfile(member, io.BytesIO(b"pass"))
+    unpack(pkg, tmp_path / "destination")
+    assert (tmp_path / "destination/ComfyUI/main.py").read_text() == "pass"
+    with tarfile.open(pkg, "w:gz") as archive:
+        member = tarfile.TarInfo("ComfyUI/bad")
+        member.type, member.linkname = tarfile.SYMTYPE, "/etc/passwd"
+        archive.addfile(member)
+    with pytest.raises(WorkerError, match="Unsafe"):
+        unpack(pkg, tmp_path / "bad")
+    assert not (tmp_path / "bad").exists()
+
+
+def test_mount_missing_fails_closed(worker, monkeypatch, tmp_path):
+    worker.rc = ["rclone"]
+    worker.config["folders"] = {"loras": {"id": "folder0001"}}
+    worker.config["required_models"] = {}
+    monkeypatch.setattr(worker, "spawn", lambda *args: SimpleNamespace(poll=lambda: 1))
+    with pytest.raises(WorkerError, match="Drive mount failed for loras"):
+        worker.drive_mounts()
+    assert not (worker.root / "mnt/loras").is_mount()
+
+
+def test_idle_watchdog_ignores_busy_queue(worker, monkeypatch):
+    running = {"queue_running": [["active"]], "queue_pending": []}
+    idle = {"queue_running": [], "queue_pending": []}
+    backend = SimpleNamespace(poll=lambda: None)
+    worker.comfy = worker.proxy = worker.tunnel = backend
+    sampled = iter((running, idle, idle))
+    clock = [0]
+    monkeypatch.setattr("comfy_backend.worker.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        "comfy_backend.worker.time.sleep", lambda seconds: clock.__setitem__(0, clock[0] + 305)
+    )
+    monkeypatch.setattr(
+        "comfy_backend.worker.local_json", lambda _, path: next(sampled) if path == "/queue" else {}
+    )
+    worker.last_active, worker.hard_deadline = 0, 4000
+    transitions = []
+
+    def drain():
+        transitions.append(worker.state["stop_reason"])
+        worker.done = True
+
+    monkeypatch.setattr(worker, "drain", drain)
+    worker.monitor()
+    assert transitions == ["idle"] and clock[0] == 915
+
+
+def test_drive_writeback_uses_real_status_before_stop(worker, monkeypatch):
+    worker.mounts["output"] = (worker.root, None, 9000)
+    worker.comfy = SimpleNamespace(poll=lambda: None, terminate=lambda: None, wait=lambda timeout: 0)
+    values = iter((1, 0))
+    monkeypatch.setattr("comfy_backend.worker.time.sleep", lambda _: None)
+    monkeypatch.setattr(
+        "comfy_backend.worker.local_json",
+        lambda p, path, req, **kw: {
+            "diskCache": {
+                "uploadsQueued": next(values),
+                "uploadsInProgress": 0,
+                "erroredFiles": 0,
+            }
+        },
+    )
+    worker.drain()
+    assert worker.state["flush"] == "confirmed"
+    assert worker.state["state"] == "drained"
+
+
+class BackingService(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        if self.path == "/queue":
+            assert self.headers.get("Authorization") is None
+            content = b'{"queue_running": [], "queue_pending": []}'
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(content)
+        elif self.path == "/ws":
+            assert self.headers.get("Upgrade", "").lower() == "websocket"
+            self.send_response(101)
+            self.send_header("Upgrade", "websocket")
+            self.send_header("Connection", "Upgrade")
+            self.end_headers()
+        else:
+            self.send_error(404)
+
+
+@pytest.mark.skipif(
+    not shutil.which("nginx") or not shutil.which("openssl"), reason="nginx and openssl are required"
+)
+def test_real_nginx_guards_ingress_and_upgrades(worker):
+    worker.config["worker_key"] = "runtime-key"
+    server = ThreadingHTTPServer(("127.0.0.1", 0), BackingService)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    control, ingress, comfy = worker.admin(), free_port(), server.server_port
+    password = "integration-fake-secret-not-real"
+    digest = subprocess.run(
+        ["openssl", "passwd", "-6", "-stdin"],
+        input=password + "\n",
+        text=True,
+        capture_output=True,
+        check=True,
+    ).stdout.strip()
+    path = worker.root / "nginx.conf"
+    path.write_text(nginx_config(worker.root, ingress, comfy, control))
+    (worker.root / "users").write_text(f"easycolab:{digest}\n")
+    proc = worker.spawn("nginx", ["nginx", "-p", worker.root, "-c", path])
+    base = f"http://127.0.0.1:{ingress}"
+    auth = ("easycolab", password)
+    try:
+        Worker.check_ingress(base, base64.b64encode(":".join(auth).encode()).decode())
+        assert requests.get(base + "/queue", auth=("easycolab", "bad"), timeout=3).status_code == 401
+        assert (
+            requests.get(
+                base + "/queue", auth=auth, headers={"Origin": "https://foreign.example"}, timeout=3
+            ).status_code
+            == 403
+        )
+        assert (
+            requests.get(
+                base + "/ws",
+                auth=auth,
+                headers={"Upgrade": "websocket", "Connection": "Upgrade"},
+                timeout=3,
+            ).status_code
+            == 101
+        )
+        assert (
+            requests.post(
+                base + "/_easycolab/idle", auth=auth, json={"minutes": 8}, timeout=3
+            ).status_code
+            == 401
+        )
+        assert (
+            requests.post(
+                base + "/_easycolab/idle",
+                headers={"Authorization": "Bearer runtime-key"},
+                json={"minutes": 8},
+                timeout=3,
+            ).status_code
+            == 200
+        )
+        assert worker.config["idle_minutes"] == 8
+    finally:
+        proc.terminate()
+        proc.wait(timeout=6)
+        server.shutdown()
+        server.server_close()
+        worker.control_server.shutdown()
+        worker.control_server.server_close()
+
+
+class FakeResponse:
+    status = 200
+
+    def __init__(self, data):
+        self.headers = {"Content-Length": str(len(data))}
+        self.streamer = io.BytesIO(data)
+
+    def read(self, size):
+        return self.streamer.read(size)
+
+    def stream(self, size):
+        while chunk := self.read(size):
+            yield chunk
+
+    def close(self):
+        self.streamer.close()
+
+
+@pytest.mark.skipif(not shutil.which("rclone"), reason="real rclone required")
+def test_streaming_transfer_and_drive_readback_with_real_rclone(monkeypatch, tmp_path):
+    contents = b"GGUF" + b"weights" * 1000
+    digest = hashlib.sha256(contents).hexdigest()
+
+    def response(*args):
+        return SimpleNamespace(close=lambda: None), FakeResponse(contents)
+
+    monkeypatch.setattr(transfer, "request", response)
+    cfg = tmp_path / "rclone.conf"
+    cfg.write_text("[disk]\ntype = local\n")
+    remote = f"disk:{tmp_path}/"
+    data = {
+        "source": "direct",
+        "url": "https://example.com/model",
+        "filename": "sample.gguf",
+        "sha256": digest,
+    }
+    result = transfer.transfer(
+        data, None, ["rclone", "--config", str(cfg)], remote, 40960, lambda *x: None, "123"
+    )
+    assert result == {"bytes": len(contents), "sha256": digest}
+    assert (tmp_path / "sample.gguf").read_bytes() == contents
+    with pytest.raises(transfer.TransferError, match="already exists"):
+        transfer.transfer(
+            data, None, ["rclone", "--config", str(cfg)], remote, 40960, lambda *x: None, "123"
+        )
+    invalid = {**data, "filename": "bad.gguf", "sha256": "0" * 64}
+    with pytest.raises(transfer.TransferError, match="SHA-256"):
+        transfer.transfer(
+            invalid, None, ["rclone", "--config", str(cfg)], remote, 40960, lambda *x: None, "bad"
+        )
+    assert not list(tmp_path.glob("*.part")) and not (tmp_path / "bad.gguf").exists()
+
+
+def test_source_resolves_civitai_exact_file_and_never_accepts_local_targets(monkeypatch):
+    version = {
+        "files": [
+            {
+                "id": i,
+                "downloadUrl": f"https://civitai.com/api/download/models/8?f={i}",
+                "hashes": {"SHA256": str(i) * 64},
+            }
+            for i in (1, 2)
+        ]
+    }
+    monkeypatch.setattr(
+        transfer,
+        "request",
+        lambda *args: (SimpleNamespace(close=lambda: None), FakeResponse(json.dumps(version).encode())),
+    )
+    with pytest.raises(transfer.TransferError, match="multiple files"):
+        transfer.civitai_file("https://civitai.com/api/v1/model-versions/8", "fake", None)
+    assert transfer.civitai_file("https://civitai.com/api/v1/model-versions/8", "fake", 2)[1] == "2" * 64
+    for host in ("127.0.0.1", "169.254.169.254", "100.126.201.48", "::1", "192.168.2.1"):
+        with pytest.raises(transfer.TransferError, match="public addresses"):
+            transfer.public_ips(host)
+    with pytest.raises(transfer.TransferError):
+        transfer.valid_url("http://example.com/model")

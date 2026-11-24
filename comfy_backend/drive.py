@@ -1,0 +1,210 @@
+import hashlib
+import json
+from urllib.parse import quote
+
+import requests
+
+from .schema import WRITES, Problem
+
+DRIVE_FILES = "https://www.googleapis.com/drive/v3/files"
+FOLDER = "application/vnd.google-apps.folder"
+META = "id,name,mimeType,trashed,size,sha256Checksum,capabilities(canListChildren,canAddChildren,canDownload)"
+BUNDLE = "ComfyUI-Colab.tar.gz"
+REQUIREMENTS = "colab-requirements.txt"
+MAX_LIST_PAGES = 50
+
+
+def literal(value):
+    return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def fingerprint(mappings):
+    return hashlib.sha256(json.dumps(mappings.model_dump(), sort_keys=True).encode()).hexdigest()
+
+
+class Drive:
+    def __init__(self, google):
+        self.google = google
+
+    def _call(self, method, url, **kw):
+        token, _ = self.google.access("drive")
+        headers = {"Authorization": f"Bearer {token}", **kw.pop("headers", {})}
+        try:
+            resp = requests.request(
+                method, url, headers=headers, timeout=(5, 20), allow_redirects=False, **kw
+            )
+            if resp.status_code == 404:
+                raise Problem("drive_missing", "Drive item does not exist or is not accessible.", 404)
+            if resp.status_code in (401, 403):
+                raise Problem(
+                    "drive_denied",
+                    "Drive denied access; check its authorization, project API, and folder permissions.",
+                    403,
+                )
+            if not 200 <= resp.status_code < 300:
+                raise ValueError("Drive response failed")
+            return resp.json()
+        except (requests.RequestException, ValueError):
+            raise Problem(
+                "drive_unavailable", "Google Drive did not return a usable response.", 502
+            ) from None
+
+    def _get(self, folder_id):
+        return self._call("GET", f"{DRIVE_FILES}/{quote(folder_id, safe='')}", params={"fields": META})
+
+    def _list(self, parent, query, page=None, size=100):
+        return self._call(
+            "GET",
+            DRIVE_FILES,
+            params={
+                "q": f"{literal(parent)} in parents and trashed = false and ({query})",
+                "fields": f"nextPageToken,files({META})",
+                "pageSize": size,
+                **({"pageToken": page} if page else {}),
+            },
+        )
+
+    def folders(self, parent, page=None):
+        if parent != "root":
+            self._folder(self._get(parent))
+        response = self._list(parent, f"mimeType = {literal(FOLDER)}", page)
+        return {
+            "items": [
+                {
+                    "id": item["id"],
+                    "name": item["name"],
+                    "writable": item.get("capabilities", {}).get("canAddChildren", False),
+                }
+                for item in response.get("files", [])
+            ],
+            "next_page": response.get("nextPageToken"),
+        }
+
+    @staticmethod
+    def _folder(item, write=False):
+        caps = item.get("capabilities", {})
+        if item.get("mimeType") != FOLDER or item.get("trashed") or not caps.get("canListChildren"):
+            raise Problem("drive_not_folder", "The selected item is not a readable Drive folder.", 422)
+        if write and not caps.get("canAddChildren"):
+            raise Problem("drive_read_only", "The selected folder does not allow writes.", 422)
+        return item
+
+    def _match(self, parent, name, folder):
+        query = f"name = {literal(name)} and mimeType {'=' if folder else '!='} {literal(FOLDER)}"
+        result = []
+        page = None
+        for _ in range(MAX_LIST_PAGES):
+            data = self._list(parent, query, page)
+            result.extend(data.get("files", []))
+            page = data.get("nextPageToken")
+            if len(result) > 1 or not page:
+                break
+        if len(result) > 1 or page:
+            raise Problem(
+                "drive_ambiguous",
+                f"Multiple or unresolved Drive items named {name!r}; select a folder ID.",
+                422,
+            )
+        return result[0] if result else None
+
+    def _child(self, parent, name, folder):
+        item = self._match(parent, name, folder)
+        if not item:
+            raise Problem("drive_missing_child", f"Drive item {name!r} was not found.", 422)
+        if not folder:
+            if item.get("mimeType", "").startswith("application/vnd.google-apps."):
+                raise Problem(
+                    "drive_not_binary",
+                    f"{name!r} must be a regular binary file, not a shortcut or native document.",
+                    422,
+                )
+            if item.get("capabilities", {}).get("canDownload") is False:
+                raise Problem("drive_download_denied", f"Download is disabled for {name!r}.", 422)
+        return item
+
+    def resolve(self, binding, write=False):
+        item = self._folder(self._get(binding.folder_id))
+        for name in binding.relative.split("/") if binding.relative else ():
+            item = self._folder(self._child(item["id"], name, True))
+        return self._folder(item, write)
+
+    def check(self, config):
+        errors, resolved = {}, {}
+        if "logs" not in config.folders:
+            errors["logs"] = "A writable archive folder is required."
+        if "bundle" in config.folders and not (config.bundle_sha256 and config.requirements_sha256):
+            errors["bundle"] = (
+                "Set both independently verified digests: bundle_sha256 and requirements_sha256."
+            )
+        for kind, bind in config.folders.items():
+            if kind in errors:
+                continue
+            try:
+                item = self.resolve(bind, kind in WRITES or kind == "workflows")
+                if kind == "bundle":
+                    archive = self._child(item["id"], BUNDLE, False)
+                    requirements = self._child(item["id"], REQUIREMENTS, False)
+                    for file, expected in (
+                        (archive, config.bundle_sha256),
+                        (requirements, config.requirements_sha256),
+                    ):
+                        if file.get("sha256Checksum") and file["sha256Checksum"] != expected:
+                            raise Problem(
+                                "bundle_digest", f"Drive SHA-256 mismatch for {file['name']}.", 422
+                            )
+                for filename in config.required_models.get(kind, []):
+                    parent = item["id"]
+                    names = filename.split("/")
+                    for folder in names[:-1]:
+                        parent = self._folder(self._child(parent, folder, True))["id"]
+                    self._child(parent, names[-1], False)
+                resolved[kind] = {
+                    "id": item["id"],
+                    "name": item["name"],
+                    "writable": item.get("capabilities", {}).get("canAddChildren", False),
+                }
+            except Problem as e:
+                if e.status in (401, 502):
+                    raise
+                errors[kind] = str(e)
+        for kind in config.required_models.keys() - config.folders.keys():
+            errors[kind] = "Required model files have no folder mapping."
+        return {"ok": not errors, "folders": resolved, "errors": errors}
+
+    def archive(self, folder, row):
+        # This reads/writes small metadata only; model bytes never go through the controller.
+        date, hour = row["at"][:10], row["at"][11:13]
+        for name in (date, hour, row["session_id"] or "general"):
+            directory = self._match(folder, name, True)
+            if not directory:
+                directory = self._call(
+                    "POST",
+                    DRIVE_FILES,
+                    params={"fields": "id"},
+                    json={
+                        "name": name,
+                        "mimeType": FOLDER,
+                        "parents": [folder],
+                    },
+                )
+            folder = directory["id"]
+        filename = f"{row['event']}-{row['archive_id']}.json"
+        if self._match(folder, filename, False):
+            return
+        boundary = f"easycolab_{row['archive_id']}"
+        body = b"".join(
+            (
+                f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".encode(),
+                json.dumps({"name": filename, "parents": [folder]}).encode(),
+                f"\r\n--{boundary}\r\nContent-Type: application/json\r\n\r\n".encode(),
+                json.dumps(row, ensure_ascii=False).encode(),
+                f"\r\n--{boundary}--\r\n".encode(),
+            )
+        )
+        self._call(
+            "POST",
+            "https://www.googleapis.com/upload/drive/v3/files",
+            params={"uploadType": "multipart"},
+            headers={"Content-Type": f"multipart/related; boundary={boundary}"},
+            data=body,
+        )

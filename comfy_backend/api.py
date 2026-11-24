@@ -1,0 +1,286 @@
+import hmac
+import re
+from contextlib import asynccontextmanager
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, Query
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import Field, SecretStr
+
+from .schema import (
+    GPUS,
+    MODELS,
+    Download,
+    Feedback,
+    Idle,
+    Mappings,
+    Problem,
+    Secrets,
+    Start,
+    Strict,
+)
+from .store import stamp
+
+
+class LoginComplete(Strict):
+    code: SecretStr = Field(min_length=8, max_length=4096)
+
+
+class BodyLimit:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] not in ("POST", "PUT", "PATCH"):
+            await self.app(scope, receive, send)
+            return
+        body = bytearray()
+        while True:
+            msg = await receive()
+            if msg["type"] != "http.request":
+                return
+            part = msg.get("body", b"")
+            if len(body) + len(part) > 128_000:
+                response = JSONResponse(
+                    {"code": "body_too_large", "message": "Request is too large."}, status_code=413
+                )
+                await response(scope, receive, send)
+                return
+            body.extend(part)
+            if not msg.get("more_body"):
+                break
+        delivered = False
+
+        async def read():
+            nonlocal delivered
+            if delivered:
+                return await receive()
+            delivered = True
+            return {"type": "http.request", "body": bytes(body), "more_body": False}
+
+        await self.app(scope, read, send)
+
+
+def create_api(controller, api_key):
+    @asynccontextmanager
+    async def lifespan(_):
+        controller.start_background()
+        try:
+            yield
+        finally:
+            controller.close()
+
+    api = FastAPI(
+        title="EasyColab ComfyUI control API",
+        version="1.0.0",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+
+    api.add_middleware(BodyLimit)
+
+    def guard(
+        auth: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))],
+    ):
+        # No cookies and no CORS: browser navigation alone cannot operate the control API.
+        if not auth or not hmac.compare_digest(auth.credentials.encode(), api_key.encode()):
+            raise Problem("unauthorized", "A valid local control token is required.", 401)
+
+    auth = [Depends(guard)]
+
+    @api.middleware("http")
+    async def no_cache(request, call_next):
+        size = request.headers.get("content-length", "")
+        if size and (not size.isdecimal() or int(size) > 128_000):
+            return JSONResponse(
+                {"code": "body_too_large", "message": "Request is too large."}, status_code=413
+            )
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+    @api.exception_handler(Problem)
+    async def expected(_, ex):
+        return JSONResponse({"code": ex.code, "message": str(ex)}, status_code=ex.status)
+
+    @api.exception_handler(RequestValidationError)
+    async def invalid(_, ex):
+        # Pydantic errors can echo credential-bearing input; identify fields only.
+        return JSONResponse(
+            {
+                "code": "validation_error",
+                "message": "Check the request fields.",
+                "fields": [list(e["loc"]) for e in ex.errors()],
+            },
+            status_code=422,
+        )
+
+    @api.exception_handler(Exception)
+    async def unexpected(_, ex):
+        return JSONResponse(
+            {"code": "internal_error", "message": "The controller did not complete the request."},
+            status_code=500,
+        )
+
+    @api.get("/v1/ping", dependencies=auth)
+    def ping():
+        return {"ok": True, "api_version": "1", "server_time": stamp()}
+
+    @api.get("/v1/openapi.json", dependencies=auth)
+    def document():
+        return api.openapi()
+
+    @api.get("/v1/capabilities", dependencies=auth)
+    def capabilities():
+        return {
+            "gpu_choices": list(GPUS),
+            "model_categories": sorted(MODELS),
+            "download_sources": ["direct", "huggingface", "civitai"],
+            "max_parallel_sessions": 1,
+        }
+
+    @api.get("/v1/state", dependencies=auth)
+    def state():
+        store = controller.store
+        return {
+            "session": controller.public(),
+            "google": controller.google.status(),
+            "usage": controller.usage(),
+            "secrets_configured": {
+                k: bool(store.get("download-secrets.json", {}).get(k))
+                for k in ("civitai_key", "huggingface_token")
+            },
+            "mappings": controller.mappings(),
+            "archive_pending": len(store.get("outbox.json", {})),
+            "server_time": stamp(),
+        }
+
+    @api.get("/v1/usage", dependencies=auth)
+    def usage():
+        return controller.usage()
+
+    @api.get("/v1/events", dependencies=auth)
+    def events(limit: Annotated[int, Query(ge=1, le=250)] = 70):
+        return {"items": controller.store.events(limit)}
+
+    @api.post("/v1/google/login", dependencies=auth, status_code=201)
+    def login():
+        with controller.lock:
+            controller.require_inactive()
+            login_id, url = controller.google.begin()
+            return {"id": login_id, "step": "drive", "url": url, "expires_in": 900}
+
+    @api.get("/v1/google/login/{login_id}", dependencies=auth)
+    def login_progress(login_id: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{20,80}$")]):
+        return controller.google.progress(login_id)
+
+    @api.post("/v1/google/login/{login_id}/complete", dependencies=auth)
+    def login_complete(
+        login_id: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{20,80}$")], req: LoginComplete
+    ):
+        with controller.lock:
+            controller.require_inactive()
+            result = controller.google.complete(login_id, req.code.get_secret_value())
+            controller.preflight_cache, controller.usage_cache = None, None
+            return result
+
+    @api.get("/google/callback", include_in_schema=False)
+    def oauth_callback(state: str = "", code: str = ""):
+        try:
+            if not re.fullmatch(r"[A-Za-z0-9_-]{20,100}", state) or len(code) > 4096:
+                raise Problem("oauth_invalid_state", "Invalid authorization callback.", 400)
+            controller.google.drive_callback(state, code)
+            msg, status = (
+                ("Drive authorization received. Return to the client for the Colab step.", 200)
+                if code
+                else ("Drive authorization was not completed. Start sign-in again.", 400)
+            )
+        except Problem:
+            msg, status = "Drive authorization was rejected or expired. Return to the client.", 400
+        return HTMLResponse(
+            f'<!doctype html><meta charset="utf-8"><title>EasyColab</title><p>{msg}</p>',
+            status_code=status,
+            headers={
+                "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+                "Cache-Control": "no-store",
+                "Referrer-Policy": "no-referrer",
+            },
+        )
+
+    @api.put("/v1/secrets", dependencies=auth)
+    def update_secrets(req: Secrets):
+        with controller.store.lock:
+            current = controller.store.get("download-secrets.json", {})
+            for key in req.model_fields_set:
+                supplied = getattr(req, key)
+                value = supplied.get_secret_value() if supplied else ""
+                if any(ord(char) < 33 or ord(char) > 126 for char in value):
+                    raise Problem(
+                        "invalid_secret", "Keys must contain printable ASCII with no spaces.", 422
+                    )
+                if value:
+                    current[key] = value
+                else:
+                    current.pop(key, None)
+            controller.store.put("download-secrets.json", current)
+            return {key: key in current for key in ("civitai_key", "huggingface_token")}
+
+    @api.get("/v1/drive/folders", dependencies=auth)
+    def folders(parent: str = "root", page: Annotated[str | None, Query(max_length=2000)] = None):
+        if parent != "root" and not re.fullmatch(r"[A-Za-z0-9_-]{8,160}", parent):
+            raise Problem("invalid_folder", "Provide a Google Drive folder ID or root.", 422)
+        return controller.drive.folders(parent, page)
+
+    @api.get("/v1/mappings", dependencies=auth)
+    def mappings():
+        return controller.mappings()
+
+    @api.put("/v1/mappings", dependencies=auth)
+    def set_mappings(req: Mappings):
+        return controller.mappings(req)
+
+    @api.post("/v1/preflight", dependencies=auth)
+    def preflight():
+        return controller.preflight()
+
+    @api.post("/v1/session/start", dependencies=auth, status_code=202)
+    def start(req: Start):
+        return controller.start(req)
+
+    @api.post("/v1/session/stop", dependencies=auth, status_code=202)
+    def stop():
+        return controller.stop()
+
+    @api.put("/v1/session/idle", dependencies=auth)
+    def idle(req: Idle):
+        return controller.idle(req.minutes)
+
+    @api.get("/v1/workbench", dependencies=auth)
+    def workbench():
+        return controller.workbench()
+
+    @api.post("/v1/downloads", dependencies=auth, status_code=202)
+    def download(req: Download):
+        return controller.download(req)
+
+    @api.post("/v1/feedback", dependencies=auth, status_code=202)
+    def feedback(req: Feedback):
+        return controller.feedback(req)
+
+    @api.get("/v1/archives/{archive_id}", dependencies=auth)
+    def archive(archive_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]):
+        item = controller.store.get("outbox.json", {}).get(archive_id)
+        if item:
+            return {"id": archive_id, "state": "queued_for_drive"}
+        saved = controller.store.get("archived.json", {}).get(archive_id)
+        if not saved:
+            raise Problem("archive_missing", "Archive receipt was not found.", 404)
+        return {"id": archive_id, "state": "saved_to_drive", "saved_at": saved}
+
+    return api

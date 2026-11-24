@@ -1,0 +1,880 @@
+"""Colab entry point. All children bind locally; only authenticated ComfyUI gets a tunnel."""
+
+import base64
+import contextlib
+import hashlib
+import hmac
+import json
+import os
+import platform
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tarfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import zipfile
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+if __package__:
+    from . import transfer
+else:
+    import transfer
+
+RCLONE = (
+    "https://downloads.rclone.org/v1.75.0/rclone-v1.75.0-linux-amd64.zip",
+    "aa2804e08f48250e71009c727124b6341cd0288465804a9a09d14663cabafbaa",
+)
+TUNNEL = (
+    "https://github.com/cloudflare/cloudflared/releases/download/2026.11.2/cloudflared-linux-amd64",
+    "56f13335143ec0e22772963290683a84a04114a35ec64cbc794a4d39ff9bb8cf",
+)
+COMFY_COMMIT = "355cd6b14c92c19ac3188fe528e47a3f21ef5178"
+CORE = frozenset(
+    "torch torchvision torchaudio triton numpy transformers pillow scipy aiohttp safetensors tokenizers".split()
+)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+
+
+class WorkerError(RuntimeError):
+    pass
+
+
+def local_json(port, path, data=None, timeout=4):
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}{path}",
+        data=json.dumps(data).encode() if data is not None else None,
+        headers={"Content-Type": "application/json"},
+    )
+    with OPENER.open(req, timeout=timeout) as resp:
+        return json.load(resp)
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def file_digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def unpack(path, target):
+    with tarfile.open(path, "r:gz") as archive:
+        total = 0
+        for member in archive:
+            total += member.size
+            if (
+                total > 4 * 1024**3
+                or not (member.isfile() or member.isdir())
+                or member.name.removeprefix("./").split("/")[0] != "ComfyUI"
+                or ".." in Path(member.name).parts
+            ):
+                raise WorkerError("Unsafe or oversized ComfyUI package.")
+        archive.extractall(path=target, filter="data")
+
+
+def nginx_config(directory, ingress, comfy, control):
+    return f'''
+daemon off;
+master_process off;
+pid "{directory}/nginx.pid";
+error_log stderr warn;
+events {{ worker_connections 256; }}
+http {{
+    access_log off;
+    map $http_upgrade $connection_upgrade {{ default upgrade; '' ''; }}
+    client_max_body_size 512m;
+    proxy_http_version 1.1;
+    proxy_buffering off;
+    proxy_request_buffering off;
+    proxy_read_timeout 3600s;
+    server {{
+        listen 127.0.0.1:{ingress};
+        location ^~ /_easycolab/ {{
+            proxy_pass http://127.0.0.1:{control};
+        }}
+        location / {{
+            auth_basic "EasyColab ComfyUI";
+            auth_basic_user_file "{directory}/users";
+            if ($http_sec_fetch_site = cross-site) {{ return 403; }}
+            set $origin_check $http_origin;
+            if ($http_origin = https://$http_host) {{ set $origin_check ''; }}
+            if ($origin_check != '') {{ return 403; }}
+            proxy_hide_header Access-Control-Allow-Origin;
+            proxy_set_header Authorization "";
+            proxy_set_header Host $http_host;
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_set_header Upgrade $http_upgrade;
+            proxy_set_header Connection $connection_upgrade;
+            proxy_pass http://127.0.0.1:{comfy};
+        }}
+    }}
+}}
+'''
+
+
+class Worker:
+    def __init__(self, root, config):
+        self.root, self.config = root, config
+        self.processes = []
+        self.mounts = {}
+        self.lock = threading.RLock()
+        self.events = deque(maxlen=40)
+        self.state = {
+            "state": "booting",
+            "detail": "worker_started",
+            "progress": 1,
+            "events": [],
+            "tasks": {},
+            "busy": False,
+            "idle_seconds": 0,
+            "health": None,
+            "flush": None,
+        }
+        self.last_active = time.monotonic()
+        self.hard_deadline = self.last_active + config["max_runtime_minutes"] * 60
+        self.release_at = self.hard_deadline + 85
+        self.comfy_port = free_port()
+        self.done = False
+        self.activity_blocked = False
+        self.queue_marker = None
+        self.control_server = None
+        self.download_thread = None
+        self.status_file = root.parent / f"easycolab-{config['session_id'].replace('-', '')}-status.json"
+        self.rc = []
+
+    def record(self, event, percent=None, **changes):
+        with self.lock:
+            if percent is not None:
+                self.state.update(detail=event, progress=percent)
+            self.state.update(changes)
+            self.events.append({"event": event, "at": int(time.time())})
+            self.snapshot()
+
+    def snapshot(self):
+        with self.lock:
+            self.state["events"] = list(self.events)
+            self.state["updated_at"] = time.time()
+            temporary = self.status_file.with_suffix(".tmp")
+            temporary.write_text(json.dumps(self.state), encoding="utf-8")
+            temporary.replace(self.status_file)
+
+    def run(self, args, seconds, message, capture=False, cwd=None):
+        try:
+            result = subprocess.run(
+                [str(a) for a in args],
+                cwd=cwd,
+                timeout=max(1, min(seconds, self.hard_deadline - time.monotonic())),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            raise WorkerError(message) from None
+        if result.returncode:
+            raise WorkerError(message)
+        return result.stdout
+
+    def spawn(self, name, command, cwd=None):
+        with (self.root / f"{name}.log").open("wb") as out:
+            process = subprocess.Popen(
+                [str(a) for a in command],
+                cwd=cwd,
+                stdout=out,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+            )
+        self.processes.append(process)
+        return process
+
+    def binary(self, name, spec, member=None):
+        package = self.root / (name + ".download")
+        try:
+            pool, response = transfer.request(spec[0])
+            try:
+                with package.open("wb") as f:
+                    size = 0
+                    for chunk in response.stream(1024 * 1024):
+                        size += len(chunk)
+                        if size > 150 * 1024**2:
+                            raise WorkerError(f"{name} package exceeds its size limit.")
+                        f.write(chunk)
+            finally:
+                response.close()
+                pool.close()
+            if file_digest(package) != spec[1]:
+                raise WorkerError(f"{name} distribution hash mismatch.")
+            path = self.root / name
+            if member:
+                with zipfile.ZipFile(package) as file, file.open(member) as stream, path.open("wb") as f:
+                    shutil.copyfileobj(stream, f)
+            else:
+                package.replace(path)
+            path.chmod(0o700)
+            return str(path)
+        finally:
+            package.unlink(missing_ok=True)
+
+    def tools(self):
+        if platform.machine() != "x86_64":
+            raise WorkerError("Only the Colab x86-64 runtime is supported.")
+        self.record("checking_gpu_and_tools", 12)
+        gpu = (
+            self.run(
+                ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+                20,
+                "The assigned runtime does not report an NVIDIA GPU.",
+                capture=True,
+            )
+            .decode()
+            .strip()
+        )
+        expected = "RTX PRO 6000" if self.config["gpu"] == "G4" else self.config["gpu"]
+        if expected.lower() not in gpu.lower():
+            raise WorkerError(f"Colab assigned unexpected hardware for {self.config['gpu']}.")
+        self.state["gpu_name"] = gpu[:120]
+        missing = [p for p in ("nginx", "fusermount3", "uv") if not shutil.which(p)]
+        if "nginx" in missing or "fusermount3" in missing:
+            options = ["apt-get", "-o", "Acquire::Retries=1", "-qq"]
+            # Unpack nginx's binary rather than starting/configuring a system service.
+            self.run([*options, "update"], 120, "Could not update the runtime package index.")
+            if "fusermount3" in missing:
+                self.run([*options, "install", "-y", "fuse3"], 120, "Could not install FUSE on Colab.")
+            if "nginx" in missing:
+                package = self.root / "nginx-package"
+                package.mkdir()
+                self.run([*options, "download", "nginx"], 90, "Could not download nginx.", cwd=package)
+                deb = next(package.glob("nginx_*.deb"), None)
+                if not deb:
+                    raise WorkerError("Could not locate the nginx package.")
+                self.run(["dpkg-deb", "-x", deb, package], 30, "Could not unpack nginx.")
+                self.nginx = str(package / "usr" / "sbin" / "nginx")
+        self.nginx = getattr(self, "nginx", None) or shutil.which("nginx")
+        if not Path("/dev/fuse").exists():
+            raise WorkerError(
+                "This Colab runtime does not expose /dev/fuse; no local-directory fallback was used."
+            )
+        if not self.nginx:
+            raise WorkerError("nginx is unavailable.")
+        if "uv" in missing:
+            self.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "pip",
+                    "install",
+                    "--quiet",
+                    "--target",
+                    self.root / "tools",
+                    "uv",
+                ],
+                160,
+                "Could not install the isolated uv tool.",
+            )
+            self.uv = str(self.root / "tools" / "bin" / "uv")
+        else:
+            self.uv = shutil.which("uv")
+        self.rclone = self.binary("rclone", RCLONE, "rclone-v1.75.0-linux-amd64/rclone")
+
+    def configure_drive(self):
+        rc_file = self.root / "rclone.conf"
+        # An empty access_token selects rclone's legacy token parser. A non-secret,
+        # deliberately expired placeholder forces the broker exchange before any Drive request.
+        token = json.dumps(
+            {
+                "access_token": "expired-easycolab-placeholder",
+                "token_type": "Bearer",
+                "refresh_token": self.config.pop("broker_token"),
+                "expiry": "2000-01-01T00:00:00Z",
+            }
+        )
+        token_url = self.config["broker_url"] + "/token"
+        sections = [
+            f"""[drive]
+type = drive
+client_id = easycolab-worker
+client_secret = broker
+scope = drive
+token_url = {token_url}
+token = {token}
+"""
+        ]
+        for kind, item in self.config["folders"].items():
+            sections.append(f"[{kind}]\ntype = alias\nremote = drive,root_folder_id={item['id']}:\n")
+        rc_file.write_text("\n".join(sections), encoding="utf-8")
+        rc_file.chmod(0o600)
+        self.rc = [
+            self.rclone,
+            "--config",
+            str(rc_file),
+            "--contimeout",
+            "10s",
+            "--timeout",
+            "70s",
+            "--retries",
+            "2",
+        ]
+
+    def drive_mounts(self):
+        self.record("mounting_drive", 25)
+        if not self.config["folders"]:
+            raise WorkerError("No Drive mappings were preflighted.")
+        mounts = self.root / "mnt"
+        mounts.mkdir()
+        for kind in self.config["folders"]:
+            dest = mounts / kind
+            dest.mkdir()
+            writable = kind in ("input", "output", "workflows")
+            port = free_port() if writable else None
+            flags = (
+                ["--read-only"]
+                if not writable
+                else [
+                    "--vfs-cache-mode",
+                    "writes",
+                    "--vfs-write-back",
+                    "1s",
+                    "--cache-dir",
+                    str(self.root / "cache" / kind),
+                    "--rc",
+                    "--rc-no-auth",
+                    "--rc-addr",
+                    f"127.0.0.1:{port}",
+                ]
+            )
+            process = self.spawn(
+                f"mount-{kind}",
+                [
+                    *self.rc,
+                    "mount",
+                    f"{kind}:",
+                    dest,
+                    "--dir-cache-time",
+                    "8s",
+                    "--poll-interval",
+                    "0",
+                    *flags,
+                ],
+            )
+            self.mounts[kind] = (dest, process, port)
+            for _ in range(60):
+                if process.poll() is not None:
+                    break
+                if dest.is_mount():
+                    break
+                time.sleep(0.5)
+            if process.poll() is not None or not dest.is_mount():
+                raise WorkerError(
+                    f"Drive mount failed for {kind}; check FUSE and Token Broker reachability."
+                )
+            # is_mount alone does not prove that rclone can list the Drive folder.
+            self.run(["ls", "-A", "--", dest], 35, f"Drive folder {kind} is mounted but unreadable.")
+        for kind, files in self.config["required_models"].items():
+            for name in files:
+                if not (self.mounts[kind][0] / name).is_file():
+                    raise WorkerError(f"Required model is not visible after mounting: {kind}/{name}.")
+        self.state["mounts"] = sorted(self.mounts)
+
+    def install_comfy(self):
+        self.record("restoring_comfyui", 45)
+        comfy = self.root / "ComfyUI"
+        if "bundle" in self.mounts:
+            src = self.mounts["bundle"][0]
+            archive, requirements = (
+                self.root / "ComfyUI-Colab.tar.gz",
+                self.root / "colab-requirements.txt",
+            )
+            for target, hash_key in ((archive, "bundle_sha256"), (requirements, "requirements_sha256")):
+                self.run(
+                    ["cp", "--", src / target.name, target],
+                    420,
+                    f"Could not copy {target.name} from Drive.",
+                )
+                if file_digest(target) != self.config[hash_key]:
+                    raise WorkerError(f"SHA-256 mismatch for {target.name}.")
+            unpack(archive, self.root)
+            archive.unlink()
+        else:
+            comfy.mkdir()
+            self.run(["git", "init", "-q", comfy], 20, "Could not initialize ComfyUI source checkout.")
+            self.run(
+                [
+                    "git",
+                    "-C",
+                    comfy,
+                    "fetch",
+                    "--depth=1",
+                    "https://github.com/Comfy-Org/ComfyUI.git",
+                    COMFY_COMMIT,
+                ],
+                240,
+                "Could not download pinned ComfyUI source.",
+            )
+            self.run(
+                ["git", "-C", comfy, "checkout", "--detach", "FETCH_HEAD"],
+                30,
+                "Could not check out ComfyUI.",
+            )
+            requirements = comfy / "requirements.txt"
+        if not (comfy / "main.py").is_file():
+            raise WorkerError("ComfyUI source package has no main.py.")
+        venv = self.root / "venv"
+        self.run(
+            [self.uv, "venv", "--system-site-packages", "--python", sys.executable, venv],
+            80,
+            "Could not create the ComfyUI virtual environment.",
+        )
+        python = venv / "bin" / "python"
+        freeze = self.run(
+            [sys.executable, "-m", "pip", "list", "--format=freeze"],
+            30,
+            "Could not inventory core Colab dependencies.",
+            capture=True,
+        ).decode()
+        constraints = self.root / "constraints.txt"
+        constraints.write_text(
+            "\n".join(line for line in freeze.splitlines() if line.partition("==")[0].lower() in CORE)
+            + "\n",
+            encoding="utf-8",
+        )
+        self.run(
+            [
+                self.uv,
+                "pip",
+                "install",
+                "--python",
+                python,
+                "--constraint",
+                constraints,
+                "--requirement",
+                requirements,
+            ],
+            650,
+            "ComfyUI dependencies could not be installed without changing the pinned Colab packages.",
+            cwd=comfy,
+        )
+        self.run(
+            [python, "-c", "import torch, torchvision; assert torch.cuda.is_available()"],
+            60,
+            "PyTorch could not use the assigned GPU.",
+        )
+        return comfy, python
+
+    def start_comfy(self, comfy, python):
+        self.record("starting_and_verifying_comfyui", 70)
+        user = self.root / "user"
+        (user / "default").mkdir(parents=True)
+        if "workflows" in self.mounts:
+            (user / "default" / "workflows").symlink_to(
+                self.mounts["workflows"][0], target_is_directory=True
+            )
+        paths = self.root / "extra_model_paths.yaml"
+        model_paths = {
+            kind: str(value[0])
+            for kind, value in self.mounts.items()
+            if kind in self.config["model_kinds"]
+        }
+        # JSON is a valid YAML mapping. Keep directory names as literal strings.
+        paths.write_text(
+            json.dumps({"easycolab_drive": {"is_default": True, **model_paths}}), encoding="utf-8"
+        )
+        opts = []
+        for kind in ("input", "output"):
+            if kind in self.mounts:
+                opts += [f"--{kind}-directory", self.mounts[kind][0]]
+        self.comfy = self.spawn(
+            "comfyui",
+            [
+                python,
+                comfy / "main.py",
+                "--listen",
+                "127.0.0.1",
+                "--port",
+                self.comfy_port,
+                "--offline",
+                "--user-directory",
+                user,
+                "--extra-model-paths-config",
+                paths,
+                *opts,
+            ],
+            cwd=comfy,
+        )
+        for _ in range(110):
+            if self.comfy.poll() is not None:
+                raise WorkerError("ComfyUI exited during startup. Runtime log: comfyui.log.")
+            try:
+                local_json(self.comfy_port, "/queue", timeout=2)
+                break
+            except (OSError, ValueError):
+                time.sleep(1)
+        else:
+            raise WorkerError("ComfyUI did not become ready in time.")
+        log = self.root / "comfyui.log"
+        if "bundle" in self.mounts and "IMPORT FAILED" in log.read_text(errors="replace"):
+            raise WorkerError("At least one bundled ComfyUI custom node failed to import.")
+        if self.config["required_nodes"]:
+            nodes = local_json(self.comfy_port, "/object_info", timeout=30)
+            missing = sorted(set(self.config["required_nodes"]) - nodes.keys())
+            if missing:
+                raise WorkerError("Expected ComfyUI nodes not loaded: " + ", ".join(missing)[:280])
+        # Custom loader path aliases need not appear in ComfyUI's /models menu.
+        available = local_json(self.comfy_port, "/models")
+        for kind, files in self.config["required_models"].items():
+            if kind in available:
+                listed = local_json(self.comfy_port, f"/models/{kind}", timeout=15)
+                if set(files) - set(listed):
+                    raise WorkerError(f"ComfyUI did not enumerate required model files for {kind}.")
+
+    def admin(self):
+        worker = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                token = self.headers.get("Authorization", "")
+                if not hmac.compare_digest(
+                    token.encode(), f"Bearer {worker.config['worker_key']}".encode()
+                ):
+                    self.send_error(401)
+                    return
+                try:
+                    size = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < size <= 12_000:
+                        raise ValueError
+                    payload = json.loads(self.rfile.read(size))
+                    code, body = worker.command(self.path, payload)
+                except (KeyError, ValueError, TypeError, AttributeError):
+                    code, body = 400, {"error": "Invalid request."}
+                data = json.dumps(body).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        self.control_server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.control_server.serve_forever, daemon=True).start()
+        return self.control_server.server_port
+
+    def publish(self):
+        self.record("checking_authenticated_tunnel", 88)
+        control, ingress = self.admin(), free_port()
+        password = self.config.pop("password")
+        result = subprocess.run(
+            ["openssl", "passwd", "-6", "-stdin"],
+            input=password + "\n",
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=True,
+        )
+        (self.root / "users").write_text(f"easycolab:{result.stdout.strip()}\n", encoding="ascii")
+        config = self.root / "nginx.conf"
+        config.write_text(nginx_config(self.root, ingress, self.comfy_port, control), encoding="utf-8")
+        self.proxy = self.spawn("proxy", [self.nginx, "-p", self.root, "-c", config])
+        digest = base64.b64encode(f"easycolab:{password}".encode()).decode()
+        url = f"http://127.0.0.1:{ingress}"
+        self.check_ingress(url, digest)
+        tool = self.binary("cloudflared", TUNNEL)
+        cf = self.root / "cloudflared.yml"
+        cf.write_text("{}\n")
+        self.tunnel = self.spawn(
+            "tunnel",
+            [tool, "tunnel", "--config", cf, "--no-autoupdate", "--protocol", "http2", "--url", url],
+        )
+        public_url = None
+        for _ in range(85):
+            if self.tunnel.poll() is not None:
+                break
+            log = (self.root / "tunnel.log").read_text(errors="replace")[-30000:]
+            match = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com\b", log)
+            if match and "Registered tunnel connection" in log:
+                public_url = match.group(0)
+                break
+            time.sleep(1)
+        if not public_url:
+            raise WorkerError("Cloudflare did not establish the ComfyUI tunnel.")
+        self.check_ingress(public_url, digest)
+        self.last_active = time.monotonic()
+        self.record("ready", 100, state="running", url=public_url, health="ok")
+
+    @staticmethod
+    def check_ingress(url, digest):
+        for _ in range(20):
+            try:
+                with OPENER.open(url + "/queue", timeout=4):
+                    raise WorkerError("ComfyUI ingress accepted an anonymous request.")
+            except urllib.error.HTTPError as error:
+                if error.code == 401:
+                    try:
+                        req = urllib.request.Request(
+                            url + "/queue", headers={"Authorization": f"Basic {digest}"}
+                        )
+                        with OPENER.open(req, timeout=5) as reply:
+                            queue = json.load(reply)
+                        if "queue_running" in queue and "queue_pending" in queue:
+                            return
+                    except (OSError, ValueError):
+                        pass
+            except OSError:
+                pass
+            time.sleep(0.6)
+        raise WorkerError("ComfyUI ingress did not pass anonymous and authorized health checks.")
+
+    def command(self, path, data):
+        with self.lock:
+            if path == "/_easycolab/idle":
+                minutes = data["minutes"]
+                if type(minutes) is not int or not 5 <= minutes <= 120:
+                    return 422, {"error": "Invalid idle timeout."}
+                self.config["idle_minutes"] = minutes
+                return 200, {"ok": True}
+            if path == "/_easycolab/drain":
+                if not self.activity_blocked:
+                    self.activity_blocked = True
+                    threading.Thread(target=self.drain, daemon=True).start()
+                return 200, {"ok": True}
+            if path != "/_easycolab/download":
+                return 404, {"error": "Not found."}
+            if self.activity_blocked or self.state["state"] != "running":
+                return 409, {"error": "Worker is not accepting transfers."}
+            task = data["id"]
+            if (
+                not re.fullmatch(r"[0-9a-f]{32}", task)
+                or data["target"] not in self.config["model_kinds"]
+                or data["target"] not in self.mounts
+            ):
+                return 422, {"error": "Missing target mapping or invalid task."}
+            if task in self.state["tasks"]:
+                return 202, {"id": task}
+            if any(t["state"] == "running" for t in self.state["tasks"].values()):
+                return 409, {"error": "Another transfer is running."}
+            while len(self.state["tasks"]) >= 25:
+                del self.state["tasks"][next(iter(self.state["tasks"]))]
+            self.state["tasks"][task] = {"id": task, "state": "running", "bytes": 0}
+            self.last_active = time.monotonic()
+            self.record("download_started", busy=True)
+            self.download_thread = threading.Thread(target=self.download, args=(data,), daemon=True)
+            self.download_thread.start()
+            return 202, {"id": task}
+
+    def download(self, data):
+        task = data["id"]
+        item = self.state["tasks"][task]
+        last_progress = 0
+
+        def progress(size, expected):
+            nonlocal last_progress
+            if self.activity_blocked:
+                raise transfer.TransferError("Shutdown interrupted the download.")
+            if time.monotonic() - last_progress > 3:
+                with self.lock:
+                    item.update(bytes=size, total_bytes=expected)
+                    self.snapshot()
+                last_progress = time.monotonic()
+
+        try:
+            result = transfer.transfer(
+                data,
+                data.pop("credential", None),
+                self.rc,
+                f"{data['target']}:",
+                self.config["download_limit"],
+                progress,
+                task,
+            )
+            with self.lock:
+                item.update(result, state="succeeded")
+                self.record("download_completed")
+        except Exception as err:
+            with self.lock:
+                item.update(
+                    state="failed",
+                    error=str(err)
+                    if isinstance(err, transfer.TransferError)
+                    else "Transfer did not complete.",
+                )
+                self.record("download_failed")
+        finally:
+            with self.lock:
+                self.last_active = time.monotonic()
+
+    def drain(self):
+        deadline = time.monotonic() + 58
+        with self.lock:
+            self.activity_blocked = True
+            self.record("draining_drive_writes", state="draining")
+        if self.comfy.poll() is None:
+            self.comfy.terminate()
+            try:
+                self.comfy.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                self.comfy.kill()
+                self.comfy.wait(timeout=4)
+        all_clear = False
+        ports = [port for _, _, port in self.mounts.values() if port]
+        while time.monotonic() < deadline:
+            try:
+                stats = [local_json(port, "/vfs/stats", {}, timeout=2)["diskCache"] for port in ports]
+                if (not self.download_thread or not self.download_thread.is_alive()) and all(
+                    not any(s[k] for k in ("uploadsQueued", "uploadsInProgress", "erroredFiles"))
+                    for s in stats
+                ):
+                    all_clear = True
+                    break
+            except (OSError, ValueError, KeyError):
+                pass
+            time.sleep(2)
+        self.record(
+            "drive_flush_confirmed" if all_clear else "drive_flush_unconfirmed",
+            flush="confirmed" if all_clear else "unconfirmed",
+            state="drained",
+        )
+
+    def monitor(self):
+        failed = 0
+        while not self.done:
+            time.sleep(5)
+            if self.activity_blocked:
+                if time.monotonic() >= self.release_at:
+                    self.unassign()
+                continue
+            try:
+                critical = (
+                    self.comfy,
+                    self.proxy,
+                    self.tunnel,
+                    *(p for _, p, _ in self.mounts.values()),
+                )
+                if any(p.poll() is not None for p in critical):
+                    raise WorkerError("A required runtime process exited.")
+                queue = local_json(self.comfy_port, "/queue")
+                # Fast jobs can complete between two queue samples.
+                history = local_json(self.comfy_port, "/history?max_items=1")
+                marker = next(iter(history), None)
+                now = time.monotonic()
+                with self.lock:
+                    running, pending = len(queue["queue_running"]), len(queue["queue_pending"])
+                    transfers = any(t["state"] == "running" for t in self.state["tasks"].values())
+                    busy = bool(running or pending or transfers)
+                    if busy or self.state["busy"] or marker != self.queue_marker:
+                        self.last_active = now
+                    self.queue_marker = marker
+                    idle = int(now - self.last_active)
+                    self.state.update(
+                        busy=busy,
+                        queue_running=running,
+                        queue_pending=pending,
+                        idle_seconds=idle,
+                        health="ok",
+                        idle_minutes=self.config["idle_minutes"],
+                    )
+                    self.snapshot()
+                failed = 0
+                if now >= self.hard_deadline or (not busy and idle >= self.config["idle_minutes"] * 60):
+                    with self.lock:
+                        if self.activity_blocked or (now < self.hard_deadline and self.state["busy"]):
+                            continue
+                        self.activity_blocked = True
+                        self.state["stop_reason"] = (
+                            "runtime_limit" if now >= self.hard_deadline else "idle"
+                        )
+                        self.snapshot()
+                    self.drain()
+                    # Let the controller observe the final flush result before fallback release.
+                    self.release_at = time.monotonic() + 18
+            except (OSError, KeyError, ValueError, WorkerError):
+                failed += 1
+                if failed >= 4:
+                    with self.lock:
+                        if self.activity_blocked:
+                            continue
+                        self.activity_blocked = True
+                        self.record(
+                            "worker_health_lost",
+                            health="failed",
+                            stop_reason="worker_health_lost",
+                            error="ComfyUI or Drive health checks stopped responding.",
+                        )
+                    self.drain()
+                    self.release_at = time.monotonic() + 18
+
+    def unassign(self):
+        try:
+            from google.colab import runtime
+
+            runtime.unassign()
+            self.done = True
+        except Exception:
+            self.record("worker_release_unconfirmed")
+            time.sleep(15)
+
+    def cleanup(self):
+        for dest, _, _ in self.mounts.values():
+            if dest.is_mount():
+                try:
+                    subprocess.run(
+                        ["fusermount3", "-u", str(dest)], timeout=8, capture_output=True, check=False
+                    )
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+        for child in reversed(self.processes):
+            if child.poll() is None:
+                child.terminate()
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    child.wait(timeout=2)
+
+
+def main():
+    os.umask(0o077)
+    root = Path(__file__).resolve().parent
+    settings = root / "startup.json"
+    config = json.loads(settings.read_text(encoding="utf-8"))
+    settings.unlink()
+    worker = Worker(root, config)
+    try:
+        worker.record("booting", 5)
+        worker.tools()
+        worker.configure_drive()
+        worker.drive_mounts()
+        comfy, python = worker.install_comfy()
+        worker.start_comfy(comfy, python)
+        worker.publish()
+        worker.monitor()
+    except Exception as err:
+        worker.record(
+            "startup_failed",
+            state="failed",
+            error=str(err) if isinstance(err, WorkerError) else "Worker startup did not complete.",
+        )
+        worker.cleanup()
+        while not worker.done:
+            time.sleep(10)
+            worker.unassign()
+    finally:
+        worker.cleanup()
+
+
+if __name__ == "__main__":
+    main()

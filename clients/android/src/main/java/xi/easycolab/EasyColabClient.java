@@ -1,0 +1,178 @@
+package xi.easycolab;
+
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+
+/** Android API 26+, no UI or Google credentials. Call from a background executor. */
+public final class EasyColabClient {
+    public static final URI DEFAULT_SERVER = URI.create("http://100.126.201.48:8765");
+    private static final Pattern TOKEN = Pattern.compile("[A-Za-z0-9_-]{32,128}");
+    private final URI server;
+    private final String token;
+    private final Executor executor;
+
+    public EasyColabClient(URI server, String token, Executor executor) {
+        this.server = validateOrigin(server);
+        if (token == null || !TOKEN.matcher(token).matches()) throw new IllegalArgumentException("Invalid control token");
+        this.token = token;
+        this.executor = java.util.Objects.requireNonNull(executor);
+    }
+
+    public EasyColabClient(String token, Executor executor) {
+        this(DEFAULT_SERVER, token, executor);
+    }
+
+    private static URI validateOrigin(URI value) {
+        String scheme = value.getScheme(), host = value.getHost();
+        String path = value.getRawPath();
+        if (host == null || value.getRawUserInfo() != null || value.getRawQuery() != null || value.getRawFragment() != null
+                || !(path.isEmpty() || path.equals("/")) || !("https".equals(scheme)
+                || ("http".equals(scheme) && (host.equals("127.0.0.1") || host.equals("100.126.201.48"))))) {
+            throw new IllegalArgumentException("Use HTTPS, the default private Tailscale IP, or local loopback");
+        }
+        return value;
+    }
+
+    public static final class ResponseError extends IOException {
+        private static final long serialVersionUID = 1L;
+        public final int status;
+        public final String code;
+
+        private ResponseError(int status, String code, String message) {
+            super(message);
+            this.status = status;
+            this.code = code;
+        }
+    }
+
+    private JSONObject request(String method, String path, JSONObject body) throws IOException {
+        HttpURLConnection connection = (HttpURLConnection) server.resolve(path).toURL().openConnection();
+        try {
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(8_000);
+            connection.setReadTimeout(70_000);
+            connection.setRequestMethod(method);
+            connection.setRequestProperty("Accept", "application/json");
+            connection.setRequestProperty("Authorization", "Bearer " + token);
+            if (body != null) {
+                byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+                connection.setDoOutput(true);
+                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                connection.setFixedLengthStreamingMode(bytes.length);
+                try (java.io.OutputStream out = connection.getOutputStream()) { out.write(bytes); }
+            }
+            int status = connection.getResponseCode();
+            if (status < 200 || status >= 300) {
+                JSONObject error;
+                try { error = read(connection.getErrorStream()); }
+                catch (IOException ignored) { error = new JSONObject(); }
+                throw new ResponseError(status, error.optString("code", "http_error"),
+                                        error.optString("message", "Control server returned HTTP " + status));
+            }
+            return read(connection.getInputStream());
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private static JSONObject read(InputStream source) throws IOException {
+        if (source == null) return new JSONObject();
+        try (InputStream stream = source; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buffer = new byte[8192];
+            for (int count; (count = stream.read(buffer)) != -1; ) {
+                if (out.size() + count > 2 * 1024 * 1024) throw new IOException("Control response too large");
+                out.write(buffer, 0, count);
+            }
+            return new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8));
+        } catch (JSONException e) {
+            throw new IOException("Invalid JSON response", e);
+        }
+    }
+
+    private CompletableFuture<JSONObject> call(String method, String path, JSONObject data) {
+        return CompletableFuture.supplyAsync(() -> {
+            try { return request(method, path, data); }
+            catch (IOException e) { throw new CompletionException(e); }
+        }, executor);
+    }
+
+    private static JSONObject value(String name, Object value) {
+        try { return new JSONObject().put(name, value == null ? JSONObject.NULL : value); }
+        catch (JSONException e) { throw new IllegalArgumentException("Invalid JSON value", e); }
+    }
+
+    private static String encoded(String value) {
+        try { return URLEncoder.encode(value, StandardCharsets.UTF_8.name()).replace("+", "%20"); }
+        catch (java.io.UnsupportedEncodingException e) { throw new AssertionError(e); }
+    }
+
+    public CompletableFuture<Long> latencyMillis() {
+        return CompletableFuture.supplyAsync(() -> {
+            long start = System.nanoTime();
+            try { request("GET", "/v1/ping", null); }
+            catch (IOException e) { throw new CompletionException(e); }
+            return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+        }, executor);
+    }
+
+    public CompletableFuture<JSONObject> state() { return call("GET", "/v1/state", null); }
+    public CompletableFuture<JSONObject> capabilities() { return call("GET", "/v1/capabilities", null); }
+    public CompletableFuture<JSONObject> usage() { return call("GET", "/v1/usage", null); }
+    public CompletableFuture<JSONObject> events(int limit) { return call("GET", "/v1/events?limit=" + limit, null); }
+    public CompletableFuture<JSONObject> beginLogin() { return call("POST", "/v1/google/login", null); }
+    public CompletableFuture<JSONObject> loginProgress(String id) { return call("GET", "/v1/google/login/" + encoded(id), null); }
+    public CompletableFuture<JSONObject> completeLogin(String id, String code) {
+        return call("POST", "/v1/google/login/" + encoded(id) + "/complete", value("code", code));
+    }
+    public CompletableFuture<JSONObject> saveSecrets(JSONObject secrets) { return call("PUT", "/v1/secrets", secrets); }
+    public CompletableFuture<JSONObject> driveFolders(String parent, String page) {
+        return call("GET", "/v1/drive/folders?parent=" + encoded(parent == null ? "root" : parent)
+                    + (page == null ? "" : "&page=" + encoded(page)), null);
+    }
+    public CompletableFuture<JSONObject> mappings() { return call("GET", "/v1/mappings", null); }
+    public CompletableFuture<JSONObject> saveMappings(JSONObject config) { return call("PUT", "/v1/mappings", config); }
+    public CompletableFuture<JSONObject> preflight() { return call("POST", "/v1/preflight", null); }
+    public CompletableFuture<JSONObject> start(JSONObject selection) { return call("POST", "/v1/session/start", selection); }
+    public CompletableFuture<JSONObject> stop() { return call("POST", "/v1/session/stop", null); }
+    public CompletableFuture<JSONObject> setIdle(int minutes) { return call("PUT", "/v1/session/idle", value("minutes", minutes)); }
+    public CompletableFuture<JSONObject> download(JSONObject source) { return call("POST", "/v1/downloads", source); }
+    public CompletableFuture<JSONObject> feedback(JSONObject data) { return call("POST", "/v1/feedback", data); }
+    public CompletableFuture<JSONObject> archive(String id) { return call("GET", "/v1/archives/" + encoded(id), null); }
+
+    /** Load URL directly and reply to its browser HTTP-auth challenge; do not put the password in the URL. */
+    public CompletableFuture<Workbench> workbench() {
+        return call("GET", "/v1/workbench", null).thenApply(data -> new Workbench(
+                URI.create(data.optString("url")), data.optString("username"), data.optString("password")));
+    }
+
+    public static final class Workbench {
+        public final URI url;
+        public final String username;
+        public final String password;
+
+        private Workbench(URI url, String username, String password) {
+            String host = url.getHost();
+            if (!"https".equals(url.getScheme()) || host == null || !host.matches("[a-z0-9-]+\\.trycloudflare\\.com")
+                    || url.getUserInfo() != null || url.getPort() != -1 || url.getQuery() != null
+                    || url.getFragment() != null || !url.getPath().isEmpty()) {
+                throw new IllegalArgumentException("Unexpected workbench URL");
+            }
+            this.url = url;
+            this.username = username;
+            this.password = password;
+        }
+    }
+}

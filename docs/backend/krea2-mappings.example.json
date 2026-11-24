@@ -1,0 +1,28 @@
+{
+  "folders": {
+    "bundle": {"folder_id": "XIKrea2FolderIdReplaceMe"},
+    "workflows": {"folder_id": "XIKrea2FolderIdReplaceMe", "relative": "workflows"},
+    "input": {"folder_id": "XIKrea2FolderIdReplaceMe", "relative": "input"},
+    "output": {"folder_id": "XIKrea2FolderIdReplaceMe", "relative": "output"},
+    "logs": {"folder_id": "XIKrea2FolderIdReplaceMe", "relative": "logs"},
+    "diffusion_models": {"folder_id": "XIKrea2FolderIdReplaceMe", "relative": "models/diffusion_models"},
+    "text_encoders": {"folder_id": "XIKrea2FolderIdReplaceMe", "relative": "models/text_encoders"},
+    "vae": {"folder_id": "XIKrea2FolderIdReplaceMe", "relative": "models/vae"},
+    "loras": {"folder_id": "XIKrea2FolderIdReplaceMe", "relative": "models/loras"},
+    "ultralytics": {"folder_id": "XIKrea2FolderIdReplaceMe", "relative": "models/ultralytics"},
+    "ultralytics_bbox": {"folder_id": "XIKrea2FolderIdReplaceMe", "relative": "models/ultralytics/bbox"},
+    "upscale_models": {"folder_id": "XIKrea2FolderIdReplaceMe", "relative": "models/upscale_models"}
+  },
+  "bundle_sha256": "674fdb1ff859e22cbaa9face19fb980b9a6a871f510aa183fd33d2928a5d99e6",
+  "requirements_sha256": "d5b5b78bd7d7f1a8d2d31b6621beb8689cd3f4745de8ab424bfb3518c08d8752",
+  "required_nodes": ["LoraLoaderModelOnly", "UNETLoader", "VAELoader", "UltralyticsDetectorProvider"],
+  "required_models": {
+    "diffusion_models": ["krea2_turbo_int8_convrot.safetensors"],
+    "text_encoders": ["qwen3vl_4b_fp8_scaled.safetensors"],
+    "vae": ["qwen_image_vae.safetensors"],
+    "upscale_models": ["RealESRGAN_x4plus_anime_6B.pth"],
+    "ultralytics": ["bbox/face_yolov8m.pt"],
+    "ultralytics_bbox": ["face_yolov8m.pt"],
+    "loras": []
+  }
+}

@@ -1,0 +1,635 @@
+import hmac
+import re
+import secrets
+import threading
+import time
+from uuid import uuid4
+
+import requests
+
+from .drive import fingerprint
+from .schema import MODELS, Problem
+from .store import stamp
+from .transfer import TransferError, source_spec
+
+ACTIVE = frozenset(("queued", "allocating", "booting", "running", "stopping", "release_pending"))
+WORKBENCH = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
+
+
+class Controller:
+    def __init__(self, store, google, drive, colab, broker):
+        self.store, self.google, self.drive, self.colab, self.broker = (
+            store,
+            google,
+            drive,
+            colab,
+            broker,
+        )
+        self.lock = threading.RLock()
+        self.preflight_cache = None
+        self.usage_cache = None
+        self.usage_checked = 0
+        self.usage_lock = threading.Lock()
+        self.quit = threading.Event()
+        self.monitor = None
+        self.in_progress = False
+        self.worker_seen = None
+        self.archive_busy = threading.Lock()
+        self.tick_busy = threading.Lock()
+
+    def start_background(self):
+        previous = self.store.get("current.json", {})
+        if previous.get("phase") in ACTIVE:
+            # A reboot invalidates a quick tunnel. Reconcile the owned VM, never adopt another one.
+            self._update("release_pending", detail="controller_restarted", reason="controller_restarted")
+            self.store.remove("lease.json")
+        self.monitor = threading.Thread(target=self._loop, daemon=True)
+        self.monitor.start()
+
+    def close(self):
+        previous = self.store.get("current.json", {})
+        if previous.get("phase") in ACTIVE:
+            self._update("release_pending", detail="controller_shutdown", reason="controller_shutdown")
+        self.quit.set()
+        if self.monitor:
+            self.monitor.join(timeout=3)
+        if not self.in_progress and self.store.get("current.json", {}).get("phase") in ACTIVE:
+            cleanup = threading.Thread(target=self.tick, daemon=True)
+            cleanup.start()
+            cleanup.join(timeout=8)
+        self.broker.close()
+
+    def _loop(self):
+        while not self.quit.is_set():
+            try:
+                self.tick()
+            except Exception:
+                # Do not put requests exceptions (which can contain tokens) in logs.
+                self.store.event(None, "monitor_internal_error")
+            threading.Thread(target=self.flush_archives, daemon=True).start()
+            self.quit.wait(7)
+
+    def flush_archives(self):
+        if not self.archive_busy.acquire(blocking=False):
+            return
+        try:
+            pending = self.store.get("outbox.json", {})
+            account = self.google.status().get("drive")
+            eligible = [
+                (key, item) for key, item in pending.items() if item.get("drive_email") == account
+            ]
+            for key, item in eligible[:4]:
+                try:
+                    self.drive.archive(item["folder"], item["row"])
+                except Exception:
+                    # Rotate failures so one unavailable folder cannot block all later archives.
+                    with self.store.lock:
+                        entries = self.store.get("outbox.json", {})
+                        if key in entries:
+                            entries[key] = entries.pop(key)
+                            self.store.put("outbox.json", entries)
+                    continue
+                with self.store.lock:
+                    receipts = self.store.get("archived.json", {})
+                    receipts[key] = stamp()
+                    self.store.put("archived.json", dict(list(receipts.items())[-1500:]))
+                    entries = self.store.get("outbox.json", {})
+                    entries.pop(key, None)
+                    self.store.put("outbox.json", entries)
+        finally:
+            self.archive_busy.release()
+
+    def _event(self, current, name, **details):
+        row = self.store.event(current.get("id"), name, **details)
+        folder = current.get("folders", {}).get("logs", {}).get("id")
+        if folder:
+            self._archive(folder, row)
+        return row
+
+    def _archive(self, folder, row):
+        key = uuid4().hex
+        row["archive_id"] = key
+        with self.store.lock:
+            pending = self.store.get("outbox.json", {})
+            pending[key] = {
+                "folder": folder,
+                "row": row,
+                "drive_email": self.google.status().get("drive"),
+            }
+            self.store.put("outbox.json", pending)
+        return key
+
+    def _update(self, phase=None, **delta):
+        with self.lock:
+            current = self.store.get("current.json", {})
+            if phase:
+                delta["phase"] = phase
+            changes = any(
+                current.get(k) != v
+                for k, v in delta.items()
+                if k in ("phase", "detail", "progress", "reason", "error", "flush")
+            )
+            current.update(delta, updated_at=stamp())
+            self.store.put("current.json", current)
+            if changes and (phase or "detail" in delta):
+                self._event(
+                    current,
+                    "session_" + current["phase"],
+                    detail=current.get("detail"),
+                    gpu=current.get("gpu"),
+                    progress=current.get("progress"),
+                    reason=current.get("reason"),
+                    error=current.get("error"),
+                    flush=current.get("flush"),
+                )
+            return current
+
+    def require_inactive(self):
+        if self.store.get("current.json", {}).get("phase") in ACTIVE or self.in_progress:
+            raise Problem(
+                "session_active", "Stop the active session and wait for confirmed release first."
+            )
+
+    def mappings(self, config=None):
+        if config is None:
+            return self.store.mappings().model_dump()
+        with self.lock:
+            self.require_inactive()
+            self.store.put("mappings.json", config.model_dump())
+            self.preflight_cache = None
+            return config.model_dump()
+
+    def preflight(self):
+        config = self.store.mappings()
+        account = self.google.status()["drive"]
+        result = self.drive.check(config)
+        with self.lock:
+            if (
+                fingerprint(config) != fingerprint(self.store.mappings())
+                or account != self.google.status()["drive"]
+            ):
+                raise Problem(
+                    "mappings_changed", "Mappings or the Drive account changed during the check."
+                )
+            info = {
+                "id": str(uuid4()) if result["ok"] else None,
+                "fingerprint": fingerprint(config),
+                "expires": time.time() + 600,
+                "drive_email": account,
+                **result,
+            }
+            self.preflight_cache = info
+        return {k: info[k] for k in ("id", "ok", "folders", "errors", "expires")}
+
+    def usage(self, refresh=False):
+        with self.usage_lock:
+            if self.usage_cache and not refresh and time.time() - self.usage_checked < 35:
+                return self.usage_cache
+            try:
+                self.usage_cache = {**self.colab.usage(), "at": time.time(), "stale": False}
+            except Exception:
+                self.usage_cache = {
+                    **(self.usage_cache or {}),
+                    "stale": True,
+                    "error": "colab_usage_unavailable",
+                }
+                if refresh:
+                    raise Problem(
+                        "colab_usage_unavailable",
+                        "Could not verify the Colab balance; nothing was allocated.",
+                        502,
+                    ) from None
+            finally:
+                self.usage_checked = time.time()
+            return self.usage_cache
+
+    def start(self, request):
+        with self.lock:
+            self.require_inactive()
+            config = self.store.mappings()
+            check = self.preflight_cache or {}
+            if (
+                not check.get("ok")
+                or not hmac.compare_digest(str(request.preflight_id), check["id"])
+                or check["expires"] <= time.time()
+                or check["drive_email"] != self.google.status()["drive"]
+                or check["fingerprint"] != fingerprint(config)
+            ):
+                raise Problem(
+                    "preflight_required", "Run a successful, current Drive preflight before starting."
+                )
+            current = {
+                "id": str(uuid4()),
+                "phase": "queued",
+                "detail": "preflight_recheck",
+                "created_at": stamp(),
+                "progress": 0,
+                "gpu": request.gpu,
+                "high_memory": request.high_memory,
+                "idle_minutes": request.idle_minutes,
+                "max_runtime_minutes": request.max_runtime_minutes,
+                "folders": check["folders"],
+                "worker_key": secrets.token_urlsafe(48),
+                "password": secrets.token_urlsafe(27),
+                "at": time.time(),
+            }
+            self.store.put("current.json", current)
+            self.worker_seen = None
+            self.in_progress = True
+            self.preflight_cache = None
+            self._event(current, "session_queued", gpu=request.gpu, detail=current["detail"])
+            threading.Thread(target=self._launch, args=(current, config), daemon=True).start()
+            return self.public(current)
+
+    def _launch(self, current, config):
+        try:
+            fresh = self.drive.check(config)
+            if not fresh["ok"] or fresh["folders"] != current["folders"]:
+                raise Problem(
+                    "preflight_failed", "Drive folders changed or lost permission before allocation."
+                )
+            usage = self.usage(refresh=True)
+            if usage["balance"] <= 0:
+                raise Problem(
+                    "compute_units_required",
+                    "Interactive ComfyUI needs a paid Colab runtime with positive compute units.",
+                )
+            broker_url = self.broker.ensure()
+            broker_token = secrets.token_urlsafe(45)
+            with self.lock:
+                if self.store.get("current.json", {}).get("phase") != "queued" or self.quit.is_set():
+                    return
+                self.store.put(
+                    "lease.json",
+                    {
+                        "token": broker_token,
+                        "session_id": current["id"],
+                        "until": time.time() + (current["max_runtime_minutes"] + 25) * 60,
+                    },
+                )
+                self._update(
+                    "allocating",
+                    detail="requesting_selected_gpu",
+                    progress=4,
+                    allocation_attempted=True,
+                    allocation_at=time.time(),
+                )
+            assignment = self.colab.allocate(current["id"], current["gpu"], current["high_memory"])
+            with self.lock:
+                latest = self.store.get("current.json")
+                if latest["phase"] != "allocating" or self.quit.is_set():
+                    self._update(
+                        "release_pending",
+                        endpoint=assignment.endpoint,
+                        detail="stop_requested_during_allocation",
+                    )
+                    return
+                self._update(
+                    "booting",
+                    detail="uploading_worker",
+                    endpoint=assignment.endpoint,
+                    progress=8,
+                    booted_at=time.time(),
+                )
+            startup = {
+                key: current[key]
+                for key in (
+                    "gpu",
+                    "idle_minutes",
+                    "max_runtime_minutes",
+                    "folders",
+                    "worker_key",
+                    "password",
+                )
+            }
+            startup.update(
+                session_id=current["id"],
+                broker_url=broker_url,
+                broker_token=broker_token,
+                model_kinds=sorted(MODELS),
+                required_nodes=config.required_nodes,
+                required_models=config.required_models,
+                bundle_sha256=config.bundle_sha256,
+                requirements_sha256=config.requirements_sha256,
+                download_limit=100 * 1024**3,
+            )
+            self.colab.bootstrap(assignment, startup)
+        except Exception as err:
+            code = err.code if isinstance(err, Problem) else "colab_bootstrap_or_allocate_failed"
+            message = (
+                str(err)
+                if isinstance(err, Problem)
+                else "Colab did not confirm startup; the owned allocation will be reconciled."
+            )
+            latest = self.store.get("current.json", {})
+            phase = "release_pending" if latest.get("allocation_attempted") else "failed"
+            if phase == "failed":
+                self._update(
+                    phase,
+                    detail=code,
+                    reason="startup_failed",
+                    error=message,
+                    password=None,
+                    worker_key=None,
+                )
+                self.store.remove("lease.json")
+                self.broker.close()
+            else:
+                self._update(phase, detail=code, reason="startup_failed", error=message)
+        finally:
+            with self.lock:
+                self.in_progress = False
+
+    def tick(self):
+        if not self.tick_busy.acquire(blocking=False):
+            return
+        try:
+            self._tick()
+        finally:
+            self.tick_busy.release()
+
+    def _tick(self):
+        with self.lock:
+            current = self.store.get("current.json", {})
+            phase = current.get("phase")
+            if self.in_progress or phase not in ACTIVE:
+                return
+        if phase in ("stopping", "release_pending"):
+            self._release(current)
+            return
+        if phase not in ("booting", "running"):
+            return
+        now = time.time()
+        if phase == "booting" and now - current["booted_at"] > 900:
+            self._update("release_pending", detail="startup_timeout", reason="startup_failed")
+            return
+        if now - current.get("allocation_at", now) > (current["max_runtime_minutes"] + 4) * 60:
+            self.stop("runtime_limit")
+            return
+        try:
+            assignment = self.colab.lookup(current["endpoint"])
+            if not assignment:
+                self._finish(current, "colab_assignment_ended")
+                return
+            filename = f"easycolab-{current['id'].replace('-', '')}-status.json"
+            worker = self.colab.remote_json(assignment, filename)
+            if not worker:
+                raise ValueError("worker has not reported status")
+            self._worker_status(current, worker)
+        except Exception:
+            if phase == "running" and now - (self.worker_seen or now) > 120:
+                self.stop("worker_unreachable")
+
+    def _worker_status(self, current, worker):
+        # Whitelist the worker's public payload. Never return arbitrary kernel output.
+        if abs(time.time() - worker["updated_at"]) > 100:
+            raise ValueError("stale worker status")
+        self.worker_seen = time.time()
+        allowed = (
+            "busy",
+            "queue_running",
+            "queue_pending",
+            "idle_seconds",
+            "health",
+            "flush",
+            "gpu_name",
+            "mounts",
+            "tasks",
+            "events",
+        )
+        delta = {k: worker[k] for k in allowed if k in worker}
+        delta.update(detail=worker["detail"], progress=worker["progress"])
+        with self.lock:
+            latest = self.store.get("current.json")
+            if latest["id"] != current["id"] or latest["phase"] not in ("booting", "running"):
+                return
+            status = worker["state"]
+            if status == "failed":
+                self._update(
+                    "release_pending",
+                    detail="worker_failed",
+                    reason="startup_failed",
+                    error=str(worker.get("error", "Worker failed."))[:340],
+                )
+                return
+            incoming = worker.get("url")
+            if status == "running" and isinstance(incoming, str) and WORKBENCH.fullmatch(incoming):
+                self._update("running", **delta, url=incoming)
+            elif status in ("draining", "drained"):
+                if worker.get("health") == "failed":
+                    delta["error"] = str(worker.get("error", "Worker health failed."))[:340]
+                self._update(
+                    "stopping",
+                    **delta,
+                    reason=worker.get("stop_reason", "worker_draining"),
+                    stop_deadline=time.time() + 75,
+                    drain_sent=True,
+                )
+            else:
+                self._update("booting", **delta)
+            previous = current.get("tasks", {})
+            for task_id, task in worker.get("tasks", {}).items():
+                if (
+                    task.get("state") in ("succeeded", "failed")
+                    and previous.get(task_id, {}).get("state") != task["state"]
+                ):
+                    self._event(current, "download_" + task["state"], task=task)
+
+    def _finish(self, current, detail):
+        with self.lock:
+            phase = (
+                "failed"
+                if current.get("reason") in ("startup_failed", "worker_health_lost")
+                else "stopped"
+            )
+            extra = {"flush": "unconfirmed"} if current.get("url") and not current.get("flush") else {}
+            self._update(
+                phase,
+                detail=detail,
+                release_confirmed=True,
+                url=None,
+                password=None,
+                worker_key=None,
+                **extra,
+            )
+            self.store.remove("lease.json")
+            self.broker.close()
+
+    def _release(self, current):
+        try:
+            endpoint = current.get("endpoint")
+            if not endpoint and current.get("allocation_attempted"):
+                endpoint = self.colab.reconcile(current["id"], current["gpu"], current["high_memory"])
+                if not endpoint and time.time() - current["allocation_at"] < 180:
+                    return
+            if (
+                endpoint
+                and current.get("phase") == "stopping"
+                and time.time() < current.get("stop_deadline", 0)
+            ):
+                assignment = self.colab.lookup(endpoint)
+                if not assignment:
+                    self._finish(current, "colab_assignment_ended")
+                    return
+                if not current.get("drain_sent") and current.get("url"):
+                    self._worker_call(current, "drain", {})
+                    self._update(drain_sent=True)
+                worker = self.colab.remote_json(
+                    assignment, f"easycolab-{current['id'].replace('-', '')}-status.json"
+                )
+                if not worker or worker.get("state") != "drained":
+                    return
+                current = self._update(flush=worker.get("flush"))
+            elif current.get("url") and not current.get("flush"):
+                current = self._update(flush="unconfirmed")
+            if endpoint:
+                self.colab.release(endpoint)
+            self._finish(current, "release_confirmed")
+        except Exception:
+            if current.get("phase") != "stopping" or time.time() >= current.get("stop_deadline", 0):
+                self._update(
+                    "release_pending",
+                    detail="release_unconfirmed",
+                    error="Colab has not confirmed release. This controller will retry.",
+                )
+
+    def stop(self, reason="requested"):
+        with self.lock:
+            latest = self.store.get("current.json", {})
+            if latest.get("phase") in ACTIVE - {"stopping", "release_pending"}:
+                latest = self._update(
+                    "stopping",
+                    detail="stop_requested",
+                    reason=reason,
+                    stop_deadline=time.time() + (80 if latest.get("url") else 0),
+                )
+            return self.public(latest)
+
+    def public(self, data=None):
+        if data is None:
+            data = self.store.get("current.json", {})
+        fields = (
+            "id",
+            "phase",
+            "detail",
+            "gpu",
+            "gpu_name",
+            "progress",
+            "busy",
+            "queue_running",
+            "queue_pending",
+            "idle_seconds",
+            "idle_minutes",
+            "max_runtime_minutes",
+            "health",
+            "error",
+            "reason",
+            "flush",
+            "release_confirmed",
+            "created_at",
+            "updated_at",
+            "mounts",
+            "tasks",
+            "events",
+        )
+        return {
+            "phase": "idle",
+            **{key: data[key] for key in fields if key in data},
+            "workbench_available": bool(data.get("url") and data.get("phase") == "running"),
+            "workbench_url": data.get("url") if data.get("phase") == "running" else None,
+        }
+
+    def workbench(self):
+        current = self._running()
+        return {"url": current["url"], "username": "easycolab", "password": current["password"]}
+
+    def _running(self):
+        current = self.store.get("current.json", {})
+        if current.get("phase") != "running" or not WORKBENCH.fullmatch(current.get("url") or ""):
+            raise Problem("worker_not_running", "The ComfyUI workbench is not running.")
+        return current
+
+    def _worker_call(self, current, cmd, data):
+        url = current.get("url") or ""
+        if not WORKBENCH.fullmatch(url):
+            raise Problem("invalid_workbench", "Worker address was not verified.", 502)
+        try:
+            response = requests.post(
+                url + "/_easycolab/" + cmd,
+                json=data,
+                headers={"Authorization": "Bearer " + current["worker_key"]},
+                timeout=(6, 12),
+                allow_redirects=False,
+            )
+            if response.status_code == 409:
+                raise Problem("worker_busy", "The worker is busy or stopping.")
+            if response.status_code not in (200, 202):
+                raise ValueError
+            return response.json()
+        except (requests.RequestException, ValueError):
+            raise Problem(
+                "worker_unavailable", "The worker did not acknowledge the operation.", 502
+            ) from None
+
+    def idle(self, minutes):
+        current = self._running()
+        self._worker_call(current, "idle", {"minutes": minutes})
+        return self.public(self._update(idle_minutes=minutes))
+
+    def download(self, request):
+        current = self._running()
+        if (
+            request.target not in current.get("folders", {})
+            or not current["folders"][request.target]["writable"]
+        ):
+            raise Problem(
+                "download_mapping_required",
+                "Select a writable Drive folder for this model category.",
+                422,
+            )
+        data = request.model_dump()
+        try:
+            source_spec(data)
+        except TransferError as err:
+            raise Problem("invalid_source", str(err), 422) from None
+        keys = self.store.get("download-secrets.json", {})
+        key = {"civitai": "civitai_key", "huggingface": "huggingface_token"}.get(request.source)
+        data["credential"] = keys.get(key) if key else None
+        data["id"] = uuid4().hex
+        task = self._worker_call(current, "download", data)
+        self._event(
+            current, "download_queued", task_id=task["id"], source=request.source, target=request.target
+        )
+        return task
+
+    def feedback(self, request):
+        current = self.store.get("current.json", {})
+        config = self.store.mappings()
+        if "logs" not in config.folders:
+            raise Problem("archive_folder_missing", "Set a Drive logs mapping to archive feedback.", 422)
+        folder = self.drive.resolve(config.folders["logs"], write=True)["id"]
+        text = request.text
+        sensitive = self.store.get("download-secrets.json", {})
+        grants = self.store.get("grants.json", {})
+        google_secrets = [grant.get(key) for grant in grants.values() for key in ("access", "refresh")]
+        for secret in (
+            *sensitive.values(),
+            *google_secrets,
+            current.get("password"),
+            current.get("worker_key"),
+            self.store.get("pairing-secret.json", {}).get("token"),
+            self.store.get("lease.json", {}).get("token"),
+        ):
+            if secret:
+                text = text.replace(secret, "[redacted]")
+        public = self.public(current)
+        public.pop("workbench_url", None)
+        row = {
+            "at": stamp(),
+            "session_id": current.get("id"),
+            "event": "feedback",
+            "category": request.category,
+            "text": text,
+            "session": public,
+        }
+        return {"id": self._archive(folder, row), "state": "queued_for_drive"}

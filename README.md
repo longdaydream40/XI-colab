@@ -2,6 +2,8 @@
 
 **简体中文** | [English](./README_EN.md)
 
+> ComfyUI 重构分支：运行、授权与验证见 [后端说明](docs/backend/README.md)，Android、Windows 和前端对接见 [接口契约](docs/backend/API.zh-CN.md)。下面是保留作为参考的原版说明，不要用原版 `app.py` 启动新后端。
+
 **EasyColab** 是一款专为 **macOS、Windows、Linux、iOS / iPadOS 与 Android** 原生打造的 Google Colab 云端大显存多模态 AI 创作工作台（macOS SwiftUI 原生客户端 + Windows / Linux PySide6/Qt6 桌面客户端 + iOS/iPadOS 纯 SwiftUI 原生客户端 + Android 纯 Kotlin Jetpack Compose 原生客户端 + 云端多模型加速引擎）。
 
 默认适配 **Google Colab G4（NVIDIA RTX PRO 6000 Blackwell · `96 GB` 显存 + `176 GB` 系统内存）** 以及 `H100 / A100 / L4` 实例，支持免开网页一键唤醒部署、Google Drive 云盘权重永久复用、多模型显存共驻、实时算力折线图监控、中英文双语界面一键切换与闲置自动释放省额度。

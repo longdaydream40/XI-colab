@@ -2,6 +2,8 @@
 
 [简体中文](./README.md) | **English**
 
+> The ComfyUI-only refactor runs independently. See the [backend setup](docs/backend/README.md) and [client API contract](docs/backend/API.zh-CN.md). The original multi-model documentation below is kept for reference.
+
 **EasyColab** is a native Multimodal AI Studio built for **macOS, Windows, Linux, iOS / iPadOS, and Android**, powered by Google Colab high-VRAM cloud GPUs (macOS native SwiftUI client + Windows / Linux PySide6/Qt6 desktop client + iOS/iPadOS pure SwiftUI client + Android pure Kotlin Jetpack Compose client + cloud multi-model acceleration engine).
 
 Optimized out of the box for **Google Colab G4 (`NVIDIA RTX PRO 6000 Blackwell` · `96 GB` VRAM + `176 GB` System RAM)** as well as `H100 / A100 / L4` runtimes, EasyColab supports headless one-click runtime wake & deployment, persistent model caching on Google Drive, multi-model VRAM co-residency, real-time spline telemetry charts, instant Chinese/English UI switching, and automatic idle runtime release to save Compute Units.

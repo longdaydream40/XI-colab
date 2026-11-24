@@ -1,0 +1,25 @@
+[project]
+name = "easycolab-comfy-backend"
+version = "0.1.0"
+requires-python = ">=3.12,<3.15"
+dependencies = [
+    "fastapi>=0.118,<1",
+    "uvicorn>=0.38,<1",
+    "google-colab-cli==0.8.0",
+    "requests>=2.32.5,<3",
+    "urllib3>=2.5,<3",
+]
+
+[dependency-groups]
+dev = ["httpx2>=2,<3", "pytest>=8,<10", "ruff>=0.13,<1"]
+
+[tool.pytest.ini_options]
+testpaths = ["backend_tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 105
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
