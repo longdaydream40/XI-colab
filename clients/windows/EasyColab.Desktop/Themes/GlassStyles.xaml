@@ -48,20 +48,10 @@
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="CornerRadius" Value="{DynamicResource CardCornerRadius}" />
         <Setter Property="Padding" Value="20" />
-        <Setter Property="Effect">
-            <Setter.Value>
-                <DropShadowEffect BlurRadius="22" ShadowDepth="4" Direction="270" Opacity="0.20" Color="#40000000" />
-            </Setter.Value>
-        </Setter>
     </Style>
 
     <Style x:Key="GlassElevatedCardStyle" TargetType="Border" BasedOn="{StaticResource GlassCardStyle}">
         <Setter Property="Background" Value="{DynamicResource GlassElevatedBrush}" />
-        <Setter Property="Effect">
-            <Setter.Value>
-                <DropShadowEffect BlurRadius="28" ShadowDepth="6" Direction="270" Opacity="0.26" Color="#48000000" />
-            </Setter.Value>
-        </Setter>
     </Style>
 
     <Style x:Key="GlassSubTileStyle" TargetType="Border">

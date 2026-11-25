@@ -17,12 +17,12 @@ public sealed class AdaptiveColumns : Panel
         set => SetValue(LeftShareProperty, value);
     }
 
-    private bool IsWide(double width) => width >= 930 && InternalChildren.Count == 2;
+    private bool _measuredWide;
 
     protected override Size MeasureOverride(Size available)
     {
         double width = double.IsPositiveInfinity(available.Width) ? 1480 : available.Width;
-        bool wide = IsWide(width);
+        bool wide = _measuredWide = width >= 930 && InternalChildren.Count == 2;
         double height = 0;
         for (int i = 0; i < InternalChildren.Count; i++)
         {
@@ -36,7 +36,7 @@ public sealed class AdaptiveColumns : Panel
 
     protected override Size ArrangeOverride(Size finalSize)
     {
-        bool wide = IsWide(finalSize.Width);
+        bool wide = _measuredWide;
         double leftWidth = (finalSize.Width - Gap) * LeftShare;
         double y = 0;
         for (int i = 0; i < InternalChildren.Count; i++)

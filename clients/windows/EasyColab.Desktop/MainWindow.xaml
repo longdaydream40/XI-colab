@@ -15,15 +15,11 @@
         SizeChanged="Window_SizeChanged">
 
     <Grid Background="{DynamicResource WindowAmbientBgBrush}">
-        <!-- Blurred Ambient Frosted-Glass Orbs Backdrop (never blurs foreground text) -->
-        <Canvas IsHitTestVisible="False" ClipToBounds="True">
-            <Canvas.Effect>
-                <BlurEffect Radius="85" />
-            </Canvas.Effect>
-            <Ellipse Width="520" Height="520" Canvas.Left="-90" Canvas.Top="-110" Fill="{DynamicResource OrbPrimaryBrush}" />
-            <Ellipse Width="480" Height="480" Canvas.Right="-60" Canvas.Top="60" Fill="{DynamicResource OrbSecondaryBrush}" />
-            <Ellipse Width="560" Height="560" Canvas.Left="360" Canvas.Bottom="-180" Fill="{DynamicResource OrbTertiaryBrush}" />
-        </Canvas>
+        <Grid IsHitTestVisible="False">
+            <Rectangle Fill="{DynamicResource OrbPrimaryBrush}" />
+            <Rectangle Fill="{DynamicResource OrbSecondaryBrush}" />
+            <Rectangle Fill="{DynamicResource OrbTertiaryBrush}" />
+        </Grid>
 
         <!-- Responsive Desktop Shell -->
         <Grid>
@@ -40,9 +36,6 @@
                     CornerRadius="{DynamicResource CardCornerRadius}"
                     Padding="14,18"
                     Visibility="{Binding ShouldHideChrome, Converter={StaticResource InvBoolToVis}}">
-                <Border.Effect>
-                    <DropShadowEffect BlurRadius="26" ShadowDepth="4" Direction="270" Opacity="0.22" Color="#40000000" />
-                </Border.Effect>
                 <DockPanel>
                     <!-- Brand Header -->
                     <StackPanel DockPanel.Dock="Top" Margin="4,0,4,18">

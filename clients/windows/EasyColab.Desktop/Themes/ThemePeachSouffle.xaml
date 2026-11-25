@@ -5,12 +5,18 @@
     <Color x:Key="BgMidColor">#FFF1F6</Color>
     <Color x:Key="BgBottomColor">#F1F7FF</Color>
 
-    <Color x:Key="OrbPrimaryColor">#70FF9EC7</Color>
-    <Color x:Key="OrbSecondaryColor">#68FFC796</Color>
-    <Color x:Key="OrbTertiaryColor">#62B5C7FF</Color>
-    <SolidColorBrush x:Key="OrbPrimaryBrush" Color="#70FF9EC7" />
-    <SolidColorBrush x:Key="OrbSecondaryBrush" Color="#68FFC796" />
-    <SolidColorBrush x:Key="OrbTertiaryBrush" Color="#62B5C7FF" />
+    <RadialGradientBrush x:Key="OrbPrimaryBrush" Center="0.1,0.08" GradientOrigin="0.1,0.08" RadiusX="0.45" RadiusY="0.62">
+        <GradientStop Color="#70FF9EC7" Offset="0" />
+        <GradientStop Color="#00FF9EC7" Offset="1" />
+    </RadialGradientBrush>
+    <RadialGradientBrush x:Key="OrbSecondaryBrush" Center="0.94,0.28" GradientOrigin="0.94,0.28" RadiusX="0.42" RadiusY="0.55">
+        <GradientStop Color="#68FFC796" Offset="0" />
+        <GradientStop Color="#00FFC796" Offset="1" />
+    </RadialGradientBrush>
+    <RadialGradientBrush x:Key="OrbTertiaryBrush" Center="0.45,1" GradientOrigin="0.45,1" RadiusX="0.4" RadiusY="0.57">
+        <GradientStop Color="#62B5C7FF" Offset="0" />
+        <GradientStop Color="#00B5C7FF" Offset="1" />
+    </RadialGradientBrush>
 
     <LinearGradientBrush x:Key="WindowAmbientBgBrush" StartPoint="0,0" EndPoint="0.4,1">
         <GradientStop Color="#EBFFF6FA" Offset="0" />
