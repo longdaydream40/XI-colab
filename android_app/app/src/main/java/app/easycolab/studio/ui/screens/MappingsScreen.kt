@@ -149,8 +149,7 @@ fun MappingsScreen(
                                     vm.showToast("已选中 Krea 2 根目录 ID")
                                 }
                                 !target.isNullOrBlank() -> {
-                                    val existingRel = ui.mappingsDraft.folders[target]?.relative.orEmpty()
-                                    vm.assignFolderMapping(target, folderId, existingRel)
+                                    vm.assignFolderMapping(target, folderId, "")
                                     vm.showToast("已将目录绑定到 $target")
                                 }
                                 else -> {
@@ -254,8 +253,7 @@ fun MappingsScreen(
                                 kreaRootIdInput = folderId
                                 vm.setDrivePickerTarget(null)
                             } else if (!target.isNullOrBlank()) {
-                                val existingRel = ui.mappingsDraft.folders[target]?.relative.orEmpty()
-                                vm.assignFolderMapping(target, folderId, existingRel)
+                                vm.assignFolderMapping(target, folderId, "")
                             }
                             showCompactDriveDialog = false
                         }

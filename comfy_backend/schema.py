@@ -88,7 +88,8 @@ class Secrets(Strict):
 class Download(Strict):
     source: Literal["direct", "huggingface", "civitai"]
     target: str
-    filename: Annotated[str, StringConstraints(pattern=r"^[\w][\w .()+,@-]{0,199}$")]
+    filename: Annotated[str, StringConstraints(pattern=r"^[\w][\w .()+,@-]{0,199}$")] | None = None
+    file_format: Literal["safetensors", "gguf", "pt", "pth", "ckpt", "bin", "onnx", "sft"] | None = None
     sha256: Digest | None = None
     url: str | None = Field(default=None, max_length=4000)
     repo_id: str | None = Field(default=None, max_length=200)
@@ -102,15 +103,6 @@ class Download(Strict):
     def known_target(cls, value):
         if value not in MODELS:
             raise ValueError("model category required")
-        return value
-
-    @field_validator("filename")
-    @classmethod
-    def weight_only(cls, value):
-        if not value.lower().endswith(
-            (".safetensors", ".gguf", ".pt", ".pth", ".ckpt", ".bin", ".onnx", ".sft")
-        ):
-            raise ValueError("unsupported model filename extension")
         return value
 
 

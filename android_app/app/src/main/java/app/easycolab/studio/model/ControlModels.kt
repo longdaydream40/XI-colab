@@ -37,7 +37,8 @@ data class Capabilities(
     val gpuChoices: List<String> = listOf("T4", "L4", "G4", "A100", "H100"),
     val modelCategories: List<String> = DEFAULT_MODEL_CATEGORIES,
     val downloadSources: List<String> = listOf("direct", "huggingface", "civitai"),
-    val maxParallelSessions: Int = 1
+    val maxParallelSessions: Int = 1,
+    val downloadFilenameDefaults: Boolean = false
 ) {
     companion object {
         val DEFAULT_MODEL_CATEGORIES = listOf(
@@ -53,7 +54,8 @@ data class Capabilities(
             gpuChoices = obj.optJSONArray("gpu_choices").toStringList().ifEmpty { listOf("T4", "L4", "G4", "A100", "H100") },
             modelCategories = obj.optJSONArray("model_categories").toStringList().ifEmpty { DEFAULT_MODEL_CATEGORIES },
             downloadSources = obj.optJSONArray("download_sources").toStringList().ifEmpty { listOf("direct", "huggingface", "civitai") },
-            maxParallelSessions = obj.optInt("max_parallel_sessions", 1)
+            maxParallelSessions = obj.optInt("max_parallel_sessions", 1),
+            downloadFilenameDefaults = obj.optBoolean("download_filename_defaults", false)
         )
     }
 }
@@ -275,7 +277,8 @@ data class DownloadTaskState(
     val bytes: Long = 0L,
     val totalBytes: Long? = null,
     val sha256: String? = null,
-    val error: String? = null
+    val error: String? = null,
+    val filename: String? = null
 ) {
     val isRunning: Boolean get() = state == "running"
     val progressFraction: Float?
@@ -288,7 +291,8 @@ data class DownloadTaskState(
             bytes = obj.optLong("bytes", 0L),
             totalBytes = obj.optNullableLong("total_bytes"),
             sha256 = obj.optNullableString("sha256"),
-            error = obj.optNullableString("error")
+            error = obj.optNullableString("error"),
+            filename = obj.optNullableString("filename")
         )
     }
 }
@@ -514,7 +518,7 @@ object WorkbenchAuthGuard {
 object RequestValidators {
     private val FOLDER_ID_REGEX = Regex("^[A-Za-z0-9_-]{8,160}$")
     private val SHA256_REGEX = Regex("^[0-9a-fA-F]{64}$")
-    private val MODEL_FILENAME_REGEX = Regex("^[\\w][\\w .()+,@-]{0,199}$")
+    private val MODEL_FILENAME_REGEX = Regex("^[\\p{L}\\p{N}_][\\p{L}\\p{N}_ .()+,@-]{0,199}$")
     private val SLUG_REGEX = Regex("^[a-z][a-z0-9_-]{0,39}$")
     private val HF_REPO_REGEX = Regex("^[\\w.-]+/[\\w.-]+$")
     val WEIGHT_EXTENSIONS = listOf(
@@ -536,12 +540,18 @@ object RequestValidators {
 
     fun isValidSha256(value: String): Boolean = SHA256_REGEX.matches(value.trim())
 
-    fun isValidModelFilename(value: String): Boolean {
-        val trimmed = value.trim()
-        if (!MODEL_FILENAME_REGEX.matches(trimmed)) return false
-        val lower = trimmed.lowercase(Locale.US)
-        return WEIGHT_EXTENSIONS.any { lower.endsWith(it) }
+    fun modelFormat(value: String): String? = WEIGHT_EXTENSIONS.firstOrNull {
+        value.trim().endsWith(it, ignoreCase = true)
+    }?.drop(1)
+
+    fun completeModelFilename(value: String, format: String?): String {
+        val name = value.trim()
+        return if (name.isEmpty() || format == null || modelFormat(name) != null) name else "$name.$format"
     }
+
+    fun isValidDownloadName(value: String): Boolean = value.isBlank() || MODEL_FILENAME_REGEX.matches(value.trim())
+
+    fun isValidModelFilename(value: String): Boolean = isValidDownloadName(value) && modelFormat(value) != null
 
     fun isValidHfRepo(value: String): Boolean {
         val trimmed = value.trim()

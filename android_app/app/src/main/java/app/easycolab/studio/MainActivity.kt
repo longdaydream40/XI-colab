@@ -12,6 +12,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -57,6 +58,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -267,18 +269,10 @@ private fun GlassNavigationSidebar(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.padding(horizontal = if (expanded) 4.dp else 0.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(38.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(pal.accentPrimary),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Rounded.Brush, contentDescription = null, tint = pal.onAccentPrimary, modifier = Modifier.size(21.dp))
-            }
+            BrandAvatar()
             if (expanded) {
                 Column {
-                    Text("EasyColab", style = MaterialTheme.typography.titleMedium, color = pal.textPrimary, fontWeight = FontWeight.Bold)
+                    Text("XIcolab", style = MaterialTheme.typography.titleMedium, color = pal.textPrimary, fontWeight = FontWeight.Bold)
                     Text("ComfyUI 控制台", style = MaterialTheme.typography.bodySmall, color = pal.textMuted, fontSize = 11.5.sp)
                 }
             }
@@ -436,9 +430,10 @@ private fun CompactTopHeader(ui: ComfyUiState, vm: ComfyViewModel) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
+        BrandAvatar(Modifier.padding(end = 10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "EasyColab · ${ui.destination.shortZh}",
+                text = "XIcolab · ${ui.destination.shortZh}",
                 style = MaterialTheme.typography.titleLarge,
                 color = pal.textPrimary,
                 maxLines = 1,
@@ -454,6 +449,12 @@ private fun CompactTopHeader(ui: ComfyUiState, vm: ComfyViewModel) {
         }
         ThemeSwitcherPill(current = ui.themeMode, onSelect = { vm.setThemeMode(it) }, compact = true)
     }
+}
+
+@Composable
+private fun BrandAvatar(modifier: Modifier = Modifier) {
+    Image(painterResource(R.drawable.xicolab_avatar), contentDescription = "XIcolab",
+        modifier = modifier.size(38.dp).clip(RoundedCornerShape(10.dp)))
 }
 
 @Composable

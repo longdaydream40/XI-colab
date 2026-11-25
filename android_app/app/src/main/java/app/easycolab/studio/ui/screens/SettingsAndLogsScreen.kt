@@ -126,7 +126,7 @@ private fun ThemeAppearanceCard(ui: ComfyUiState, vm: ComfyViewModel) {
     GlassCard {
         GlassSectionHeader(
             title = "双主题模糊玻璃外观",
-            subtitle = "实时切换「星曜曜石 · 高级感」与「蜜桃舒芙蕾 · 可爱感」，两套配色均优先保障高对比可读性。",
+            subtitle = "深色与浅色可即时切换，无需重启。",
             icon = Icons.Rounded.AutoAwesome
         )
         Spacer(Modifier.height(12.dp))

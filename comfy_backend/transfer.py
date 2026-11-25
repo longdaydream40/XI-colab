@@ -6,7 +6,8 @@ import json
 import re
 import socket
 import subprocess
-from urllib.parse import parse_qs, quote, urljoin, urlsplit
+from email.message import Message
+from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
 
 import urllib3
 
@@ -19,12 +20,44 @@ class TransferError(RuntimeError):
     pass
 
 
+def weight_suffix(name):
+    return next((s for s in WEIGHT_SUFFIXES if name.lower().endswith(s)), "")
+
+
+def model_filename(data, upstream_name="", inferred=""):
+    """Resolve an optional user basename without disguising a known model format."""
+    name = data.get("filename") or ""
+    explicit = weight_suffix(name)
+    selected = "." + data["file_format"] if data.get("file_format") else ""
+    upstream_suffix = weight_suffix(upstream_name)
+    actual = inferred or upstream_suffix
+    if any(s and s not in WEIGHT_SUFFIXES for s in (selected, actual)):
+        raise TransferError("Unsupported model format.")
+    if len({s for s in (explicit, selected, actual) if s}) > 1:
+        raise TransferError("The selected format or filename suffix does not match the source file.")
+    suffix = explicit or selected or actual
+    if not suffix:
+        raise TransferError(
+            "Could not determine the file format; select a format or use a named weight download URL."
+        )
+    if not name:
+        fallback = f"model-{data['version_id']}" if data.get("version_id") else "model"
+        base = upstream_name[: -len(upstream_suffix)] if upstream_suffix else upstream_name
+        base = re.sub(r"[^\w .()+,@-]", "_", base).strip(" .")
+        name = (base if re.match(r"\w", base) else fallback)[: 200 - len(suffix)].rstrip(" .") + suffix
+    elif not explicit:
+        name += suffix
+    if not re.fullmatch(r"[\w][\w .()+,@-]{0,199}", name):
+        raise TransferError("Invalid model filename.")
+    return name
+
+
 def source_spec(data):
     source = data["source"]
-    if not re.fullmatch(r"[\w][\w .()+,@-]{0,199}", data["filename"]) or not data[
-        "filename"
-    ].lower().endswith(WEIGHT_SUFFIXES):
+    if data.get("filename") and not re.fullmatch(r"[\w][\w .()+,@-]{0,199}", data["filename"]):
         raise TransferError("Invalid model filename.")
+    if data.get("file_format") and weight_suffix(data.get("filename") or ""):
+        model_filename(data)
     if source == "direct":
         url = data.get("url") or ""
         parsed = valid_url(url)
@@ -126,11 +159,12 @@ def request(url, token=None, credential_host=None):
             res.close()
             pool.close()
             raise TransferError("Download source returned a web page instead of a model.")
+        res.url = url
         return pool, res
     raise TransferError("Too many download redirects.")
 
 
-def civitai_file(url, token, file_id):
+def civitai_file(url, token, file_id, file_format=None):
     pool, response = request(url, token, "civitai.com")
     try:
         version = json.loads(response.read(2 * 1024 * 1024 + 1))
@@ -140,9 +174,23 @@ def civitai_file(url, token, file_id):
         response.close()
         pool.close()
     files = version.get("files", [])
-    choices = [f for f in files if f.get("id") == file_id] if file_id else files
+    if file_id:
+        choices = [f for f in files if f.get("id") == file_id]
+        if not choices:
+            raise TransferError("Civitai file ID was not found in this version.")
+    else:
+        choices = [f for f in files if weight_suffix(f.get("name", ""))]
+        if file_format:
+            choices = [f for f in choices if weight_suffix(f["name"]) == "." + file_format]
+        primary = [f for f in choices if f.get("primary") is True]
+        if len(primary) == 1:
+            choices = primary
+        if not choices:
+            raise TransferError("Civitai has no matching weight file in this version.")
     if len(choices) != 1:
-        raise TransferError("This version has multiple files; select a Civitai file ID.")
+        raise TransferError(
+            "This version has multiple files without a unique default; select a Civitai file ID."
+        )
     file = choices[0]
     link = file.get("downloadUrl", "")
     addr = valid_url(link)
@@ -155,7 +203,23 @@ def civitai_file(url, token, file_id):
     checksum = file.get("hashes", {}).get("SHA256", "").lower()
     if not re.fullmatch(r"[0-9a-f]{64}", checksum):
         raise TransferError("Civitai did not publish a SHA-256 for that file.")
-    return link, checksum
+    return link, checksum, file.get("name", "")
+
+
+def response_filename(response, url):
+    disposition = response.headers.get("Content-Disposition")
+    if disposition:
+        message = Message()
+        message["content-disposition"] = disposition
+        name = message.get_filename()
+        if name and weight_suffix(name):
+            return name.replace("\\", "/").rsplit("/", 1)[-1]
+    final_url = response.geturl()
+    if final_url:
+        name = unquote(urlsplit(final_url).path.rsplit("/", 1)[-1])
+        if weight_suffix(name):
+            return name
+    return unquote(urlsplit(url).path.rsplit("/", 1)[-1])
 
 
 def check_header(filename, head):
@@ -178,26 +242,45 @@ def check_header(filename, head):
 def transfer(data, key, rclone, remote, limit, progress, task_id):
     url = source_spec(data)
     checksum = data.get("sha256")
-    host = None
+    host, upstream_name = None, ""
     if data["source"] == "civitai":
-        url, expected = civitai_file(url, key, data.get("file_id"))
+        preference = data.get("file_format") or weight_suffix(data.get("filename") or "").lstrip(".")
+        url, expected, upstream_name = civitai_file(url, key, data.get("file_id"), preference)
         if checksum and checksum != expected:
             raise TransferError("Requested checksum does not match Civitai metadata.")
         checksum, host = expected, "civitai.com"
     elif data["source"] == "huggingface":
         host = "huggingface.co"
+        upstream_name = data["repo_file"].rsplit("/", 1)[-1]
     pool, response = request(url, key, host)
     stage = remote + f".easycolab-{task_id}.part"
-    final = remote + data["filename"]
     wrote = False
     try:
+        head = response.read(512)
+        if not head:
+            raise TransferError("Source returned no file data.")
+        detected = (
+            ".gguf"
+            if head.startswith(b"GGUF")
+            else (
+                ".safetensors"
+                if 2 <= int.from_bytes(head[:8], "little") <= 100_000_000 and head[8:9] == b"{"
+                else ""
+            )
+        )
+        upstream_name = upstream_name or response_filename(response, url)
+        if detected and weight_suffix(upstream_name) not in ("", detected):
+            raise TransferError("Model header does not match the upstream file extension.")
+        filename = model_filename(data, upstream_name, detected)
+        check_header(filename, head)
+        final = remote + filename
         contents = subprocess.run(
             [*rclone, "lsjson", remote, "--files-only"], capture_output=True, timeout=60
         )
         if contents.returncode:
             raise TransferError("Drive destination could not be listed; refusing to write.")
         entries = json.loads(contents.stdout)
-        if any(f["Name"] == data["filename"] for f in entries):
+        if any(f["Name"] == filename for f in entries):
             raise TransferError("A model with that name already exists; nothing was overwritten.")
         length = response.headers.get("Content-Length")
         length = int(length) if length and length.isdigit() else None
@@ -214,10 +297,6 @@ def transfer(data, key, rclone, remote, limit, progress, task_id):
         ) as upload:
             wrote = True
             try:
-                head = response.read(512)
-                check_header(data["filename"], head)
-                if not head:
-                    raise TransferError("Source returned no file data.")
                 for chunk in model_chunks(head, response):
                     size += len(chunk)
                     if size > limit:
@@ -254,7 +333,7 @@ def transfer(data, key, rclone, remote, limit, progress, task_id):
         final_hashes = {k.lower(): v.lower() for k, v in final_meta.get("Hashes", {}).items()}
         if final_meta.get("Size") != size or final_hashes.get("md5") != md5.hexdigest():
             raise TransferError("Published file could not be confirmed on Drive.")
-        return {"bytes": size, "sha256": sha}
+        return {"filename": filename, "bytes": size, "sha256": sha}
     finally:
         response.close()
         pool.close()

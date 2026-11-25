@@ -130,7 +130,9 @@ def wait_for_launch(ctl):
 def test_control_plane_full_lifecycle(setup, monkeypatch):
     ctl, api = setup
     assert api.get("/v1/ping").json()["ok"]
-    assert api.get("/v1/capabilities").json()["gpu_choices"] == ["T4", "L4", "G4", "A100", "H100"]
+    caps = api.get("/v1/capabilities").json()
+    assert caps["gpu_choices"] == ["T4", "L4", "G4", "A100", "H100"]
+    assert caps["download_filename_defaults"] is True
     assert api.put("/v1/mappings", json=BINDINGS).status_code == 200
     preflight = api.post("/v1/preflight").json()
     request = {"gpu": "L4", "preflight_id": preflight["id"]}
@@ -199,6 +201,25 @@ def test_control_plane_full_lifecycle(setup, monkeypatch):
     assert row["text"] == "model done [redacted]"
     assert "workbench_url" not in row["session"]
     assert (ctl.store.path / "download-secrets.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_optional_download_filename_defaults():
+    from comfy_backend.schema import Download
+    from comfy_backend.transfer import TransferError, model_filename, source_spec
+
+    auto = Download(source="civitai", target="loras", version_id=42).model_dump()
+    assert source_spec(auto).endswith("/model-versions/42")
+    assert model_filename(auto, "model XL.SAFETENSORS") == "model XL.safetensors"
+    assert (
+        model_filename({**auto, "filename": "自定义", "file_format": "safetensors"})
+        == "自定义.safetensors"
+    )
+    assert model_filename({**auto, "file_format": "gguf"}) == "model-42.gguf"
+    assert model_filename({**auto, "filename": "my.v2"}, "original.gguf") == "my.v2.gguf"
+    with pytest.raises(TransferError, match="does not match"):
+        source_spec({**auto, "filename": "custom.gguf", "file_format": "pt"})
+    with pytest.raises(TransferError, match="determine"):
+        model_filename(auto)
 
 
 def test_invalid_paths_keys_and_preflight_cannot_start(setup):

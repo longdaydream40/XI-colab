@@ -1,6 +1,6 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <!-- Theme 1: 星曜曜石 · 高级感 (Obsidian Luxe Frosted Glass) -->
+    <!-- 深色 -->
     <Color x:Key="BgTopColor">#070B13</Color>
     <Color x:Key="BgMidColor">#0E1525</Color>
     <Color x:Key="BgBottomColor">#090E1A</Color>
@@ -44,7 +44,10 @@
 
     <SolidColorBrush x:Key="TextPrimaryBrush" Color="#F5F7FC" />
     <SolidColorBrush x:Key="TextSecondaryBrush" Color="#C2CEE3" />
-    <SolidColorBrush x:Key="TextMutedBrush" Color="#8A9AB8" />
+    <SolidColorBrush x:Key="TextMutedBrush" Color="#AAB8D1" />
+    <SolidColorBrush x:Key="PopupSurfaceBrush" Color="#151F32" />
+    <SolidColorBrush x:Key="ControlOutlineBrush" Color="#687A98" />
+    <SolidColorBrush x:Key="DisabledSurfaceBrush" Color="#283347" />
 
     <SolidColorBrush x:Key="AccentPrimaryBrush" Color="#E3BC75" />
     <SolidColorBrush x:Key="AccentPrimaryHoverBrush" Color="#EECA89" />

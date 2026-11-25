@@ -49,6 +49,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _clockTimer.Start();
 
         DriveBreadcrumbs.Add(new DriveBreadcrumbModel("root", "我的云端硬盘"));
+        Events.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasRecentEvents));
         SyncCollectionsFromSnapshot();
 
         if (savedToken is not null && ServerOriginValidator.TryValidateOrigin(_serverUrlInput, out var origin, out _) && origin is not null)
@@ -110,7 +111,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         NavSection.Downloads => "云端直写网盘模型下载",
         NavSection.LogsAndFeedback => "控制事件日志与反馈归档",
         NavSection.Settings => "控制端配对 · 双步授权 · 密钥",
-        _ => "EasyColab"
+        _ => "XIcolab"
     };
 
     private AppThemeMode _themeMode;
@@ -132,7 +133,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public bool IsLuxeTheme { get => ThemeMode == AppThemeMode.ObsidianLuxe; set { if (value) ThemeMode = AppThemeMode.ObsidianLuxe; } }
     public bool IsCuteTheme { get => ThemeMode == AppThemeMode.PeachSouffle; set { if (value) ThemeMode = AppThemeMode.PeachSouffle; } }
-    public string ThemeSubtitle => ThemeMode == AppThemeMode.ObsidianLuxe ? "星曜曜石 · 高级感磨砂" : "蜜桃舒芙蕾 · 柔雾可爱感";
+    public string ThemeSubtitle => ThemeMode == AppThemeMode.ObsidianLuxe ? "深色" : "浅色";
 
     private bool _workbenchFullscreen;
     public bool WorkbenchFullscreen
@@ -384,7 +385,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public string RequiredModelsText
     {
         get => _requiredModelsText;
-        set => Set(ref _requiredModelsText, value);
+        set { if (Set(ref _requiredModelsText, value)) MappingsDirty = true; }
     }
 
     private string? _driveNextPage;
@@ -399,6 +400,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public ObservableCollection<DownloadTaskModel> DownloadTasks { get; } = new();
     public ObservableCollection<ControlEventModel> Events { get; } = new();
+    public bool HasRecentEvents => Events.Count > 0;
     public ObservableCollection<ArchiveReceiptModel> ArchiveReceipts { get; } = new();
 
     private DownloadSourceKind _downloadSource = DownloadSourceKind.Civitai;
@@ -421,10 +423,52 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public bool IsCivitaiSource { get => DownloadSource == DownloadSourceKind.Civitai; set { if (value) DownloadSource = DownloadSourceKind.Civitai; } }
 
     private string _downloadTarget = "loras";
-    public string DownloadTarget { get => _downloadTarget; set => Set(ref _downloadTarget, value); }
+    public string DownloadTarget { get => _downloadTarget; set => Set(ref _downloadTarget, value ?? ""); }
+
+    public IReadOnlyList<string> DownloadFormats => RequestValidation.WeightFormats;
+    private string _downloadFormat = "自动";
+    public string DownloadFormat
+    {
+        get => _downloadFormat;
+        set
+        {
+            if (Set(ref _downloadFormat, value ?? "自动")) OnPropertyChanged(nameof(DownloadFilenamePreview));
+        }
+    }
 
     private string _downloadFilename = "";
-    public string DownloadFilename { get => _downloadFilename; set => Set(ref _downloadFilename, value); }
+    public string DownloadFilename
+    {
+        get => _downloadFilename;
+        set
+        {
+            if (Set(ref _downloadFilename, value)) OnPropertyChanged(nameof(DownloadFilenamePreview));
+        }
+    }
+
+    public string DownloadFilenamePreview => string.IsNullOrWhiteSpace(DownloadFilename)
+        ? "留空：沿用来源文件名"
+        : DownloadFormat == "自动" && RequestValidation.ModelFormat(DownloadFilename).Length == 0
+            ? "将保存为：" + DownloadFilename.Trim() + " + 来源后缀"
+            : "将保存为：" + RequestValidation.CompleteModelFilename(DownloadFilename, DownloadFormat);
+
+    private bool _isSubmittingDownload;
+    public bool IsSubmittingDownload
+    {
+        get => _isSubmittingDownload;
+        private set
+        {
+            if (Set(ref _isSubmittingDownload, value))
+            {
+                OnPropertyChanged(nameof(CanSubmitDownload));
+                OnPropertyChanged(nameof(DownloadButtonText));
+            }
+        }
+    }
+    public bool CanSubmitDownload => IsSessionRunning && !Snapshot.Session.HasRunningDownload && !IsSubmittingDownload;
+    public string DownloadButtonText => IsSubmittingDownload ? "正在提交…"
+        : Snapshot.Session.HasRunningDownload ? "正在下载，完成后可提交下一项"
+        : IsSessionRunning ? "提交云端下载任务" : "需先启动实例";
 
     private string _downloadSha256 = "";
     public string DownloadSha256 { get => _downloadSha256; set => Set(ref _downloadSha256, value); }
@@ -438,7 +482,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private string _downloadRepoFile = "";
     public string DownloadRepoFile { get => _downloadRepoFile; set => Set(ref _downloadRepoFile, value); }
 
-    private string _downloadRevision = "main";
+    private string _downloadRevision = "";
     public string DownloadRevision { get => _downloadRevision; set => Set(ref _downloadRevision, value); }
 
     private string _downloadVersionId = "";
@@ -956,6 +1000,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public void SelectFolderForMapping(string folderId)
     {
         EditFolderId = folderId;
+        EditRelative = "";
         if (string.IsNullOrWhiteSpace(KreaRootId)) KreaRootId = folderId;
         ShowToast($"已填入文件夹 ID ({folderId[..Math.Min(10, folderId.Length)]}…)");
     }
@@ -1108,9 +1153,27 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         if (_client is null) return;
         if (!IsSessionRunning) { ShowToast("请先启动 ComfyUI 实例再发起模型下载", true); return; }
         if (Snapshot.Session.HasRunningDownload) { ShowToast("单实例同时仅运行一个下载任务", true); return; }
-        if (!RequestValidation.IsValidModelFilename(DownloadFilename))
+        if (IsSubmittingDownload) return;
+        var filename = RequestValidation.CompleteModelFilename(DownloadFilename, DownloadFormat);
+        if (!RequestValidation.IsValidDownloadName(filename))
         {
-            ShowToast("文件名格式或后缀不合法（须为 .safetensors/.gguf/.pt/.pth/.ckpt/.bin/.onnx/.sft）", true);
+            ShowToast("请输入合法的文件名，不要包含目录路径；也可以留空", true);
+            return;
+        }
+        var namedFormat = RequestValidation.ModelFormat(filename);
+        if (DownloadFormat != "自动" && namedFormat.Length > 0 && namedFormat != DownloadFormat)
+        {
+            ShowToast("文件名后缀与选中的文件类型不符", true);
+            return;
+        }
+        if (!Capabilities.DownloadFilenameDefaults && !RequestValidation.IsValidModelFilename(filename))
+        {
+            ShowToast("控制端仍是旧版。请先更新后端，或填写文件名并选择格式", true);
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(DownloadTarget))
+        {
+            ShowToast("请选择目标模型分类", true);
             return;
         }
         if (!string.IsNullOrWhiteSpace(DownloadSha256) && !RequestValidation.IsValidSha256(DownloadSha256))
@@ -1127,8 +1190,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 _ => "civitai"
             },
             ["target"] = DownloadTarget.Trim(),
-            ["filename"] = DownloadFilename.Trim()
         };
+        if (filename.Length > 0)
+            payload["filename"] = filename;
+        if (Capabilities.DownloadFilenameDefaults && DownloadFormat != "自动")
+            payload["file_format"] = DownloadFormat;
         if (!string.IsNullOrWhiteSpace(DownloadSha256))
             payload["sha256"] = DownloadSha256.Trim().ToLowerInvariant();
 
@@ -1150,7 +1216,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 }
                 payload["repo_id"] = DownloadRepoId.Trim();
                 payload["repo_file"] = DownloadRepoFile.Trim();
-                payload["revision"] = string.IsNullOrWhiteSpace(DownloadRevision) ? "main" : DownloadRevision.Trim();
+                if (!string.IsNullOrWhiteSpace(DownloadRevision)) payload["revision"] = DownloadRevision.Trim();
                 break;
             case DownloadSourceKind.Civitai:
                 if (!long.TryParse(DownloadVersionId.Trim(), out var vid) || vid <= 0)
@@ -1159,12 +1225,20 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                     return;
                 }
                 payload["version_id"] = vid;
-                if (long.TryParse(DownloadFileId.Trim(), out var fid) && fid > 0)
+                if (!string.IsNullOrWhiteSpace(DownloadFileId))
+                {
+                    if (!long.TryParse(DownloadFileId.Trim(), out var fid) || fid <= 0)
+                    {
+                        ShowToast("文件编号应为正整数，也可以留空用默认文件", true);
+                        return;
+                    }
                     payload["file_id"] = fid;
+                }
                 break;
         }
 
         // Never auto-retry download; on timeout pull state to check acceptance.
+        IsSubmittingDownload = true;
         try
         {
             var res = await _client.DownloadAsync(payload);
@@ -1177,6 +1251,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             ShowToast(FormatError(ex), true);
             await RefreshStateAsync(silent: true);
         }
+        finally { IsSubmittingDownload = false; }
     }
 
     public async Task SubmitFeedbackAsync()
@@ -1349,10 +1424,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         if (candidates.Count == 0)
             candidates = [.. Capabilities.ModelCategories];
 
+        if (WritableModelTargets.SequenceEqual(candidates)) return;
+        var selected = DownloadTarget;
         WritableModelTargets.Clear();
         foreach (var c in candidates) WritableModelTargets.Add(c);
-        if (!WritableModelTargets.Contains(DownloadTarget) && WritableModelTargets.Count > 0)
-            DownloadTarget = WritableModelTargets.Contains("loras") ? "loras" : WritableModelTargets[0];
+        DownloadTarget = candidates.Contains(selected) ? selected
+            : candidates.Contains("loras") ? "loras" : candidates.FirstOrDefault() ?? "";
     }
 
     private void NotifySnapshotDerived()
@@ -1372,7 +1449,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             nameof(ActiveAssignmentsDisplay), nameof(UsageStaleNotice),
             nameof(DriveAccountDisplay), nameof(ColabAccountDisplay),
             nameof(CivitaiSecretBadge), nameof(HfSecretBadge), nameof(ArchivePendingBadge),
-            nameof(CanLaunchSession)
+            nameof(CanLaunchSession), nameof(CanSubmitDownload), nameof(DownloadButtonText)
         })
         {
             OnPropertyChanged(name);
@@ -1396,9 +1473,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     private static string FormatError(Exception ex) => ex switch
     {
-        ControlException ce when (int)ce.StatusCode == 401 && ce.Code == "unauthorized" =>
+        ControlException ce when ce.StatusCode == System.Net.HttpStatusCode.Unauthorized && ce.Code == "unauthorized" =>
             "配对令牌失效 (401)，请前往「连接与账号」重新配置配对令牌",
-        ControlException ce when (int)ce.StatusCode == 401 =>
+        ControlException ce when ce.StatusCode == System.Net.HttpStatusCode.Unauthorized =>
             $"Google 授权失效或尚未完成 ({ce.Code})：{ce.Message}",
         ControlException ce => $"{ce.Message} ({ce.Code})",
         _ => $"控制端失联：{ex.Message}（已保留上次状态）"

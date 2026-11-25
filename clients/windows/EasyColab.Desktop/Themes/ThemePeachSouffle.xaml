@@ -1,6 +1,6 @@
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
-    <!-- Theme 2: 蜜桃舒芙蕾 · 可爱感 (Peach Soufflé Pastel Frosted Glass) -->
+    <!-- 浅色 -->
     <Color x:Key="BgTopColor">#FFF6FA</Color>
     <Color x:Key="BgMidColor">#FFF1F6</Color>
     <Color x:Key="BgBottomColor">#F1F7FF</Color>
@@ -45,21 +45,24 @@
     <!-- High-contrast deep plum ink for effortless readability -->
     <SolidColorBrush x:Key="TextPrimaryBrush" Color="#351F34" />
     <SolidColorBrush x:Key="TextSecondaryBrush" Color="#674864" />
-    <SolidColorBrush x:Key="TextMutedBrush" Color="#8D6C8A" />
+    <SolidColorBrush x:Key="TextMutedBrush" Color="#73536F" />
+    <SolidColorBrush x:Key="PopupSurfaceBrush" Color="#FFF9FC" />
+    <SolidColorBrush x:Key="ControlOutlineBrush" Color="#9E7189" />
+    <SolidColorBrush x:Key="DisabledSurfaceBrush" Color="#F0E2ED" />
 
-    <SolidColorBrush x:Key="AccentPrimaryBrush" Color="#EA5B91" />
-    <SolidColorBrush x:Key="AccentPrimaryHoverBrush" Color="#F171A1" />
+    <SolidColorBrush x:Key="AccentPrimaryBrush" Color="#A61957" />
+    <SolidColorBrush x:Key="AccentPrimaryHoverBrush" Color="#8E164B" />
     <SolidColorBrush x:Key="OnAccentPrimaryBrush" Color="#FFFFFF" />
-    <SolidColorBrush x:Key="AccentSecondaryBrush" Color="#8B6CF5" />
+    <SolidColorBrush x:Key="AccentSecondaryBrush" Color="#5D3FBA" />
     <SolidColorBrush x:Key="AccentSoftBrush" Color="#24EA5B91" />
 
-    <SolidColorBrush x:Key="SuccessBrush" Color="#139E7C" />
+    <SolidColorBrush x:Key="SuccessBrush" Color="#087258" />
     <SolidColorBrush x:Key="SuccessSoftBrush" Color="#20139E7C" />
-    <SolidColorBrush x:Key="WarningBrush" Color="#D97706" />
+    <SolidColorBrush x:Key="WarningBrush" Color="#8B4900" />
     <SolidColorBrush x:Key="WarningSoftBrush" Color="#22D97706" />
-    <SolidColorBrush x:Key="DangerBrush" Color="#E11D48" />
+    <SolidColorBrush x:Key="DangerBrush" Color="#A01437" />
     <SolidColorBrush x:Key="DangerSoftBrush" Color="#20E11D48" />
-    <SolidColorBrush x:Key="InfoBrush" Color="#3B82F6" />
+    <SolidColorBrush x:Key="InfoBrush" Color="#2454AE" />
     <SolidColorBrush x:Key="InfoSoftBrush" Color="#203B82F6" />
 
     <Color x:Key="GlassShadowColor">#28D66A9E</Color>

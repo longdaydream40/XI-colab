@@ -114,27 +114,13 @@ struct MainStudioView: View {
 
     func sidebarTopHeader(palette: StudioPalette) -> some View {
         HStack(spacing: 6) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(Color(red: 0.88, green: 0.95, blue: 0.98))
-                Image(systemName: "cloud.fill")
-                    .font(.system(size: 14))
-                    .foregroundStyle(.white)
-                Canvas { context, size in
-                    let points = [CGPoint(x: 5.5, y: 11.7), CGPoint(x: 10, y: 8.5), CGPoint(x: 14.5, y: 11.7)]
-                    var line = Path()
-                    line.move(to: points[0])
-                    line.addLine(to: points[1])
-                    line.addLine(to: points[2])
-                    context.stroke(line, with: .color(Color(red: 0.98, green: 0.43, blue: 0.19)), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-                    for point in points {
-                        context.fill(Path(ellipseIn: CGRect(x: point.x - 1.15, y: point.y - 1.15, width: 2.3, height: 2.3)), with: .color(Color(red: 1, green: 0.58, blue: 0.27)))
-                    }
-                }
+            if let url = Bundle.main.url(forResource: "XIcolab", withExtension: "png"),
+               let avatar = NSImage(contentsOf: url) {
+                Image(nsImage: avatar).resizable().frame(width: 22, height: 22)
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
             }
-            .frame(width: 20, height: 20)
 
-            Text("EasyColab")
+            Text("XIcolab")
                 .font(.system(size: 13.5, weight: .bold, design: .rounded))
                 .foregroundStyle(.primary)
                 .lineLimit(1)

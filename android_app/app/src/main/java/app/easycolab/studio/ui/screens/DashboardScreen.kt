@@ -176,7 +176,7 @@ private fun UnconfiguredBannerCard(onGoSettings: () -> Unit) {
     val pal = LocalGlassPalette.current
     GlassCard(elevated = true) {
         GlassSectionHeader(
-            title = "欢迎使用 EasyColab ComfyUI 工作台",
+            title = "欢迎使用 XIcolab · ComfyUI",
             subtitle = "请先前往「连接与日志」填写控制服务地址与配对令牌，并完成 Google Drive + Colab 双步授权。",
             icon = Icons.Rounded.Shield,
             trailing = {

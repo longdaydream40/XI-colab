@@ -188,7 +188,8 @@ class ControlRepository(
     suspend fun submitDownload(
         source: DownloadSource,
         targetCategory: String,
-        filename: String,
+        filename: String? = null,
+        fileFormat: String? = null,
         sha256: String? = null,
         directUrl: String? = null,
         repoId: String? = null,
@@ -200,14 +201,15 @@ class ControlRepository(
         val payload = JSONObject().apply {
             put("source", source.wire)
             put("target", targetCategory.trim())
-            put("filename", filename.trim())
+            filename?.trim()?.takeIf { it.isNotEmpty() }?.let { put("filename", it) }
+            fileFormat?.let { put("file_format", it) }
             sha256?.trim()?.takeIf { it.isNotEmpty() }?.let { put("sha256", it.lowercase()) }
             when (source) {
                 DownloadSource.DIRECT -> put("url", directUrl?.trim().orEmpty())
                 DownloadSource.HUGGINGFACE -> {
                     put("repo_id", repoId?.trim().orEmpty())
                     put("repo_file", repoFile?.trim().orEmpty())
-                    put("revision", revision?.trim()?.takeIf { it.isNotEmpty() } ?: "main")
+                    revision?.trim()?.takeIf { it.isNotEmpty() }?.let { put("revision", it) }
                 }
                 DownloadSource.CIVITAI -> {
                     versionId?.let { put("version_id", it) }

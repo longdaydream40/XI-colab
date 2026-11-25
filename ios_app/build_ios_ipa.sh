@@ -32,84 +32,11 @@ if [ -f "${SCRIPT_DIR}/PrivacyInfo.xcprivacy" ]; then
 fi
 
 # 2. Generate full-bleed iOS / iPadOS AppIcon PNGs programmatically
-swift - "${APP_BUNDLE}" << 'SWIFT_IOS_ICON'
-import AppKit
-
-let outDir = CommandLine.arguments[1]
-
-func renderIOSIcon(size: Int, filename: String) {
-    let s = CGFloat(size)
-    let rep = NSBitmapImageRep(
-        bitmapDataPlanes: nil,
-        pixelsWide: size,
-        pixelsHigh: size,
-        bitsPerSample: 8,
-        samplesPerPixel: 4,
-        hasAlpha: true,
-        isPlanar: false,
-        colorSpaceName: .deviceRGB,
-        bytesPerRow: 0,
-        bitsPerPixel: 0
-    )!
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)!
-    let c = NSGraphicsContext.current!.cgContext
-    c.scaleBy(x: s / 1024.0, y: s / 1024.0)
-    c.setAllowsAntialiasing(true)
-
-    // Full-bleed sky gradient background (iOS SpringBoard applies squircle mask automatically)
-    let bgColors = [
-        NSColor(calibratedRed: 0.78, green: 0.89, blue: 0.96, alpha: 1.0).cgColor,
-        NSColor(calibratedRed: 0.95, green: 0.98, blue: 1.00, alpha: 1.0).cgColor
-    ] as CFArray
-    let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: bgColors, locations: [0.0, 1.0])!
-    c.drawLinearGradient(grad, start: CGPoint(x: 120, y: 0), end: CGPoint(x: 900, y: 1024), options: [])
-
-    c.saveGState()
-    c.translateBy(x: -7, y: -48)
-
-    let cloud = CGMutablePath()
-    cloud.move(to: CGPoint(x: 290, y: 395))
-    cloud.addCurve(to: CGPoint(x: 288, y: 635), control1: CGPoint(x: 200, y: 395), control2: CGPoint(x: 188, y: 608))
-    cloud.addCurve(to: CGPoint(x: 632, y: 710), control1: CGPoint(x: 332, y: 798), control2: CGPoint(x: 562, y: 836))
-    cloud.addCurve(to: CGPoint(x: 740, y: 612), control1: CGPoint(x: 694, y: 708), control2: CGPoint(x: 736, y: 664))
-    cloud.addCurve(to: CGPoint(x: 738, y: 395), control1: CGPoint(x: 856, y: 605), control2: CGPoint(x: 874, y: 395))
-    cloud.closeSubpath()
-
-    c.saveGState()
-    c.setShadow(offset: CGSize(width: 0, height: -14), blur: 28, color: NSColor(calibratedRed: 0.20, green: 0.44, blue: 0.62, alpha: 0.20).cgColor)
-    c.addPath(cloud)
-    c.setFillColor(NSColor.white.cgColor)
-    c.fillPath()
-    c.restoreGState()
-
-    c.setStrokeColor(NSColor(calibratedRed: 0.95, green: 0.40, blue: 0.17, alpha: 1.0).cgColor)
-    c.setLineWidth(38)
-    c.setLineCap(.round)
-    c.setLineJoin(.round)
-    c.move(to: CGPoint(x: 390, y: 506))
-    c.addLine(to: CGPoint(x: 512, y: 590))
-    c.addLine(to: CGPoint(x: 636, y: 506))
-    c.strokePath()
-
-    for pt in [CGPoint(x: 390, y: 506), CGPoint(x: 512, y: 590), CGPoint(x: 636, y: 506)] {
-        c.setFillColor(NSColor(calibratedRed: 1.0, green: 0.57, blue: 0.25, alpha: 1.0).cgColor)
-        c.fillEllipse(in: CGRect(x: pt.x - 36, y: pt.y - 36, width: 72, height: 72))
-    }
-
-    c.restoreGState()
-    NSGraphicsContext.restoreGraphicsState()
-
-    let pngData = rep.representation(using: .png, properties: [:])!
-    try! pngData.write(to: URL(fileURLWithPath: "\(outDir)/\(filename)"))
-}
-
-renderIOSIcon(size: 120, filename: "AppIcon60x60@2x.png")
-renderIOSIcon(size: 180, filename: "AppIcon60x60@3x.png")
-renderIOSIcon(size: 152, filename: "AppIcon76x76@2x~ipad.png")
-renderIOSIcon(size: 167, filename: "AppIcon83.5x83.5@2x~ipad.png")
-renderIOSIcon(size: 1024, filename: "AppIcon1024.png")
-SWIFT_IOS_ICON
+ICON_SOURCE="${PROJECT_ROOT}/assets/brand/xicolab.png"
+for item in 120:AppIcon60x60@2x.png 180:AppIcon60x60@3x.png 152:AppIcon76x76@2x~ipad.png 167:AppIcon83.5x83.5@2x~ipad.png 1024:AppIcon1024.png; do
+    size="${item%%:*}"
+    sips -z "$size" "$size" "${ICON_SOURCE}" --out "${APP_BUNDLE}/${item#*:}" >/dev/null
+done
 
 # 3. Generate iOS / iPadOS Info.plist
 GOOGLE_OAUTH_SCHEME="$(/usr/bin/python3 -c '
@@ -129,7 +56,7 @@ cat > "${APP_BUNDLE}/Info.plist" <<EOF
     <key>CFBundleDevelopmentRegion</key>
     <string>zh_CN</string>
     <key>CFBundleDisplayName</key>
-    <string>${APP_NAME}</string>
+    <string>XIcolab</string>
     <key>CFBundleExecutable</key>
     <string>${APP_NAME}</string>
     <key>CFBundleIdentifier</key>

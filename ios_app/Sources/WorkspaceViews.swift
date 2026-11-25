@@ -75,7 +75,7 @@ struct CreateTabView: View {
 
     private var createTopHeaderBar: some View {
         HStack(spacing: 8) {
-            Text("EasyColab")
+            Text("XIcolab")
                 .font(.headline.weight(.bold))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)

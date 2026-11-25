@@ -34,6 +34,11 @@ AssertTrue(!RequestValidation.IsValidRelativePath("../secret"), "Parent escape r
 AssertTrue(!RequestValidation.IsValidRelativePath("/abs/path"), "Absolute path rejected");
 AssertTrue(RequestValidation.IsValidModelFilename("my_lora.safetensors"), "Valid safetensors filename");
 AssertTrue(!RequestValidation.IsValidModelFilename("payload.exe"), "Non-weight extension rejected");
+AssertTrue(RequestValidation.CompleteModelFilename("自定义 v2", "safetensors") == "自定义 v2.safetensors", "Append selected suffix");
+AssertTrue(RequestValidation.CompleteModelFilename("已有.GGUF", "gguf") == "已有.GGUF", "Do not append twice");
+AssertTrue(RequestValidation.CompleteModelFilename("with space", "自动") == "with space", "Defer inference to source");
+AssertTrue(RequestValidation.CompleteModelFilename("", "gguf") == "", "Use source filename when blank");
+AssertTrue(!RequestValidation.IsValidDownloadName("../some.gguf"), "Reject paths");
 AssertTrue(RequestValidation.IsValidHfRepo("owner/model-name"), "Valid HF repo");
 AssertTrue(!RequestValidation.IsValidHfRepo("owner/.."), "Invalid HF repo");
 
@@ -71,4 +76,4 @@ AssertTrue(Math.Abs(snap.Session.Tasks[0].ProgressPercent - 50.0) < 0.01, "Downl
 AssertTrue(snap.Google.IsFullyAuthorized, "Both Google accounts authorized");
 AssertTrue(snap.ArchivePending == 2, "Archive pending parsed");
 
-Console.WriteLine("EasyColab Windows desktop model & security guard tests PASSED.");
+Console.WriteLine("XIcolab Windows desktop model, download names and security guard tests PASSED.");

@@ -110,12 +110,7 @@ class EasyColabMainWindow(WorkspaceMixin, QMainWindow):
         self._last_packs_sig: object = None
         self._last_cfy_out_sig: object = None
 
-        self.setWindowTitle(
-            tr(
-                "EasyColab — 云端大显存多模态 AI 创作工作台",
-                "EasyColab — Cloud High-VRAM Multimodal AI Studio",
-            )
-        )
+        self.setWindowTitle(tr("XIcolab · 旧版多模型工作台", "XIcolab · Legacy Multimodal Studio"))
         self.setWindowIcon(build_app_icon())
         self.resize(1480, 900)
         self.setMinimumSize(1280, 820)
@@ -209,12 +204,7 @@ class EasyColabMainWindow(WorkspaceMixin, QMainWindow):
         self._last_cfy_out_sig = None
 
         # 4. Update window title
-        self.setWindowTitle(
-            tr(
-                "EasyColab — 云端大显存多模态 AI 创作工作台",
-                "EasyColab — Cloud High-VRAM Multimodal AI Studio",
-            )
-        )
+        self.setWindowTitle(tr("XIcolab · 旧版多模型工作台", "XIcolab · Legacy Multimodal Studio"))
 
         # 5. Rebuild fresh central widget
         central = QWidget()
@@ -313,7 +303,7 @@ class EasyColabMainWindow(WorkspaceMixin, QMainWindow):
         logo.setPixmap(draw_easycolab_icon_pixmap(22))
         h_lay.addWidget(logo)
 
-        title = QLabel("EasyColab")
+        title = QLabel("XIcolab")
         title.setStyleSheet("font-size: 14px; font-weight: 800; letter-spacing: 0.2px;")
         h_lay.addWidget(title)
         h_lay.addStretch(1)

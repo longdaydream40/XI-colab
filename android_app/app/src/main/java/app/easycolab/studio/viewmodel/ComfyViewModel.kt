@@ -963,6 +963,7 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
         source: DownloadSource,
         targetCategory: String,
         filename: String,
+        fileFormat: String?,
         sha256: String,
         directUrl: String,
         repoId: String,
@@ -984,8 +985,19 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
             showToast("请选择目标模型分类", isError = true)
             return
         }
-        if (!RequestValidators.isValidModelFilename(filename)) {
-            showToast("文件名不合法或后缀不受支持（须为 .safetensors/.gguf/.pt/.pth/.ckpt/.bin/.onnx/.sft）", isError = true)
+        if (cur.isSubmittingDownload) return
+        val completedName = RequestValidators.completeModelFilename(filename, fileFormat)
+        if (!RequestValidators.isValidDownloadName(completedName)) {
+            showToast("请输入合法的文件名，不要包含目录路径；也可以留空", isError = true)
+            return
+        }
+        val namedFormat = RequestValidators.modelFormat(completedName)
+        if (fileFormat != null && namedFormat != null && fileFormat != namedFormat) {
+            showToast("文件名后缀与所选文件类型不符", isError = true)
+            return
+        }
+        if (!cur.capabilities.downloadFilenameDefaults && !RequestValidators.isValidModelFilename(completedName)) {
+            showToast("控制端仍是旧版。请先更新后端，或填写文件名并选择格式", isError = true)
             return
         }
         if (sha256.isNotBlank() && !RequestValidators.isValidSha256(sha256)) {
@@ -1006,6 +1018,10 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
             showToast("请填写有效的 Civitai 模型版本编号 (version_id)", isError = true)
             return
         }
+        if (source == DownloadSource.CIVITAI && fileIdRaw.isNotBlank() && (fileId == null || fileId <= 0L)) {
+            showToast("文件编号应为正整数，也可以留空用默认文件", isError = true)
+            return
+        }
 
         viewModelScope.launch {
             _ui.update { it.copy(isSubmittingDownload = true, downloadError = null) }
@@ -1013,7 +1029,8 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
                 repository.submitDownload(
                     source = source,
                     targetCategory = targetCategory,
-                    filename = filename,
+                    filename = completedName.ifBlank { null },
+                    fileFormat = fileFormat.takeIf { cur.capabilities.downloadFilenameDefaults },
                     sha256 = sha256.ifBlank { null },
                     directUrl = directUrl,
                     repoId = repoId,

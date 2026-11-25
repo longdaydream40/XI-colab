@@ -59,18 +59,18 @@
 
 ## 下载
 
-模型由 Colab 读取并直接写到 Drive，控制机只发任务参数。通用字段是 `source`、`target`、`filename`、可选 `sha256`。以小文件先测自己的仓库权限。
+模型由 Colab 读取并直接写到 Drive，控制机只发任务参数。`source` 和 `target` 必填。`filename`、`file_format`、`sha256` 可省略。`filename` 留空就采用来源名称，只填基本名则按格式补后缀；`file_format` 默认为自动识别，也可指定 `safetensors`、`gguf`、`pt`、`pth`、`ckpt`、`bin`、`onnx` 或 `sft`。已知源格式与指定后缀不一致时拒绝写入。控制端的 `/v1/capabilities` 通过 `download_filename_defaults: true` 表示支持这套行为。
 
 | 来源 | 专用字段 |
 |---|---|
 | `direct` | `url` 为对外可访问的 HTTPS 直链；拒绝本机、内网、非标准端口以及重定向到内网。 |
 | `huggingface` | `repo_id` 形如 `owner/model`、`repo_file` 为仓库内文件、`revision` 默认 `main`，需要可复现时传提交号。私有或受限仓库需保存有权访问的读取令牌。 |
-| `civitai` | `version_id` 是模型版本编号，不是模型页面编号；多文件版本须传 `file_id`。使用已保存的 Civitai 密钥，按发布的 SHA-256 校验。失败时不会把网页当模型保存。 |
+| `civitai` | `version_id` 是模型版本编号，不是模型页面编号。`file_id` 省略时优先选同格式的唯一主文件，或唯一候选文件；有歧义才需指定。使用已保存的 Civitai 密钥，按发布的 SHA-256 校验。失败时不会把网页当模型保存。 |
 
-示例：`{"source":"civitai","target":"loras","filename":"my-model.safetensors","version_id":123,"file_id":456}`。示例编号仅作格式说明。任务数据有 `state: running / succeeded / failed`、`bytes`、可用时的 `total_bytes`、成功后的 `sha256` 或失败的 `error`。文件先写临时名称，核对网盘回读，再发布最终名称；发现同名时拒绝覆盖。部分下载不做断点续传。
+示例：`{"source":"civitai","target":"loras","filename":"my-model.safetensors","version_id":123,"file_id":456}`。示例编号仅作格式说明。任务数据有 `state: running / succeeded / failed`、`bytes`、可用时的 `total_bytes`、成功后的 `filename` 和 `sha256`，或失败的 `error`。文件先写临时名称，核对网盘回读，再发布最终名称；发现同名时拒绝覆盖。部分下载不做断点续传。
 
 ## Android / Windows 接入
 
 - Android：源码在 `clients/android/src/main/java/xi/easycolab/EasyColabClient.java`，最低版本 Android API 26。把类并入项目或通过 `verify.sh` 生成的 JAR 引用，传给它一个后台 `Executor`。项目清单需要互联网权限。若使用默认 Tailscale HTTP 地址，把 `clients/android/network_security_config.xml` 复制到应用 `res/xml/`，声明 `android:networkSecurityConfig="@xml/network_security_config"`，只放开这个地址。不要全局允许明文。工作台用 WebView：加载返回的 `url`，在 `onReceivedHttpAuthRequest` 仅当主机和本次工作台主机一致、认证域为 `EasyColab ComfyUI` 时才 `handler.proceed(username,password)`，其它请求取消。不要覆盖网页证书错误。
 - Windows：源码项目 `clients/windows/EasyColab.Client.csproj` 可直接作为 .NET 10 库引用，用 `EasyColabClient` 调用上表。接 WebView2 时监听 `BasicAuthenticationRequested` 并按同样的主机和认证域校验后填 `Response.UserName`、`Response.Password`，使用 `Navigate(url)` 打开。若改用系统浏览器，让浏览器弹认证框即可。两个端都不要把控制端令牌发给 ComfyUI。
-- 两端连接库已经提供全套控制方法，但没有窗口、账户设置页面、WebView 或独立的 Android 安装包。用户可以自行实现上面的前端交互。
+- 上文是连接库的用法；仓库也有现成的 Android 和 Windows 客户端，入口见[项目首页](../../README.md)。

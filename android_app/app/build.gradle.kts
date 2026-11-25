@@ -75,7 +75,7 @@ android {
         applicationId = "app.easycolab.studio"
         minSdk = 26
         targetSdk = 37
-        versionCode = 20000
+        versionCode = 20001
         versionName = appVersionName
         vectorDrawables {
             useSupportLibrary = true

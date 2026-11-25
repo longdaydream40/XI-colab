@@ -52,11 +52,11 @@ if sys.platform == "win32":
                             "040904B0",
                             [
                                 StringStruct("CompanyName", "EasyColab Open Source"),
-                                StringStruct("FileDescription", "EasyColab AI Studio"),
+                                StringStruct("FileDescription", "XIcolab Legacy Multimodal Studio"),
                                 StringStruct("FileVersion", ".".join(str(n) for n in APP_VERSION_QUAD)),
                                 StringStruct("InternalName", "EasyColab"),
                                 StringStruct("OriginalFilename", "EasyColab.exe"),
-                                StringStruct("ProductName", "EasyColab"),
+                                StringStruct("ProductName", "XIcolab"),
                                 StringStruct("ProductVersion", APP_VERSION),
                             ],
                         )

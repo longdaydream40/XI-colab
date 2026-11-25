@@ -77,7 +77,7 @@ struct IOSOnboardingSheet: View {
                 .padding(.horizontal, 22)
                 .padding(.bottom, 16)
             }
-            .navigationTitle("EasyColab iOS")
+            .navigationTitle("XIcolab")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {

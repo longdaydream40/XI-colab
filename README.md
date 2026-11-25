@@ -1,10 +1,12 @@
-# XI-colab
+# XIcolab
+
+<img src="assets/brand/xicolab.png" width="96" height="96" alt="XIcolab 头像">
 
 **简体中文** · [English](README_EN.md)
 
 用 Android 或 Windows 管理 Google Colab 上的 **ComfyUI**。在客户端选卡、看额度、指定 Google Drive 文件夹，开机后直接打开画布。关机释放的是 Colab 实例；已经写回网盘的模型、工作流和成品还在。
 
-**[下载安卓安装包](https://github.com/longdaydream40/XI-colab/releases/download/1.1.0-comfyui.1/EasyColab-Android.apk)** · [预览发行版](https://github.com/longdaydream40/XI-colab/releases/tag/1.1.0-comfyui.1) · [Windows 运行说明](clients/windows/README.md)
+**[下载安卓安装包](https://github.com/longdaydream40/XI-colab/releases/download/1.1.2-comfyui.1/XIcolab-Android.apk)** · **[下载 Windows x64 单文件版](https://github.com/longdaydream40/XI-colab/releases/download/1.1.2-comfyui.1/XIcolab-Windows-x64.exe)** · [预览发行版](https://github.com/longdaydream40/XI-colab/releases/tag/1.1.2-comfyui.1)
 
 ## 三部分各做什么
 
@@ -21,11 +23,7 @@
 ### 1. 安装客户端
 
 - **Android 8.0 或更新版本**：下载上面的签名安装包。装客户端不会自动启动控制机上的服务。
-- **Windows 10 / 11**：本次没有 Windows 安装包。安装 .NET 10 开发工具包与 WebView2 运行库后，在源码根目录运行：
-
-  ```powershell
-  dotnet run --project clients/windows/EasyColab.Desktop/EasyColab.Desktop.csproj
-  ```
+- **Windows 10 / 11 x64**：下载单文件 `.exe` 后直接运行。不用另装 .NET；要使用内嵌画布，系统仍需 Microsoft Edge WebView2 运行库。自行编译见[Windows 运行说明](clients/windows/README.md)。
 
 ### 2. 在 Linux 上启动控制端
 
@@ -60,7 +58,8 @@ Colab 需要能通过加密网页地址访问控制机的令牌中转器，Token
 
 ## 预览版说明
 
-- 当前安卓内嵌画布还没有文件选择器。上传参考图或导入本地工作流时，从画布页用**系统浏览器**打开工作台。
+- 两端统一使用「深色 / 浅色」主题。安卓内嵌画布可调用文件选择器；如画布无法内嵌打开，可切到系统浏览器。
+- 下载时选文件类型只需填基本文件名，自动补后缀；文件名留空沿用来源，其他可选项按默认值。缺少下载来源或无法辨认文件时会提示。使用完整默认行为需更新控制端。
 - 发行包已验签，Android 和后端测试通过，Windows 已交叉编译。现用控制机已验证 Google Drive 目录和 Colab 额度可读；预览包未做安卓真机出图验收。
 - `app.py`、`EasyColab_Server.ipynb`、`windows_app/`、`macos_app/`、`ios_app/` 和原 Windows 自动构建文件是上游多模型版保留内容，**不属于 XI-colab 的启动流程**。
 

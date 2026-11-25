@@ -130,7 +130,7 @@ class ColabGuideDialog(QDialog):
     def _populate_ui(self) -> None:
         pal = DARK_PALETTE if self.vm.dark_mode else LIGHT_PALETTE
         self._pal = pal
-        self.setWindowTitle(tr("EasyColab 快速上手指南", "EasyColab Quick Start Guide"))
+        self.setWindowTitle(tr("XIcolab 快速上手指南", "XIcolab Quick Start Guide"))
         self.setStyleSheet(build_stylesheet(pal))
 
         steps = get_onboarding_steps()
