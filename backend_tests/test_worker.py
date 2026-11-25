@@ -13,7 +13,17 @@ import pytest
 import requests
 
 from comfy_backend import transfer
-from comfy_backend.worker import Worker, WorkerError, free_port, nginx_config, unpack
+from comfy_backend.worker import (
+    COMFY_COMMIT,
+    LEGACY_COMFY_ARCHIVE,
+    LEGACY_COMFY_FILES,
+    Worker,
+    WorkerError,
+    free_port,
+    nginx_config,
+    startup_error,
+    unpack,
+)
 
 
 @pytest.fixture
@@ -38,6 +48,70 @@ def test_archive_package_checks_before_extracting(tmp_path):
     with pytest.raises(WorkerError, match="Unsafe"):
         unpack(pkg, tmp_path / "bad")
     assert not (tmp_path / "bad").exists()
+
+
+def test_legacy_bundle_restores_only_missing_pinned_sources(worker, monkeypatch):
+    worker.config["bundle_sha256"] = LEGACY_COMFY_ARCHIVE
+    comfy = worker.root / "ComfyUI"
+    keep = comfy / next(iter(LEGACY_COMFY_FILES))
+    keep.parent.mkdir(parents=True)
+    keep.write_text("already provided")
+    used = []
+
+    def fetch(name, spec):
+        used.append(spec)
+        f = worker.root / name
+        f.write_text("verified upstream source")
+        return str(f)
+
+    monkeypatch.setattr(worker, "binary", fetch)
+    worker.restore_legacy_comfy_files(comfy)
+    assert keep.read_text() == "already provided"
+    assert len(used) == 3
+    for url, digest in used:
+        name = url.split(COMFY_COMMIT + "/", 1)[1]
+        assert digest == LEGACY_COMFY_FILES[name]
+        assert (comfy / name).read_text() == "verified upstream source"
+
+
+def test_required_model_cache_is_staged_and_preferred(worker, monkeypatch):
+    root = worker.root / "mounted"
+    root.mkdir()
+    (root / "model.safetensors").write_bytes(b"test")
+    worker.mounts["text_encoders"] = (root, None, None)
+    worker.config.update(
+        required_models={"text_encoders": ["model.safetensors"]},
+        required_nodes=[],
+        model_kinds=["text_encoders"],
+    )
+    worker.rc = ["rclone"]
+
+    def fetch(args, *_):
+        assert args[1:3] == ["copyto", "text_encoders:model.safetensors"]
+        args[3].write_bytes(b"test")
+
+    monkeypatch.setattr(worker, "run", fetch)
+    monkeypatch.setattr(
+        "comfy_backend.worker.shutil.disk_usage", lambda _: SimpleNamespace(free=8 * 1024**3)
+    )
+    worker.stage_required_models()
+    local = worker.root / "fast-models" / "text_encoders"
+    assert (local / "model.safetensors").read_bytes() == b"test"
+    monkeypatch.setattr(worker, "spawn", lambda *a, **kw: SimpleNamespace(poll=lambda: None))
+    monkeypatch.setattr("comfy_backend.worker.local_json", lambda *a, **kw: {})
+    worker.start_comfy(worker.root, worker.root / "python")
+    config = json.loads((worker.root / "extra_model_paths.yaml").read_text())
+    assert list(config) == ["easycolab_drive", "easycolab_fast_disk"]
+    assert config["easycolab_fast_disk"] == {"is_default": True, "text_encoders": str(local)}
+
+
+def test_startup_error_reports_module_without_echoing_log(worker):
+    log = worker.root / "comfyui.log"
+    log.write_text("secret=value\nModuleNotFoundError: No module named 'comfy.ldm.models'\n")
+    assert (
+        startup_error(log, 1)
+        == "ComfyUI exited during startup (code 1): ModuleNotFoundError (comfy.ldm.models)."
+    )
 
 
 def test_mount_missing_fails_closed(worker, monkeypatch, tmp_path):

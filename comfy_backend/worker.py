@@ -36,6 +36,13 @@ TUNNEL = (
     "56f13335143ec0e22772963290683a84a04114a35ec64cbc794a4d39ff9bb8cf",
 )
 COMFY_COMMIT = "355cd6b14c92c19ac3188fe528e47a3f21ef5178"
+LEGACY_COMFY_ARCHIVE = "674fdb1ff859e22cbaa9face19fb980b9a6a871f510aa183fd33d2928a5d99e6"
+LEGACY_COMFY_FILES = {
+    "comfy/ldm/models/autoencoder.py": "24b5a9126539733ef15f36e0d723abde8a8fb3319184083970b385ab918404f0",
+    "comfy_api/input/__init__.py": "13a35aed9b7d410ad6b3971ba3177ec103aedb02158fa5e8d9e1062015f0a9a6",
+    "comfy_api/input/basic_types.py": "c91648aa1bde3cc53be02edd4e941ee3695f9c0323df37aba8d8b80b1db59feb",
+    "comfy_api/input/video_types.py": "76ef537120fdab8077412ff1cb3c5739f3748dd818fa6bbc07829af5001b20d7",
+}
 CORE = frozenset("torch torchvision torchaudio triton".split())
 
 
@@ -49,6 +56,33 @@ OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect
 
 class WorkerError(RuntimeError):
     pass
+
+
+def startup_error(log, returncode):
+    with contextlib.suppress(OSError):
+        with log.open("rb") as stream:
+            stream.seek(max(0, log.stat().st_size - 24_000))
+            tail = stream.read().decode(errors="replace")
+        errors = []
+        for line in tail.splitlines():
+            match = re.fullmatch(r"([A-Za-z_][\w.]*(?:Error|Exception)):\s*(.*)", line.strip())
+            if not match:
+                continue
+            kind, text = match.groups()
+            # Only report a module name or known cause, not arbitrary command output or credentials.
+            module = re.search(r"(?:No module named|cannot import name) '([A-Za-z_][\w.]{0,100})'", text)
+            if module:
+                kind += " (" + module[1] + ")"
+            elif "CUDA" in text:
+                kind += " (CUDA)"
+            elif "Read-only file system" in text:
+                kind += " (read-only filesystem)"
+            elif "Permission denied" in text:
+                kind += " (permission denied)"
+            errors.append(kind)
+        if errors:
+            return f"ComfyUI exited during startup (code {returncode}): {errors[-1]}."
+    return f"ComfyUI exited during startup (code {returncode})."
 
 
 def local_json(port, path, data=None, timeout=4):
@@ -98,6 +132,11 @@ http {{
     access_log off;
     map $http_upgrade $connection_upgrade {{ default upgrade; '' ''; }}
     client_max_body_size 512m;
+    client_body_temp_path "{directory}/nginx-body";
+    proxy_temp_path "{directory}/nginx-proxy";
+    fastcgi_temp_path "{directory}/nginx-fastcgi";
+    uwsgi_temp_path "{directory}/nginx-uwsgi";
+    scgi_temp_path "{directory}/nginx-scgi";
     proxy_http_version 1.1;
     proxy_buffering off;
     proxy_request_buffering off;
@@ -503,6 +542,19 @@ token = {token}
                     raise WorkerError(f"Required model is not visible after mounting: {kind}/{name}.")
         self.state["mounts"] = sorted(self.mounts)
 
+    def restore_legacy_comfy_files(self, comfy):
+        if self.config.get("bundle_sha256") != LEGACY_COMFY_ARCHIVE:
+            return
+        for name, checksum in LEGACY_COMFY_FILES.items():
+            target = comfy / name
+            if target.is_file():
+                continue
+            url = f"https://raw.githubusercontent.com/Comfy-Org/ComfyUI/{COMFY_COMMIT}/{name}"
+            source = Path(self.binary(f"repair-{target.name}", (url, checksum)))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            source.chmod(0o600)
+            source.replace(target)
+
     def install_comfy(self):
         self.record("restoring_comfyui", 45)
         comfy = self.root / "ComfyUI"
@@ -522,6 +574,7 @@ token = {token}
                     raise WorkerError(f"SHA-256 mismatch for {target.name}.")
             unpack(archive, self.root)
             archive.unlink()
+            self.restore_legacy_comfy_files(comfy)
         else:
             comfy.mkdir()
             self.run(["git", "init", "-q", comfy], 20, "Could not initialize ComfyUI source checkout.")
@@ -589,14 +642,62 @@ token = {token}
         )
         return comfy, python
 
+    def stage_required_models(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        jobs = []
+        for kind in ("diffusion_models", "text_encoders", "vae", "checkpoints"):
+            for name in self.config["required_models"].get(kind, []):
+                source = self.mounts[kind][0] / name
+                if source.is_file():
+                    jobs.append((kind, name, source.stat().st_size))
+        if not jobs:
+            return
+        if shutil.disk_usage(self.root).free < sum(size for _, _, size in jobs) + 5 * 1024**3:
+            raise WorkerError("Not enough instance disk space to cache the required model weights.")
+        self.record("caching_required_models", 62)
+
+        def fetch(job):
+            kind, name, size = job
+            local = self.root / "fast-models" / kind / name
+            if local.is_file() and local.stat().st_size == size:
+                return
+            local.parent.mkdir(parents=True, exist_ok=True)
+            temp = local.with_suffix(".partial")
+            try:
+                self.run(
+                    [
+                        *self.rc,
+                        "copyto",
+                        f"{kind}:{name}",
+                        temp,
+                        "--multi-thread-streams",
+                        "6",
+                        "--multi-thread-cutoff",
+                        "64Mi",
+                        "--multi-thread-chunk-size",
+                        "64Mi",
+                    ],
+                    480,
+                    f"Could not cache required {kind} weight on the instance disk.",
+                )
+                if temp.stat().st_size != size:
+                    raise WorkerError(f"Cached {kind} weight does not match its Drive size.")
+                temp.replace(local)
+            finally:
+                temp.unlink(missing_ok=True)
+
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            for _ in executor.map(fetch, jobs):
+                self.snapshot()
+
     def start_comfy(self, comfy, python):
         self.record("starting_and_verifying_comfyui", 70)
         user = self.root / "user"
-        (user / "default").mkdir(parents=True)
-        if "workflows" in self.mounts:
-            (user / "default" / "workflows").symlink_to(
-                self.mounts["workflows"][0], target_is_directory=True
-            )
+        (user / "default").mkdir(parents=True, exist_ok=True)
+        workflows = user / "default" / "workflows"
+        if "workflows" in self.mounts and not workflows.is_symlink():
+            workflows.symlink_to(self.mounts["workflows"][0], target_is_directory=True)
         paths = self.root / "extra_model_paths.yaml"
         model_paths = {
             kind: str(value[0])
@@ -604,8 +705,19 @@ token = {token}
             if kind in self.config["model_kinds"]
         }
         # JSON is a valid YAML mapping. Keep directory names as literal strings.
+        local_models = {
+            kind: str(self.root / "fast-models" / kind)
+            for kind in model_paths
+            if (self.root / "fast-models" / kind).is_dir()
+        }
         paths.write_text(
-            json.dumps({"easycolab_drive": {"is_default": True, **model_paths}}), encoding="utf-8"
+            json.dumps(
+                {
+                    "easycolab_drive": {"is_default": True, **model_paths},
+                    "easycolab_fast_disk": {"is_default": True, **local_models},
+                }
+            ),
+            encoding="utf-8",
         )
         opts = []
         for kind in ("input", "output"):
@@ -630,8 +742,9 @@ token = {token}
             cwd=comfy,
         )
         for _ in range(110):
-            if self.comfy.poll() is not None:
-                raise WorkerError("ComfyUI exited during startup. Runtime log: comfyui.log.")
+            code = self.comfy.poll()
+            if code is not None:
+                raise WorkerError(startup_error(self.root / "comfyui.log", code))
             try:
                 local_json(self.comfy_port, "/queue", timeout=2)
                 break
@@ -727,7 +840,8 @@ token = {token}
             time.sleep(1)
         if not public_url:
             raise WorkerError("Cloudflare did not establish the ComfyUI tunnel.")
-        self.check_ingress(public_url, digest)
+        # The Colab VM's outbound route may reject its own public tunnel URL.
+        # The controller verifies public reachability; the local origin was checked above.
         self.last_active = time.monotonic()
         self.record("ready", 100, state="running", url=public_url, health="ok")
 
@@ -978,6 +1092,7 @@ def main():
         worker.configure_drive()
         worker.drive_mounts()
         comfy, python = worker.install_comfy()
+        worker.stage_required_models()
         worker.start_comfy(comfy, python)
         worker.publish()
         worker.monitor()

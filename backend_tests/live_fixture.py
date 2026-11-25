@@ -15,6 +15,7 @@ from comfy_backend.store import Store
 def main():
     state, host, port = sys.argv[1:4]
     ctl = Controller(Store(Path(state)), Accounts(), StubDrive(), StubColab(), StubBroker())
+    ctl._workbench_reachable = lambda url, password: True
     ctl.colab.status = {
         "updated_at": time.time(),
         "state": "running",

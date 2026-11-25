@@ -112,9 +112,10 @@ class StubBroker:
 
 
 @pytest.fixture
-def setup(tmp_path):
+def setup(tmp_path, monkeypatch):
     store = Store(tmp_path / "state")
     ctl = Controller(store, Accounts(), StubDrive(), StubColab(), StubBroker())
+    monkeypatch.setattr(ctl, "_workbench_reachable", lambda url, password: True)
     client = TestClient(create_api(ctl, TOKEN), headers=HEADERS)
     return ctl, client
 
@@ -199,6 +200,28 @@ def test_control_plane_full_lifecycle(setup, monkeypatch):
     assert row["text"] == "model done [redacted]"
     assert "workbench_url" not in row["session"]
     assert (ctl.store.path / "download-secrets.json").stat().st_mode & 0o777 == 0o600
+
+
+def test_workbench_is_published_only_after_public_auth_probe(setup, monkeypatch):
+    ctl, api = setup
+    api.put("/v1/mappings", json=BINDINGS).raise_for_status()
+    preflight = api.post("/v1/preflight").json()
+    api.post("/v1/session/start", json={"gpu": "L4", "preflight_id": preflight["id"]}).raise_for_status()
+    wait_for_launch(ctl)
+    url = "https://verified-run.trycloudflare.com"
+    ctl.colab.status = dict(
+        updated_at=time.time(), state="running", detail="ready", progress=100, url=url
+    )
+    monkeypatch.setattr(ctl, "_workbench_reachable", lambda url, password: False)
+    ctl.tick()
+    assert ctl.public()["phase"] == "booting" and ctl.public()["progress"] == 94
+    assert api.get("/v1/workbench").status_code == 409
+    monkeypatch.setattr(
+        ctl, "_workbench_reachable", lambda addr, password: addr == url and bool(password)
+    )
+    ctl.tick()
+    assert ctl.public()["phase"] == "running" and not ctl.public()["error"]
+    assert api.get("/v1/workbench").json()["url"] == url
 
 
 def test_runtime_disappearing_during_boot_is_failed_and_released(setup):

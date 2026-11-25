@@ -364,7 +364,13 @@ class Controller:
             return
         now = time.time()
         if phase == "booting" and now - current["booted_at"] > 900:
-            self._update("release_pending", detail="startup_timeout", reason="startup_failed")
+            self._update(
+                "release_pending",
+                detail="startup_timeout",
+                reason="startup_failed",
+                error=current.get("error")
+                or "ComfyUI did not become ready before the startup deadline.",
+            )
             return
         if now - current.get("allocation_at", now) > (current["max_runtime_minutes"] + 4) * 60:
             self.stop("runtime_limit")
@@ -411,6 +417,14 @@ class Controller:
         )
         delta = {k: worker[k] for k in allowed if k in worker}
         delta.update(detail=worker["detail"], progress=worker["progress"])
+        incoming = worker.get("url")
+        publish = (
+            worker["state"] == "running" and isinstance(incoming, str) and WORKBENCH.fullmatch(incoming)
+        )
+        verified = publish and (
+            (current.get("phase") == "running" and current.get("url") == incoming)
+            or self._workbench_reachable(incoming, current["password"])
+        )
         with self.lock:
             latest = self.store.get("current.json")
             if latest["id"] != current["id"] or latest["phase"] not in ("booting", "running"):
@@ -424,9 +438,15 @@ class Controller:
                     error=str(worker.get("error", "Worker failed."))[:340],
                 )
                 return
-            incoming = worker.get("url")
-            if status == "running" and isinstance(incoming, str) and WORKBENCH.fullmatch(incoming):
-                self._update("running", **delta, url=incoming)
+            if verified:
+                self._update("running", **delta, url=incoming, error=None)
+            elif publish:
+                delta.update(detail="checking_authenticated_tunnel", progress=94)
+                self._update(
+                    "booting",
+                    **delta,
+                    error="Waiting for the public ComfyUI tunnel to accept authenticated requests.",
+                )
             elif status in ("draining", "drained"):
                 if worker.get("health") == "failed":
                     delta["error"] = str(worker.get("error", "Worker health failed."))[:340]
@@ -446,6 +466,27 @@ class Controller:
                     and previous.get(task_id, {}).get("state") != task["state"]
                 ):
                     self._event(current, "download_" + task["state"], task=task)
+
+    @staticmethod
+    def _workbench_reachable(url, password):
+        # The worker checked the local origin. Verify the public side from the controller.
+        try:
+            with requests.Session() as client:
+                route = url + "/queue"
+                options = {"timeout": (4, 5), "allow_redirects": False}
+                denied = client.get(route, **options)
+                if (
+                    denied.status_code != 401
+                    or denied.headers.get("WWW-Authenticate") != 'Basic realm="EasyColab ComfyUI"'
+                ):
+                    return False
+                accepted = client.get(route, auth=("easycolab", password), **options)
+                return (
+                    accepted.status_code == 200
+                    and {"queue_pending", "queue_running"} <= accepted.json().keys()
+                )
+        except (requests.RequestException, ValueError, AttributeError):
+            return False
 
     def _finish(self, current, detail):
         with self.lock:
