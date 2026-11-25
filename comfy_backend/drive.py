@@ -1,5 +1,7 @@
 import hashlib
 import json
+import time
+from contextvars import ContextVar
 from urllib.parse import quote
 
 import requests
@@ -12,6 +14,8 @@ META = "id,name,mimeType,trashed,size,sha256Checksum,capabilities(canListChildre
 BUNDLE = "ComfyUI-Colab.tar.gz"
 REQUIREMENTS = "colab-requirements.txt"
 MAX_LIST_PAGES = 50
+_TRANSIENT_STATUS = frozenset((429, 500, 502, 503, 504))
+_PREFLIGHT_HTTP = ContextVar("drive_preflight_http", default=None)
 
 
 def literal(value):
@@ -30,9 +34,7 @@ class Drive:
         token, _ = self.google.access("drive")
         headers = {"Authorization": f"Bearer {token}", **kw.pop("headers", {})}
         try:
-            resp = requests.request(
-                method, url, headers=headers, timeout=(5, 20), allow_redirects=False, **kw
-            )
+            resp = self._request(method, url, headers=headers, **kw)
             if resp.status_code == 404:
                 raise Problem("drive_missing", "Drive item does not exist or is not accessible.", 404)
             if resp.status_code in (401, 403):
@@ -48,6 +50,32 @@ class Drive:
             raise Problem(
                 "drive_unavailable", "Google Drive did not return a usable response.", 502
             ) from None
+
+    @staticmethod
+    def _request(method, url, **kw):
+        session = _PREFLIGHT_HTTP.get()
+        request = session.request if session is not None else requests.request
+        attempts = 3 if method == "GET" else 1
+        for attempt in range(attempts):
+            delay = 0.25 * 2**attempt
+            try:
+                response = request(
+                    method, url, timeout=(5, 8 if method == "GET" else 20), allow_redirects=False, **kw
+                )
+            except (requests.Timeout, requests.ConnectionError) as error:
+                if attempt + 1 == attempts or isinstance(error, requests.exceptions.SSLError):
+                    raise
+            else:
+                if attempt + 1 == attempts or response.status_code not in _TRANSIENT_STATUS:
+                    return response
+                retry_after = response.headers.get("Retry-After")
+                if retry_after:
+                    # Never retry sooner than requested or keep a client waiting on a long backoff.
+                    if not retry_after.isdecimal() or len(retry_after) > 1 or int(retry_after) > 2:
+                        return response
+                    delay = max(delay, int(retry_after))
+                response.close()
+            time.sleep(delay)
 
     def _get(self, folder_id):
         return self._call("GET", f"{DRIVE_FILES}/{quote(folder_id, safe='')}", params={"fields": META})
@@ -129,6 +157,15 @@ class Drive:
         return self._folder(item, write)
 
     def check(self, config):
+        # Each preflight owns its connection pool; concurrent checks and writes do not share a Session.
+        with requests.Session() as session:
+            context = _PREFLIGHT_HTTP.set(session)
+            try:
+                return self._check_mappings(config)
+            finally:
+                _PREFLIGHT_HTTP.reset(context)
+
+    def _check_mappings(self, config):
         errors, resolved = {}, {}
         if "logs" not in config.folders:
             errors["logs"] = "A writable archive folder is required."
