@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:views="clr-namespace:Xi.EasyColab.Desktop.Views"
         Title="XIcolab · ComfyUI 云端工作台"
-        Icon="Assets/XIcolab.ico"
+        Icon="Assets/XIcolab.png"
         Width="1380" Height="860"
         MinWidth="820" MinHeight="600"
         WindowStartupLocation="CenterScreen"
@@ -11,7 +11,7 @@
         TextOptions.TextFormattingMode="Display"
         FontFamily="Microsoft YaHei UI, Segoe UI, Noto Sans CJK SC, SimSun"
         FontSize="13.5" Foreground="{DynamicResource TextPrimaryBrush}"
-        Background="Transparent"
+        Background="{DynamicResource WindowFallbackBgBrush}"
         SizeChanged="Window_SizeChanged">
 
     <Grid Background="{DynamicResource WindowAmbientBgBrush}">

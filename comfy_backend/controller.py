@@ -3,6 +3,7 @@ import re
 import secrets
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 import requests
@@ -47,7 +48,24 @@ class Controller:
         self.monitor = threading.Thread(target=self._loop, daemon=True)
         self.monitor.start()
 
+    def _touch_keepalive(self, assignment):
+        fn = getattr(self.colab, "keepalive_touch", None)
+        if callable(fn):
+            fn(assignment)
+
+    def _stop_keepalive(self):
+        fn = getattr(self.colab, "keepalive_stop", None)
+        if callable(fn):
+            fn()
+
+    def _drive_check(self, config, verify_files=True):
+        try:
+            return self.drive.check(config, verify_files=verify_files)
+        except TypeError:
+            return self.drive.check(config)
+
     def close(self):
+        self._stop_keepalive()
         previous = self.store.get("current.json", {})
         if previous.get("phase") in ACTIVE:
             self._update("release_pending", detail="controller_shutdown", reason="controller_shutdown")
@@ -68,7 +86,9 @@ class Controller:
                 # Do not put requests exceptions (which can contain tokens) in logs.
                 self.store.event(None, "monitor_internal_error")
             threading.Thread(target=self.flush_archives, daemon=True).start()
-            self.quit.wait(7)
+            phase = self.store.get("current.json", {}).get("phase")
+            interval = 2.5 if phase in ("queued", "allocating", "booting", "stopping") else 7
+            self.quit.wait(interval)
 
     def flush_archives(self):
         if not self.archive_busy.acquire(blocking=False):
@@ -207,29 +227,62 @@ class Controller:
     def start(self, request):
         with self.lock:
             self.require_inactive()
+            google_status = self.google.status()
+            if not google_status.get("drive") or not google_status.get("colab"):
+                raise Problem(
+                    "google_auth_required",
+                    "Complete Google Drive and Colab authorization before starting.",
+                    401,
+                )
             config = self.store.mappings()
             check = self.preflight_cache or {}
-            if (
-                not check.get("ok")
-                or not hmac.compare_digest(str(request.preflight_id), check["id"])
-                or check["expires"] <= time.time()
-                or check["drive_email"] != self.google.status()["drive"]
-                or check["fingerprint"] != fingerprint(config)
-            ):
-                raise Problem(
-                    "preflight_required", "Run a successful, current Drive preflight before starting."
-                )
+            cache_valid = bool(
+                check.get("ok")
+                and check.get("id")
+                and check["expires"] > time.time()
+                and check["drive_email"] == google_status["drive"]
+                and check["fingerprint"] == fingerprint(config)
+            )
+            preflight_explicit = request.preflight_id is not None
+            if preflight_explicit:
+                if not cache_valid or not hmac.compare_digest(
+                    str(request.preflight_id), check["id"]
+                ):
+                    raise Problem(
+                        "preflight_required",
+                        "Run a successful, current Drive preflight before starting.",
+                    )
+                folders = check["folders"]
+                detail = "preflight_recheck"
+            else:
+                if "logs" not in config.folders:
+                    raise Problem(
+                        "mappings_incomplete",
+                        "Configure a writable Drive logs folder mapping before starting.",
+                        422,
+                    )
+                if "bundle" in config.folders and not (
+                    config.bundle_sha256 and config.requirements_sha256
+                ):
+                    raise Problem(
+                        "mappings_incomplete",
+                        "Set both bundle_sha256 and requirements_sha256 when bundle is mapped.",
+                        422,
+                    )
+                folders = check["folders"] if cache_valid else {}
+                detail = "verifying_account_and_folders" if cache_valid else "resolving_drive_folders"
             current = {
                 "id": str(uuid4()),
                 "phase": "queued",
-                "detail": "preflight_recheck",
+                "detail": detail,
                 "created_at": stamp(),
                 "progress": 0,
                 "gpu": request.gpu,
                 "high_memory": request.high_memory,
                 "idle_minutes": request.idle_minutes,
                 "max_runtime_minutes": request.max_runtime_minutes,
-                "folders": check["folders"],
+                "folders": folders,
+                "preflight_explicit": preflight_explicit,
                 "worker_key": secrets.token_urlsafe(48),
                 "password": secrets.token_urlsafe(27),
                 "at": time.time(),
@@ -244,18 +297,32 @@ class Controller:
 
     def _launch(self, current, config):
         try:
-            fresh = self.drive.check(config)
-            if not fresh["ok"] or fresh["folders"] != current["folders"]:
-                raise Problem(
-                    "preflight_failed", "Drive folders changed or lost permission before allocation."
-                )
-            usage = self.usage(refresh=True)
-            if usage["balance"] <= 0:
-                raise Problem(
-                    "compute_units_required",
-                    "Interactive ComfyUI needs a paid Colab runtime with positive compute units.",
-                )
-            broker_url = self.broker.ensure()
+            verify_files = bool(current.get("preflight_explicit"))
+            with ThreadPoolExecutor(max_workers=3) as executor:
+                drive_fut = executor.submit(self._drive_check, config, verify_files)
+                usage_fut = executor.submit(self.usage, True)
+                broker_fut = executor.submit(self.broker.ensure)
+                fresh = drive_fut.result()
+                if not fresh["ok"] or (
+                    verify_files and fresh["folders"] != current["folders"]
+                ):
+                    raise Problem(
+                        "preflight_failed",
+                        "Drive folders changed or lost permission before allocation.",
+                    )
+                current["folders"] = fresh["folders"]
+                with self.lock:
+                    stored = self.store.get("current.json", {})
+                    if stored.get("id") == current["id"]:
+                        stored["folders"] = fresh["folders"]
+                        self.store.put("current.json", stored)
+                usage = usage_fut.result()
+                if usage["balance"] <= 0:
+                    raise Problem(
+                        "compute_units_required",
+                        "Interactive ComfyUI needs a paid Colab runtime with positive compute units.",
+                    )
+                broker_url = broker_fut.result()
             broker_token = secrets.token_urlsafe(45)
             with self.lock:
                 if self.store.get("current.json", {}).get("phase") != "queued" or self.quit.is_set():
@@ -317,7 +384,9 @@ class Controller:
             if not broker_url:
                 startup["drive_access"] = self.broker.token()
             self.colab.bootstrap(assignment, startup)
+            self._touch_keepalive(assignment)
         except Exception as err:
+            self._stop_keepalive()
             code = err.code if isinstance(err, Problem) else "colab_bootstrap_or_allocate_failed"
             message = (
                 str(err)
@@ -378,6 +447,7 @@ class Controller:
         try:
             assignment = self.colab.lookup(current["endpoint"])
             if not assignment:
+                self._stop_keepalive()
                 if phase == "booting":
                     current = self._update(
                         "release_pending",
@@ -387,6 +457,7 @@ class Controller:
                     )
                 self._finish(current, "colab_assignment_ended")
                 return
+            self._touch_keepalive(assignment)
             if isinstance(self.broker, ColabBroker):
                 self.broker.refresh(assignment, current["id"])
             filename = f"easycolab-{current['id'].replace('-', '')}-status.json"
@@ -431,6 +502,7 @@ class Controller:
                 return
             status = worker["state"]
             if status == "failed":
+                self._stop_keepalive()
                 self._update(
                     "release_pending",
                     detail="worker_failed",
@@ -441,13 +513,10 @@ class Controller:
             if verified:
                 self._update("running", **delta, url=incoming, error=None)
             elif publish:
-                delta.update(detail="checking_authenticated_tunnel", progress=94)
-                self._update(
-                    "booting",
-                    **delta,
-                    error="Waiting for the public ComfyUI tunnel to accept authenticated requests.",
-                )
+                delta.update(detail="waiting_public_tunnel", progress=94)
+                self._update("booting", **delta, error=None)
             elif status in ("draining", "drained"):
+                self._stop_keepalive()
                 if worker.get("health") == "failed":
                     delta["error"] = str(worker.get("error", "Worker health failed."))[:340]
                 self._update(
@@ -489,6 +558,9 @@ class Controller:
             return False
 
     def _finish(self, current, detail):
+        self._stop_keepalive()
+        with self.usage_lock:
+            self.usage_checked = 0
         with self.lock:
             phase = (
                 "failed"
@@ -509,6 +581,7 @@ class Controller:
             self.broker.close()
 
     def _release(self, current):
+        self._stop_keepalive()
         try:
             endpoint = current.get("endpoint")
             if not endpoint and current.get("allocation_attempted"):
@@ -547,6 +620,7 @@ class Controller:
                 )
 
     def stop(self, reason="requested"):
+        self._stop_keepalive()
         with self.lock:
             latest = self.store.get("current.json", {})
             if latest.get("phase") in ACTIVE - {"stopping", "release_pending"}:

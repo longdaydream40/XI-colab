@@ -280,10 +280,16 @@ private fun SessionHeroCard(
         }
 
         // Flush & Release confirmation badges
+        val isSoftTunnelWait = phase == SessionPhase.BOOTING &&
+            (session.detail == "waiting_public_tunnel" ||
+                session.detail == "checking_authenticated_tunnel" ||
+                HumanLabels.isSoftTunnelWait(session.error))
+        val hasRealError = !session.error.isNullOrBlank() && !HumanLabels.isSoftTunnelWait(session.error)
         val hasStatusNotices = !session.flush.isNullOrBlank() ||
             session.releaseConfirmed ||
             phase == SessionPhase.RELEASE_PENDING ||
-            !session.error.isNullOrBlank()
+            isSoftTunnelWait ||
+            hasRealError
 
         if (hasStatusNotices) {
             Spacer(Modifier.height(14.dp))
@@ -304,7 +310,7 @@ private fun SessionHeroCard(
                 }
                 if (phase == SessionPhase.RELEASE_PENDING) {
                     InlineNoticeBox(
-                        text = "Colab 尚未最终确认释放该实例，控制端正自动重试回收。在确认释放前已禁用重复开机入口。",
+                        text = "Colab 正在确认释放该实例，控制端会自动重试回收，确认前先暂停重复开机哦～",
                         color = pal.warning,
                         bg = pal.warningSoft,
                         icon = Icons.Rounded.Warning
@@ -318,12 +324,20 @@ private fun SessionHeroCard(
                         icon = Icons.Rounded.CheckCircle
                     )
                 }
-                if (!session.error.isNullOrBlank()) {
+                if (isSoftTunnelWait) {
                     InlineNoticeBox(
-                        text = "摘要：${session.error}",
-                        color = pal.danger,
-                        bg = pal.dangerSoft,
-                        icon = Icons.Rounded.Error
+                        text = "小云朵正在为 ComfyUI 铺好安全通道，马上就好啦～",
+                        color = pal.info,
+                        bg = pal.infoSoft,
+                        icon = Icons.Rounded.Cloud
+                    )
+                }
+                if (hasRealError) {
+                    InlineNoticeBox(
+                        text = HumanLabels.friendlyErrorZh(session.detail, session.error),
+                        color = pal.warning,
+                        bg = pal.warningSoft,
+                        icon = Icons.Rounded.Warning
                     )
                 }
             }
@@ -567,19 +581,15 @@ private fun LaunchConfigurationCard(ui: ComfyUiState, vm: ComfyViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 GlassSecondaryButton(
-                    text = if (ui.isPreflighting) "预检中…" else "先做网盘预检",
+                    text = if (ui.isPreflighting) "预检中…" else "网盘预检（可选）",
                     icon = Icons.Rounded.Tune,
                     enabled = !ui.isPreflighting && ui.hasSavedToken,
                     onClick = { vm.runPreflight() }
                 )
                 GlassPrimaryButton(
-                    text = when {
-                        ui.isStartingSession -> "提交开机中…"
-                        !preflightReady -> "需先通过预检"
-                        else -> "启动 ${ui.selectedGpu} 实例"
-                    },
+                    text = if (ui.isStartingSession) "提交开机中…" else "启动 ${ui.selectedGpu} 实例",
                     icon = Icons.Rounded.PlayArrow,
-                    enabled = canStart && preflightReady && !ui.isStartingSession,
+                    enabled = canStart && !ui.isStartingSession,
                     onClick = { vm.startSession() },
                     modifier = Modifier.weight(1f)
                 )
@@ -708,14 +718,14 @@ private fun PreflightQuickSummaryCard(ui: ComfyUiState, vm: ComfyViewModel) {
         when {
             preflight == null -> {
                 Text(
-                    text = "尚未执行预检，或修改映射后旧预检编号已失效。点击上方「先做网盘预检」核对目录权限与必选文件。",
+                    text = "网盘预检现已改为自愿可选～配好目录映射后可以直接点开机，也可以随时点「网盘预检（可选）」做一次体检哦。",
                     style = MaterialTheme.typography.bodyMedium,
                     color = pal.textSecondary
                 )
             }
             preflight.ok && remaining > 0L -> {
                 InlineNoticeBox(
-                    text = "预检通过 · 已解析 ${preflight.folders.size} 个真实目录 · 剩余有效期 ${HumanLabels.formatDurationSeconds(remaining.toInt())}",
+                    text = "预检通过啦 · 已解析 ${preflight.folders.size} 个真实目录 · 剩余有效期 ${HumanLabels.formatDurationSeconds(remaining.toInt())}",
                     color = pal.success,
                     bg = pal.successSoft,
                     icon = Icons.Rounded.CheckCircle
@@ -723,18 +733,18 @@ private fun PreflightQuickSummaryCard(ui: ComfyUiState, vm: ComfyViewModel) {
             }
             preflight.ok -> {
                 InlineNoticeBox(
-                    text = "上次预检已超过 10 分钟有效期，请重新执行预检后再开机。",
-                    color = pal.warning,
-                    bg = pal.warningSoft,
+                    text = "上次预检已经超过 10 分钟啦，可以直接开机，也可以按需重新做一次预检哦～",
+                    color = pal.info,
+                    bg = pal.infoSoft,
                     icon = Icons.Rounded.Warning
                 )
             }
             else -> {
                 InlineNoticeBox(
-                    text = "预检未通过（${preflight.errors.size} 项错误）：${preflight.errors.entries.firstOrNull()?.let { "${it.key}: ${it.value}" } ?: ""}",
-                    color = pal.danger,
-                    bg = pal.dangerSoft,
-                    icon = Icons.Rounded.Error
+                    text = "预检发现了 ${preflight.errors.size} 处小问题：${preflight.errors.entries.firstOrNull()?.let { "${it.key}: ${HumanLabels.friendlyErrorZh(null, it.value)}" } ?: ""}",
+                    color = pal.warning,
+                    bg = pal.warningSoft,
+                    icon = Icons.Rounded.Warning
                 )
             }
         }
@@ -757,7 +767,7 @@ private fun RecentEventsMiniCard(ui: ComfyUiState, vm: ComfyViewModel) {
             }
         )
         Spacer(Modifier.height(10.dp))
-        val recent = ui.events.takeLast(5).reversed()
+        val recent = ui.visibleEvents.takeLast(5).reversed()
         if (recent.isEmpty()) {
             Text("暂无事件记录", style = MaterialTheme.typography.bodySmall, color = pal.textMuted)
         } else {
@@ -774,14 +784,14 @@ private fun RecentEventsMiniCard(ui: ComfyUiState, vm: ComfyViewModel) {
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = ev.event + (ev.detail?.let { " · ${HumanLabels.detailLabel(it)}" } ?: ""),
+                                text = HumanLabels.eventTitleZh(ev.event) + (ev.detail?.let { " · ${HumanLabels.detailLabel(it)}" } ?: ""),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = pal.textPrimary,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            val sub = ev.error ?: ev.taskSummary ?: ev.reason
+                            val sub = ev.friendlyError ?: ev.taskSummary ?: ev.reason?.let { HumanLabels.detailLabel(it) }
                             if (!sub.isNullOrBlank()) {
                                 Text(sub, style = MaterialTheme.typography.bodySmall, color = pal.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }

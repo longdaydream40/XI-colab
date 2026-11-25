@@ -217,6 +217,8 @@ def test_workbench_is_published_only_after_public_auth_probe(setup, monkeypatch)
     monkeypatch.setattr(ctl, "_workbench_reachable", lambda url, password: False)
     ctl.tick()
     assert ctl.public()["phase"] == "booting" and ctl.public()["progress"] == 94
+    assert ctl.public()["detail"] == "waiting_public_tunnel"
+    assert not ctl.public().get("error")
     assert api.get("/v1/workbench").status_code == 409
     monkeypatch.setattr(
         ctl, "_workbench_reachable", lambda addr, password: addr == url and bool(password)
@@ -224,6 +226,26 @@ def test_workbench_is_published_only_after_public_auth_probe(setup, monkeypatch)
     ctl.tick()
     assert ctl.public()["phase"] == "running" and not ctl.public()["error"]
     assert api.get("/v1/workbench").json()["url"] == url
+
+
+def test_start_without_preflight_is_optional_and_manages_keepalive(setup):
+    ctl, api = setup
+    keepalive_events = []
+    ctl.colab.keepalive_touch = lambda a: keepalive_events.append(("touch", a.endpoint))
+    ctl.colab.keepalive_stop = lambda: keepalive_events.append(("stop", None))
+    assert api.get("/v1/capabilities").json()["optional_preflight"] is True
+    # Starting without logs mapping returns 422
+    assert api.post("/v1/session/start", json={"gpu": "L4"}).status_code == 422
+    api.put("/v1/mappings", json=BINDINGS).raise_for_status()
+    # Starting directly without preflight_id succeeds
+    resp = api.post("/v1/session/start", json={"gpu": "L4"})
+    assert resp.status_code == 202
+    wait_for_launch(ctl)
+    assert ctl.public()["phase"] == "booting"
+    assert ctl.colab.boot["folders"]["loras"]["id"] == "loras00001"
+    assert ("touch", "owned") in keepalive_events
+    api.post("/v1/session/stop").raise_for_status()
+    assert ("stop", None) in keepalive_events
 
 
 def test_runtime_disappearing_during_boot_is_failed_and_released(setup):

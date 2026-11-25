@@ -17,6 +17,7 @@ public partial class MainWindow : Window
                 UpdateSidebarWidth();
         };
         SourceInitialized += (_, _) => _vm.AttachWindow(this);
+        Loaded += (_, _) => _vm.StartAutoConnect();
         Closed += (_, _) => _vm.Dispose();
     }
 

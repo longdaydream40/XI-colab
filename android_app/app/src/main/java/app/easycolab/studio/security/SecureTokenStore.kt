@@ -112,6 +112,16 @@ class SecureTokenStore(context: Context) {
             .apply()
     }
 
+    fun loadLogsClearedBefore(): String? =
+        prefs.getString(KEY_LOGS_CLEARED_BEFORE, null)?.takeIf { it.isNotBlank() }
+
+    fun saveLogsClearedBefore(cutoff: String?) {
+        prefs.edit().apply {
+            if (cutoff.isNullOrBlank()) remove(KEY_LOGS_CLEARED_BEFORE)
+            else putString(KEY_LOGS_CLEARED_BEFORE, cutoff.trim())
+        }.apply()
+    }
+
     private fun getOrCreateSecretKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
@@ -141,5 +151,6 @@ class SecureTokenStore(context: Context) {
         const val KEY_THEME_MODE = "theme_mode"
         const val KEY_ENCRYPTED_TOKEN = "token_ciphertext"
         const val KEY_TOKEN_IV = "token_iv"
+        const val KEY_LOGS_CLEARED_BEFORE = "logs_cleared_before"
     }
 }

@@ -1,10 +1,13 @@
 import hashlib
 import json
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from urllib.parse import quote
 
 import requests
+from requests.adapters import HTTPAdapter
 
 from .schema import WRITES, Problem
 
@@ -156,16 +159,18 @@ class Drive:
             item = self._folder(self._child(item["id"], name, True))
         return self._folder(item, write)
 
-    def check(self, config):
+    def check(self, config, verify_files=True):
         # Each preflight owns its connection pool; concurrent checks and writes do not share a Session.
         with requests.Session() as session:
+            adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16)
+            session.mount("https://", adapter)
             context = _PREFLIGHT_HTTP.set(session)
             try:
-                return self._check_mappings(config)
+                return self._check_mappings(config, session=session, verify_files=verify_files)
             finally:
                 _PREFLIGHT_HTTP.reset(context)
 
-    def _check_mappings(self, config):
+    def _check_mappings(self, config, session=None, verify_files=True):
         errors, resolved = {}, {}
         if "logs" not in config.folders:
             errors["logs"] = "A writable archive folder is required."
@@ -173,39 +178,110 @@ class Drive:
             errors["bundle"] = (
                 "Set both independently verified digests: bundle_sha256 and requirements_sha256."
             )
-        for kind, bind in config.folders.items():
-            if kind in errors:
-                continue
+        # Deduplicate shared root/intermediate Drive lookups across categories (e.g. Krea2 shares 1 root).
+        memo = {}
+        inflight = {}
+        memo_lock = threading.Lock()
+
+        def cached_call(key, fn):
+            with memo_lock:
+                if key in memo:
+                    ok, val = memo[key]
+                    if ok:
+                        return val
+                    raise val
+                event = inflight.get(key)
+                if event is None:
+                    event = threading.Event()
+                    inflight[key] = event
+                    owner = True
+                else:
+                    owner = False
+            if not owner:
+                event.wait()
+                with memo_lock:
+                    ok, val = memo[key]
+                if ok:
+                    return val
+                raise val
             try:
-                item = self.resolve(bind, kind in WRITES or kind == "workflows")
-                if kind == "bundle":
-                    archive = self._child(item["id"], BUNDLE, False)
-                    requirements = self._child(item["id"], REQUIREMENTS, False)
-                    for file, expected in (
-                        (archive, config.bundle_sha256),
-                        (requirements, config.requirements_sha256),
-                    ):
-                        if file.get("sha256Checksum") and file["sha256Checksum"] != expected:
-                            raise Problem(
-                                "bundle_digest", f"Drive SHA-256 mismatch for {file['name']}.", 422
-                            )
-                for filename in config.required_models.get(kind, []):
-                    parent = item["id"]
-                    names = filename.split("/")
-                    for folder in names[:-1]:
-                        parent = self._folder(self._child(parent, folder, True))["id"]
-                    self._child(parent, names[-1], False)
-                resolved[kind] = {
+                val = fn()
+            except Exception as exc:
+                with memo_lock:
+                    memo[key] = (False, exc)
+                    inflight.pop(key, None)
+                    event.set()
+                raise
+            with memo_lock:
+                memo[key] = (True, val)
+                inflight.pop(key, None)
+                event.set()
+            return val
+
+        def cached_get(folder_id):
+            return cached_call(("get", folder_id), lambda: self._get(folder_id))
+
+        def cached_child(parent_id, name, is_folder):
+            return cached_call(
+                ("child", parent_id, name, is_folder),
+                lambda: self._child(parent_id, name, is_folder),
+            )
+
+        def check_one(kind, bind):
+            token = _PREFLIGHT_HTTP.set(session) if session is not None else None
+            try:
+                item = self._folder(cached_get(bind.folder_id))
+                for name in bind.relative.split("/") if bind.relative else ():
+                    item = self._folder(cached_child(item["id"], name, True))
+                item = self._folder(item, kind in WRITES or kind == "workflows")
+                if verify_files:
+                    if kind == "bundle":
+                        archive = cached_child(item["id"], BUNDLE, False)
+                        requirements = cached_child(item["id"], REQUIREMENTS, False)
+                        for file, expected in (
+                            (archive, config.bundle_sha256),
+                            (requirements, config.requirements_sha256),
+                        ):
+                            if file.get("sha256Checksum") and file["sha256Checksum"] != expected:
+                                raise Problem(
+                                    "bundle_digest",
+                                    f"Drive SHA-256 mismatch for {file['name']}.",
+                                    422,
+                                )
+                    for filename in config.required_models.get(kind, []):
+                        parent = item["id"]
+                        names = filename.split("/")
+                        for folder in names[:-1]:
+                            parent = self._folder(cached_child(parent, folder, True))["id"]
+                        cached_child(parent, names[-1], False)
+                return kind, {
                     "id": item["id"],
                     "name": item["name"],
                     "writable": item.get("capabilities", {}).get("canAddChildren", False),
-                }
+                }, None
             except Problem as e:
                 if e.status in (401, 502):
                     raise
-                errors[kind] = str(e)
-        for kind in config.required_models.keys() - config.folders.keys():
-            errors[kind] = "Required model files have no folder mapping."
+                return kind, None, str(e)
+            finally:
+                if token is not None:
+                    _PREFLIGHT_HTTP.reset(token)
+
+        pending = [(k, b) for k, b in config.folders.items() if k not in errors]
+        if len(pending) <= 1:
+            results = [check_one(k, b) for k, b in pending]
+        else:
+            with ThreadPoolExecutor(max_workers=min(6, len(pending))) as executor:
+                futures = [executor.submit(check_one, k, b) for k, b in pending]
+                results = [f.result() for f in futures]
+        for kind, folder_info, err in results:
+            if err is not None:
+                errors[kind] = err
+            elif folder_info is not None:
+                resolved[kind] = folder_info
+        if verify_files:
+            for kind in config.required_models.keys() - config.folders.keys():
+                errors[kind] = "Required model files have no folder mapping."
         return {"ok": not errors, "folders": resolved, "errors": errors}
 
     def archive(self, folder, row):

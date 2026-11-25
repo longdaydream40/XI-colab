@@ -78,6 +78,7 @@ def test_required_model_cache_is_staged_and_preferred(worker, monkeypatch):
     root = worker.root / "mounted"
     root.mkdir()
     (root / "model.safetensors").write_bytes(b"test")
+    (root / "extra.safetensors").write_bytes(b"remote-only")
     worker.mounts["text_encoders"] = (root, None, None)
     worker.config.update(
         required_models={"text_encoders": ["model.safetensors"]},
@@ -103,6 +104,10 @@ def test_required_model_cache_is_staged_and_preferred(worker, monkeypatch):
     config = json.loads((worker.root / "extra_model_paths.yaml").read_text())
     assert list(config) == ["easycolab_drive", "easycolab_fast_disk"]
     assert config["easycolab_fast_disk"] == {"is_default": True, "text_encoders": str(local)}
+    # Staged categories are deduplicated from easycolab_drive while un-staged Drive files remain reachable via symlink.
+    assert "text_encoders" not in config["easycolab_drive"]
+    assert (local / "extra.safetensors").is_symlink()
+    assert (local / "extra.safetensors").read_bytes() == b"remote-only"
 
 
 def test_startup_error_reports_module_without_echoing_log(worker):

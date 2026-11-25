@@ -19,6 +19,7 @@ import urllib.error
 import urllib.request
 import zipfile
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -85,7 +86,7 @@ def startup_error(log, returncode):
     return f"ComfyUI exited during startup (code {returncode})."
 
 
-def local_json(port, path, data=None, timeout=4):
+def local_json(port, path, data=None, timeout=12):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}{path}",
         data=json.dumps(data).encode() if data is not None else None,
@@ -199,6 +200,7 @@ class Worker:
         )
         self.status_file = root.parent / f"easycolab-{config['session_id'].replace('-', '')}-status.json"
         self.rc = []
+        self.cloudflared = None
 
     def record(self, event, percent=None, **changes):
         with self.lock:
@@ -306,47 +308,118 @@ class Worker:
             raise WorkerError(f"Colab assigned unexpected hardware for {self.config['gpu']}.")
         self.state["gpu_name"] = gpu[:120]
         missing = [p for p in ("nginx", "fusermount3", "uv") if not shutil.which(p)]
-        if "nginx" in missing or "fusermount3" in missing:
+
+        def prepare_apt():
+            if "nginx" not in missing and "fusermount3" not in missing:
+                return shutil.which("nginx")
+
+            def run_apt(base_options):
+                # Unpack nginx's binary rather than starting/configuring a system service.
+                self.run(
+                    [*base_options, "update"],
+                    120,
+                    "Could not update the runtime package index.",
+                )
+                if "fusermount3" in missing:
+                    self.run(
+                        [*base_options, "install", "-y", "--no-install-recommends", "fuse3"],
+                        120,
+                        "Could not install FUSE on Colab.",
+                    )
+                if "nginx" in missing:
+                    package = self.root / "nginx-package"
+                    package.mkdir(exist_ok=True)
+                    self.run(
+                        [*base_options, "download", "nginx"],
+                        90,
+                        "Could not download nginx.",
+                        cwd=package,
+                    )
+                    deb = next(package.glob("nginx_*.deb"), None)
+                    if not deb:
+                        raise WorkerError("Could not locate the nginx package.")
+                    self.run(["dpkg-deb", "-x", deb, package], 30, "Could not unpack nginx.")
+                    return str(package / "usr" / "sbin" / "nginx")
+                return shutil.which("nginx")
+
             options = ["apt-get", "-o", "Acquire::Retries=1", "-qq"]
-            # Unpack nginx's binary rather than starting/configuring a system service.
-            self.run([*options, "update"], 120, "Could not update the runtime package index.")
-            if "fusermount3" in missing:
-                self.run([*options, "install", "-y", "fuse3"], 120, "Could not install FUSE on Colab.")
-            if "nginx" in missing:
-                package = self.root / "nginx-package"
-                package.mkdir()
-                self.run([*options, "download", "nginx"], 90, "Could not download nginx.", cwd=package)
-                deb = next(package.glob("nginx_*.deb"), None)
-                if not deb:
-                    raise WorkerError("Could not locate the nginx package.")
-                self.run(["dpkg-deb", "-x", deb, package], 30, "Could not unpack nginx.")
-                self.nginx = str(package / "usr" / "sbin" / "nginx")
-        self.nginx = getattr(self, "nginx", None) or shutil.which("nginx")
+            # Fast path: only refresh base Ubuntu sources (skip slow CUDA/PPA/R2U repos on Colab).
+            fast_sources = self.root / "apt-sources"
+            fast_sources.mkdir(exist_ok=True)
+            ubuntu_sources = Path("/etc/apt/sources.list.d/ubuntu.sources")
+            if ubuntu_sources.is_file():
+                link = fast_sources / "ubuntu.sources"
+                if not link.exists():
+                    link.symlink_to(ubuntu_sources)
+            fast_options = [
+                *options,
+                "-o",
+                f"Dir::Etc::sourceparts={fast_sources}",
+                "-o",
+                "APT::Get::List-Cleanup=0",
+            ]
+            try:
+                return run_apt(fast_options)
+            except WorkerError:
+                return run_apt(options)
+
+        def prepare_uv():
+            if "uv" not in missing:
+                return shutil.which("uv")
+            tools_dir = self.root / "tools"
+            try:
+                self.run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "pip",
+                        "install",
+                        "--quiet",
+                        "--disable-pip-version-check",
+                        "--no-deps",
+                        "--only-binary=:all:",
+                        "--target",
+                        tools_dir,
+                        "uv",
+                    ],
+                    120,
+                    "Could not install the isolated uv tool.",
+                )
+            except WorkerError:
+                self.run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "pip",
+                        "install",
+                        "--quiet",
+                        "--disable-pip-version-check",
+                        "--target",
+                        tools_dir,
+                        "uv",
+                    ],
+                    160,
+                    "Could not install the isolated uv tool.",
+                )
+            return str(tools_dir / "bin" / "uv")
+
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            apt_fut = executor.submit(prepare_apt)
+            uv_fut = executor.submit(prepare_uv)
+            rclone_fut = executor.submit(
+                self.binary, "rclone", RCLONE, "rclone-v1.75.0-linux-amd64/rclone"
+            )
+            tunnel_fut = executor.submit(self.binary, "cloudflared", TUNNEL)
+            self.nginx = apt_fut.result() or shutil.which("nginx")
+            self.uv = uv_fut.result()
+            self.rclone = rclone_fut.result()
+            self.cloudflared = tunnel_fut.result()
         if not Path("/dev/fuse").exists():
             raise WorkerError(
                 "This Colab runtime does not expose /dev/fuse; no local-directory fallback was used."
             )
         if not self.nginx:
             raise WorkerError("nginx is unavailable.")
-        if "uv" in missing:
-            self.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "pip",
-                    "install",
-                    "--quiet",
-                    "--target",
-                    self.root / "tools",
-                    "uv",
-                ],
-                160,
-                "Could not install the isolated uv tool.",
-            )
-            self.uv = str(self.root / "tools" / "bin" / "uv")
-        else:
-            self.uv = shutil.which("uv")
-        self.rclone = self.binary("rclone", RCLONE, "rclone-v1.75.0-linux-amd64/rclone")
 
     def configure_drive(self):
         rc_file = self.root / "rclone.conf"
@@ -472,15 +545,28 @@ token = {token}
             raise WorkerError("No Drive mappings were preflighted.")
         mounts = self.root / "mnt"
         mounts.mkdir()
-        for kind in self.config["folders"]:
+        kinds = list(self.config["folders"])
+        for kind in kinds:
             dest = mounts / kind
             dest.mkdir()
             writable = kind in ("input", "output", "workflows")
             port = free_port() if writable else None
             flags = (
-                ["--read-only"]
+                [
+                    "--read-only",
+                    "--dir-cache-time",
+                    "30s",
+                    "--buffer-size",
+                    "32M",
+                    "--vfs-read-chunk-size",
+                    "32M",
+                    "--vfs-read-chunk-size-limit",
+                    "256M",
+                ]
                 if not writable
                 else [
+                    "--dir-cache-time",
+                    "8s",
                     "--vfs-cache-mode",
                     "writes",
                     "--vfs-write-back",
@@ -500,42 +586,62 @@ token = {token}
                     "mount",
                     f"{kind}:",
                     dest,
-                    "--dir-cache-time",
-                    "8s",
                     "--poll-interval",
                     "0",
                     *flags,
                 ],
             )
             self.mounts[kind] = (dest, process, port)
-            for _ in range(60):
+
+        def mount_error(kind, process):
+            messages = (
+                (self.root / f"mount-{kind}.log").read_text(errors="replace").lower()[-12000:]
+            )
+            if any(
+                word in messages
+                for word in ("operation not permitted", "permission denied", "device not found")
+            ):
+                cause = "FUSE permissions or device unavailable"
+            elif "invalid_grant" in messages or "refresh token" in messages:
+                cause = "Drive token refresh rejected"
+            elif "timeout" in messages or "deadline exceeded" in messages:
+                cause = "Drive or token request timed out"
+            elif "status code 403" in messages or "googleapi: error 403" in messages:
+                cause = "Google Drive refused permission"
+            else:
+                cause = (
+                    "rclone exited"
+                    if process.poll() is not None
+                    else "rclone did not finish mounting"
+                )
+            return WorkerError(f"Drive mount failed for {kind}: {cause}.")
+
+        pending = set(kinds)
+        deadline = time.monotonic() + 35.0
+        while pending and time.monotonic() < deadline:
+            for kind in list(pending):
+                dest, process, _ = self.mounts[kind]
                 if process.poll() is not None:
-                    break
+                    raise mount_error(kind, process)
                 if dest.is_mount():
-                    break
-                time.sleep(0.5)
+                    pending.discard(kind)
+            if pending:
+                time.sleep(0.15)
+        for kind in kinds:
+            dest, process, _ = self.mounts[kind]
             if process.poll() is not None or not dest.is_mount():
-                messages = (self.root / f"mount-{kind}.log").read_text(errors="replace").lower()[-12000:]
-                if any(
-                    word in messages
-                    for word in ("operation not permitted", "permission denied", "device not found")
-                ):
-                    cause = "FUSE permissions or device unavailable"
-                elif "invalid_grant" in messages or "refresh token" in messages:
-                    cause = "Drive token refresh rejected"
-                elif "timeout" in messages or "deadline exceeded" in messages:
-                    cause = "Drive or token request timed out"
-                elif "status code 403" in messages or "googleapi: error 403" in messages:
-                    cause = "Google Drive refused permission"
-                else:
-                    cause = (
-                        "rclone exited"
-                        if process.poll() is not None
-                        else "rclone did not finish mounting"
-                    )
-                raise WorkerError(f"Drive mount failed for {kind}: {cause}.")
-            # is_mount alone does not prove that rclone can list the Drive folder.
+                raise mount_error(kind, process)
+
+        # is_mount alone does not prove that rclone can list the Drive folder.
+        def probe_mount(kind):
+            dest = self.mounts[kind][0]
             self.run(["ls", "-A", "--", dest], 35, f"Drive folder {kind} is mounted but unreadable.")
+
+        with ThreadPoolExecutor(max_workers=min(8, max(1, len(kinds)))) as executor:
+            futures = [executor.submit(probe_mount, k) for k in kinds]
+            for fut in futures:
+                fut.result()
+
         for kind, files in self.config["required_models"].items():
             for name in files:
                 if not (self.mounts[kind][0] / name).is_file():
@@ -564,14 +670,39 @@ token = {token}
                 self.root / "ComfyUI-Colab.tar.gz",
                 self.root / "colab-requirements.txt",
             )
-            for target, hash_key in ((archive, "bundle_sha256"), (requirements, "requirements_sha256")):
-                self.run(
-                    ["cp", "--", src / target.name, target],
-                    420,
-                    f"Could not copy {target.name} from Drive.",
-                )
+
+            def fetch_bundle_file(target, hash_key):
+                if self.rc:
+                    self.run(
+                        [
+                            *self.rc,
+                            "copyto",
+                            f"bundle:{target.name}",
+                            target,
+                            "--multi-thread-streams",
+                            "6",
+                            "--multi-thread-cutoff",
+                            "16Mi",
+                            "--multi-thread-chunk-size",
+                            "32Mi",
+                        ],
+                        420,
+                        f"Could not copy {target.name} from Drive.",
+                    )
+                else:
+                    self.run(
+                        ["cp", "--", src / target.name, target],
+                        420,
+                        f"Could not copy {target.name} from Drive.",
+                    )
                 if file_digest(target) != self.config[hash_key]:
                     raise WorkerError(f"SHA-256 mismatch for {target.name}.")
+
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                f1 = executor.submit(fetch_bundle_file, archive, "bundle_sha256")
+                f2 = executor.submit(fetch_bundle_file, requirements, "requirements_sha256")
+                f1.result()
+                f2.result()
             unpack(archive, self.root)
             archive.unlink()
             self.restore_legacy_comfy_files(comfy)
@@ -618,23 +749,42 @@ token = {token}
             + "\n",
             encoding="utf-8",
         )
-        self.run(
-            [
-                python,
-                "-m",
-                "pip",
-                "install",
-                "--disable-pip-version-check",
-                "--constraint",
-                constraints,
-                "--requirement",
-                requirements,
-            ],
-            650,
-            "ComfyUI dependencies could not be installed with the Colab GPU packages pinned.",
-            cwd=comfy,
-            log_name="dependencies.log",
-        )
+        try:
+            self.run(
+                [
+                    self.uv,
+                    "pip",
+                    "install",
+                    "--python",
+                    python,
+                    "--constraint",
+                    constraints,
+                    "--requirement",
+                    requirements,
+                ],
+                360,
+                "ComfyUI dependencies could not be installed with uv.",
+                cwd=comfy,
+                log_name="dependencies.log",
+            )
+        except WorkerError:
+            self.run(
+                [
+                    python,
+                    "-m",
+                    "pip",
+                    "install",
+                    "--disable-pip-version-check",
+                    "--constraint",
+                    constraints,
+                    "--requirement",
+                    requirements,
+                ],
+                650,
+                "ComfyUI dependencies could not be installed with the Colab GPU packages pinned.",
+                cwd=comfy,
+                log_name="dependencies.log",
+            )
         self.run(
             [python, "-c", "import torch, torchvision; assert torch.cuda.is_available()"],
             60,
@@ -642,23 +792,63 @@ token = {token}
         )
         return comfy, python
 
-    def stage_required_models(self):
-        from concurrent.futures import ThreadPoolExecutor
-
+    def stage_required_models(self, record_progress=True):
         jobs = []
-        for kind in ("diffusion_models", "text_encoders", "vae", "checkpoints"):
-            for name in self.config["required_models"].get(kind, []):
+        seen = set()
+        stage_kinds = (
+            "diffusion_models",
+            "text_encoders",
+            "vae",
+            "checkpoints",
+            "loras",
+            "upscale_models",
+            "ultralytics",
+            "ultralytics_bbox",
+        )
+        for kind in stage_kinds:
+            if kind not in self.mounts:
+                continue
+            for name in self.config.get("required_models", {}).get(kind, []):
                 source = self.mounts[kind][0] / name
                 if source.is_file():
-                    jobs.append((kind, name, source.stat().st_size))
+                    jobs.append((kind, name, source.stat().st_size, True))
+                    seen.add((kind, name))
+
+        required_bytes = sum(size for _, _, size, _ in jobs)
+        free_bytes = shutil.disk_usage(self.root).free
+        if jobs and free_bytes < required_bytes + 5 * 1024**3:
+            raise WorkerError("Not enough instance disk space to cache the required model weights.")
+
+        # Opportunistically cache small-to-medium LoRA weights on local SSD so workflows never stall on FUSE.
+        if "loras" in self.mounts and free_bytes > required_bytes + 25 * 1024**3:
+            lora_budget = 8 * 1024**3
+            lora_root = self.mounts["loras"][0]
+            with contextlib.suppress(OSError):
+                lora_files = sorted(
+                    (
+                        p
+                        for p in lora_root.rglob("*")
+                        if p.is_file() and p.suffix.lower() in (".safetensors", ".pt", ".pth", ".bin")
+                    ),
+                    key=lambda p: p.stat().st_size,
+                )
+                for p in lora_files:
+                    rel = p.relative_to(lora_root).as_posix()
+                    if ("loras", rel) in seen:
+                        continue
+                    sz = p.stat().st_size
+                    if sz <= lora_budget:
+                        jobs.append(("loras", rel, sz, False))
+                        seen.add(("loras", rel))
+                        lora_budget -= sz
+
         if not jobs:
             return
-        if shutil.disk_usage(self.root).free < sum(size for _, _, size in jobs) + 5 * 1024**3:
-            raise WorkerError("Not enough instance disk space to cache the required model weights.")
-        self.record("caching_required_models", 62)
+        if record_progress:
+            self.record("caching_required_models", 62)
 
         def fetch(job):
-            kind, name, size = job
+            kind, name, size, mandatory = job
             local = self.root / "fast-models" / kind / name
             if local.is_file() and local.stat().st_size == size:
                 return
@@ -674,7 +864,7 @@ token = {token}
                         "--multi-thread-streams",
                         "6",
                         "--multi-thread-cutoff",
-                        "64Mi",
+                        "32Mi",
                         "--multi-thread-chunk-size",
                         "64Mi",
                     ],
@@ -684,10 +874,13 @@ token = {token}
                 if temp.stat().st_size != size:
                     raise WorkerError(f"Cached {kind} weight does not match its Drive size.")
                 temp.replace(local)
+            except WorkerError:
+                if mandatory:
+                    raise
             finally:
                 temp.unlink(missing_ok=True)
 
-        with ThreadPoolExecutor(max_workers=3) as executor:
+        with ThreadPoolExecutor(max_workers=4) as executor:
             for _ in executor.map(fetch, jobs):
                 self.snapshot()
 
@@ -705,15 +898,30 @@ token = {token}
             if kind in self.config["model_kinds"]
         }
         # JSON is a valid YAML mapping. Keep directory names as literal strings.
-        local_models = {
-            kind: str(self.root / "fast-models" / kind)
-            for kind in model_paths
-            if (self.root / "fast-models" / kind).is_dir()
-        }
+        # For staged categories, expose a single writable fast-models root (symlinking any un-staged
+        # Drive files) so plugins like LoRA-Manager do not re-hash read-only FUSE duplicates.
+        local_models = {}
+        drive_only_models = {}
+        for kind, drive_path_str in model_paths.items():
+            fast_dir = self.root / "fast-models" / kind
+            if fast_dir.is_dir():
+                drive_root = Path(drive_path_str)
+                with contextlib.suppress(OSError):
+                    for src in drive_root.rglob("*"):
+                        if not src.is_file():
+                            continue
+                        rel = src.relative_to(drive_root)
+                        dst = fast_dir / rel
+                        if not dst.exists() and not dst.is_symlink():
+                            dst.parent.mkdir(parents=True, exist_ok=True)
+                            dst.symlink_to(src)
+                local_models[kind] = str(fast_dir)
+            else:
+                drive_only_models[kind] = drive_path_str
         paths.write_text(
             json.dumps(
                 {
-                    "easycolab_drive": {"is_default": True, **model_paths},
+                    "easycolab_drive": {"is_default": True, **drive_only_models},
                     "easycolab_fast_disk": {"is_default": True, **local_models},
                 }
             ),
@@ -741,7 +949,7 @@ token = {token}
             ],
             cwd=comfy,
         )
-        for _ in range(110):
+        for _ in range(260):
             code = self.comfy.poll()
             if code is not None:
                 raise WorkerError(startup_error(self.root / "comfyui.log", code))
@@ -749,7 +957,7 @@ token = {token}
                 local_json(self.comfy_port, "/queue", timeout=2)
                 break
             except (OSError, ValueError):
-                time.sleep(1)
+                time.sleep(0.4)
         else:
             raise WorkerError("ComfyUI did not become ready in time.")
         log = self.root / "comfyui.log"
@@ -821,7 +1029,7 @@ token = {token}
         digest = base64.b64encode(f"easycolab:{password}".encode()).decode()
         url = f"http://127.0.0.1:{ingress}"
         self.check_ingress(url, digest)
-        tool = self.binary("cloudflared", TUNNEL)
+        tool = self.cloudflared or self.binary("cloudflared", TUNNEL)
         cf = self.root / "cloudflared.yml"
         cf.write_text("{}\n")
         self.tunnel = self.spawn(
@@ -829,7 +1037,7 @@ token = {token}
             [tool, "tunnel", "--config", cf, "--no-autoupdate", "--protocol", "http2", "--url", url],
         )
         public_url = None
-        for _ in range(85):
+        for _ in range(170):
             if self.tunnel.poll() is not None:
                 break
             log = (self.root / "tunnel.log").read_text(errors="replace")[-30000:]
@@ -837,9 +1045,12 @@ token = {token}
             if match and "Registered tunnel connection" in log:
                 public_url = match.group(0)
                 break
-            time.sleep(1)
+            time.sleep(0.5)
         if not public_url:
             raise WorkerError("Cloudflare did not establish the ComfyUI tunnel.")
+        # Give Cloudflare edge DNS a brief moment to propagate before the controller probes,
+        # avoiding local resolver negative-DNS caching delays.
+        time.sleep(2.5)
         # The Colab VM's outbound route may reject its own public tunnel URL.
         # The controller verifies public reachability; the local origin was checked above.
         self.last_active = time.monotonic()
@@ -930,6 +1141,15 @@ token = {token}
                 progress,
                 task,
             )
+            fast_dir = self.root / "fast-models" / data["target"]
+            saved_name = result.get("filename")
+            if fast_dir.is_dir() and saved_name and data["target"] in self.mounts:
+                dst = fast_dir / saved_name
+                src = self.mounts[data["target"]][0] / saved_name
+                with contextlib.suppress(OSError):
+                    if not dst.exists() and not dst.is_symlink():
+                        dst.parent.mkdir(parents=True, exist_ok=True)
+                        dst.symlink_to(src)
             with self.lock:
                 item.update(result, state="succeeded")
                 self.record("download_completed")
@@ -980,6 +1200,7 @@ token = {token}
 
     def monitor(self):
         failed = 0
+        process_dead = 0
         while not self.done:
             time.sleep(5)
             if self.activity_blocked:
@@ -994,7 +1215,9 @@ token = {token}
                     *(p for _, p, _ in self.mounts.values()),
                 )
                 if any(p.poll() is not None for p in critical):
+                    process_dead += 1
                     raise WorkerError("A required runtime process exited.")
+                process_dead = 0
                 queue = local_json(self.comfy_port, "/queue")
                 # Fast jobs can complete between two queue samples.
                 history = local_json(self.comfy_port, "/history?max_items=1")
@@ -1032,7 +1255,14 @@ token = {token}
                     self.release_at = time.monotonic() + 18
             except (OSError, KeyError, ValueError, WorkerError):
                 failed += 1
-                if failed >= 4:
+                # Keep status timestamp fresh while ComfyUI process is still alive under heavy load
+                # so the controller does not misread a busy GPU step as a stale worker.
+                if process_dead == 0:
+                    with self.lock:
+                        if self.state.get("busy"):
+                            self.last_active = time.monotonic()
+                        self.snapshot()
+                if process_dead >= 2 or failed >= 10:
                     with self.lock:
                         if self.activity_blocked:
                             continue
@@ -1091,8 +1321,12 @@ def main():
         worker.tools()
         worker.configure_drive()
         worker.drive_mounts()
-        comfy, python = worker.install_comfy()
-        worker.stage_required_models()
+        with ThreadPoolExecutor(max_workers=1) as stage_pool:
+            stage_future = stage_pool.submit(worker.stage_required_models, False)
+            comfy, python = worker.install_comfy()
+            if not stage_future.done():
+                worker.record("caching_required_models", 62)
+            stage_future.result()
         worker.start_comfy(comfy, python)
         worker.publish()
         worker.monitor()

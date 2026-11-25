@@ -132,8 +132,8 @@
                                                          Visibility="{Binding IsRunning, Converter={StaticResource BoolToVis}}" />
                                             <TextBlock Margin="0,6,0,0" Text="{Binding Sha256, StringFormat=SHA-256: {0}}" FontSize="11.5" Foreground="{DynamicResource SuccessBrush}"
                                                        Visibility="{Binding Sha256, Converter={StaticResource StrNotEmptyToVis}}" TextTrimming="CharacterEllipsis" />
-                                            <TextBlock Margin="0,6,0,0" Text="{Binding Error}" FontSize="12" Foreground="{DynamicResource DangerBrush}"
-                                                       Visibility="{Binding Error, Converter={StaticResource StrNotEmptyToVis}}" TextWrapping="Wrap" />
+                                            <TextBlock Margin="0,6,0,0" Text="{Binding FriendlyError}" FontSize="12" Foreground="{DynamicResource WarningBrush}"
+                                                       Visibility="{Binding FriendlyError, Converter={StaticResource StrNotEmptyToVis}}" TextWrapping="Wrap" />
                                         </StackPanel>
                                     </Border>
                                 </DataTemplate>

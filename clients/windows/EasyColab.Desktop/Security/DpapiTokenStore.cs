@@ -63,6 +63,7 @@ public sealed class DpapiTokenStore
         public string ServerUrl { get; set; } = ServerOriginValidator.DefaultServerUrl;
         public string Theme { get; set; } = nameof(AppThemeMode.ObsidianLuxe);
         public string? ProtectedTokenBase64 { get; set; }
+        public string? LogsClearedBefore { get; set; }
     }
 
     public DpapiTokenStore(string? baseDirectory = null)
@@ -138,6 +139,15 @@ public sealed class DpapiTokenStore
     {
         var cfg = ReadConfig();
         cfg.ProtectedTokenBase64 = null;
+        WriteConfig(cfg);
+    }
+
+    public string? LoadLogsClearedBefore() => ReadConfig().LogsClearedBefore;
+
+    public void SaveLogsClearedBefore(string? cutoff)
+    {
+        var cfg = ReadConfig();
+        cfg.LogsClearedBefore = string.IsNullOrWhiteSpace(cutoff) ? null : cutoff.Trim();
         WriteConfig(cfg);
     }
 

@@ -89,7 +89,12 @@
                                 <TextBlock Text="{Binding ReleaseNotice}" TextWrapping="Wrap" FontSize="12.5" />
                             </Border>
                             <Border Margin="0,8,0,0" Padding="12,9" CornerRadius="{DynamicResource ControlCornerRadius}"
-                                    Background="{DynamicResource DangerSoftBrush}" BorderBrush="{DynamicResource DangerBrush}" BorderThickness="1"
+                                    Background="{DynamicResource InfoSoftBrush}" BorderBrush="{DynamicResource InfoBrush}" BorderThickness="1"
+                                    Visibility="{Binding SessionSoftNotice, Converter={StaticResource StrNotEmptyToVis}}">
+                                <TextBlock Text="{Binding SessionSoftNotice}" TextWrapping="Wrap" FontSize="12.5" Foreground="{DynamicResource TextPrimaryBrush}" />
+                            </Border>
+                            <Border Margin="0,8,0,0" Padding="12,9" CornerRadius="{DynamicResource ControlCornerRadius}"
+                                    Background="{DynamicResource WarningSoftBrush}" BorderBrush="{DynamicResource WarningBrush}" BorderThickness="1"
                                     Visibility="{Binding SessionErrorNotice, Converter={StaticResource StrNotEmptyToVis}}">
                                 <TextBlock Text="{Binding SessionErrorNotice}" TextWrapping="Wrap" FontSize="12.5" />
                             </Border>
@@ -187,10 +192,10 @@
                                        FontSize="12" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" />
 
                             <WrapPanel Visibility="{Binding IsReleasePending, Converter={StaticResource InvBoolToVis}}">
-                                <Button Content="先执行网盘预检" Click="RunPreflight_Click" Margin="0,0,12,0"
+                                <Button Content="网盘预检（可选）" Click="RunPreflight_Click" Margin="0,0,12,0"
                                         Style="{StaticResource GlassSecondaryButtonStyle}"
                                         IsEnabled="{Binding HasSavedToken}" />
-                                <Button Content="提交开机并部署 ComfyUI" Click="StartSession_Click"
+                                <Button Content="立即开机并部署 ComfyUI" Click="StartSession_Click"
                                         Style="{StaticResource GlassPrimaryButtonStyle}"
                                         IsEnabled="{Binding CanLaunchSession}" />
                             </WrapPanel>
@@ -268,12 +273,14 @@
                                             <StackPanel>
                                                 <DockPanel>
                                                     <TextBlock DockPanel.Dock="Right" Text="{Binding TimeShort}" FontSize="11" Foreground="{DynamicResource TextMutedBrush}" />
-                                                    <TextBlock Text="{Binding Event}" FontWeight="SemiBold" FontSize="12.5" TextWrapping="Wrap" />
+                                                    <TextBlock Text="{Binding TitleZh}" FontWeight="SemiBold" FontSize="12.5" TextWrapping="Wrap" />
                                                 </DockPanel>
                                                 <TextBlock Text="{Binding MetaLine}" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}"
                                                            Visibility="{Binding MetaLine, Converter={StaticResource StrNotEmptyToVis}}" TextTrimming="CharacterEllipsis" />
-                                                <TextBlock Text="{Binding Error}" FontSize="12" Foreground="{DynamicResource DangerBrush}"
-                                                           Visibility="{Binding Error, Converter={StaticResource StrNotEmptyToVis}}" TextWrapping="Wrap" />
+                                                <TextBlock Text="{Binding SoftNoticeText}" FontSize="12" Foreground="{DynamicResource InfoBrush}"
+                                                           Visibility="{Binding SoftNoticeText, Converter={StaticResource StrNotEmptyToVis}}" TextWrapping="Wrap" />
+                                                <TextBlock Text="{Binding FriendlyError}" FontSize="12" Foreground="{DynamicResource WarningBrush}"
+                                                           Visibility="{Binding FriendlyError, Converter={StaticResource StrNotEmptyToVis}}" TextWrapping="Wrap" />
                                             </StackPanel>
                                         </Border>
                                     </DataTemplate>

@@ -162,14 +162,16 @@ class ControlRepository(
         highMemory: Boolean,
         idleMinutes: Int,
         maxRuntimeMinutes: Int,
-        preflightId: String
+        preflightId: String? = null
     ): SessionState {
         val payload = JSONObject().apply {
             put("gpu", gpu)
             put("high_memory", highMemory)
             put("idle_minutes", idleMinutes.coerceIn(5, 120))
             put("max_runtime_minutes", maxRuntimeMinutes.coerceIn(20, 720))
-            put("preflight_id", preflightId)
+            if (!preflightId.isNullOrBlank()) {
+                put("preflight_id", preflightId)
+            }
         }
         return SessionState.fromJson(awaitFuture { it.start(payload) })
     }

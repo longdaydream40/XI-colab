@@ -24,6 +24,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 {
     private readonly DpapiTokenStore _tokenStore = new();
     private readonly DispatcherTimer _clockTimer;
+    private readonly List<ControlEventModel> _allFetchedEvents = [];
+    private string? _logsClearedBefore;
+    private string? _pendingAutoConnectToken;
     private CancellationTokenSource? _pollCts;
     private CancellationTokenSource? _loginPollCts;
     private CancellationTokenSource? _archivePollCts;
@@ -37,8 +40,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         _themeMode = _tokenStore.LoadThemeMode();
         _serverUrlInput = _tokenStore.LoadServerUrl();
+        _logsClearedBefore = _tokenStore.LoadLogsClearedBefore();
         var savedToken = _tokenStore.LoadToken();
         _hasSavedToken = savedToken is not null;
+        _pendingAutoConnectToken = savedToken;
 
         _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _clockTimer.Tick += (_, _) =>
@@ -51,10 +56,16 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         DriveBreadcrumbs.Add(new DriveBreadcrumbModel("root", "我的云端硬盘"));
         Events.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasRecentEvents));
         SyncCollectionsFromSnapshot();
+    }
 
-        if (savedToken is not null && ServerOriginValidator.TryValidateOrigin(_serverUrlInput, out var origin, out _) && origin is not null)
+    public void StartAutoConnect()
+    {
+        var token = _pendingAutoConnectToken;
+        _pendingAutoConnectToken = null;
+        if (token is not null && ServerOriginValidator.TryValidateOrigin(_serverUrlInput, out var origin, out _) && origin is not null)
         {
-            _client = new EasyColabClient(savedToken, origin);
+            _client?.Dispose();
+            _client = new EasyColabClient(token, origin);
             _ = ConnectAndSyncAsync(showToast: false);
         }
     }
@@ -229,7 +240,16 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         : Snapshot.Session.ReleaseConfirmed && Snapshot.Session.Phase is SessionPhase.Stopped or SessionPhase.Failed
             ? "Colab 已确认释放该实例（release_confirmed: true）。"
             : "";
-    public string SessionErrorNotice => Snapshot.Session.Error ?? "";
+    public string SessionSoftNotice =>
+        Snapshot.Session.Phase == SessionPhase.Booting &&
+        (Snapshot.Session.Detail is "waiting_public_tunnel" or "checking_authenticated_tunnel" ||
+         PhaseHelpers.IsSoftTunnelWait(Snapshot.Session.Error))
+            ? "小云朵正在为 ComfyUI 铺好安全通道，马上就好啦～"
+            : "";
+    public string SessionErrorNotice =>
+        string.IsNullOrWhiteSpace(Snapshot.Session.Error) || PhaseHelpers.IsSoftTunnelWait(Snapshot.Session.Error)
+            ? ""
+            : PhaseHelpers.FriendlyErrorZh(Snapshot.Session.Detail, Snapshot.Session.Error);
     public string MountsSummary => Snapshot.Session.Mounts.Count > 0 ? string.Join(" · ", Snapshot.Session.Mounts) : "暂无挂载信息";
     public string BalanceDisplay => Snapshot.Usage.Balance is { } b ? $"{b:F2} CU" : "—";
     public string BurnRateDisplay => Snapshot.Usage.UnitsPerHour is { } u ? $"{u:F2} CU/h" : "—";
@@ -282,18 +302,16 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public string PreflightStatusBanner => Preflight switch
     {
-        null => "尚未执行预检（修改映射后旧预检编号会自动失效）。",
+        null => "网盘预检现已改为自愿可选～配好目录映射后可以直接一键开机，也可以随时点一下帮网盘做个体检哦。",
         { Ok: true } pf when pf.IsValid() =>
-            $"预检通过 · 已解析 {pf.Folders.Count} 个真实目录 · 剩余有效期 {PhaseHelpers.FormatDuration((int)pf.RemainingSeconds())}",
-        { Ok: true } => "上次预检已超过 10 分钟有效期，请重新执行预检。",
-        var pf => $"预检未通过（{pf.Errors.Count} 项错误）：{string.Join("；", pf.Errors.Select(e => $"{e.Key}: {e.Value}"))}"
+            $"预检通过啦 · 已解析 {pf.Folders.Count} 个真实目录 · 剩余有效期 {PhaseHelpers.FormatDuration((int)pf.RemainingSeconds())}",
+        { Ok: true } => "上次预检已经超过 10 分钟啦，可以直接开机，或按需重新做一次预检哦～",
+        var pf => $"预检发现了 {pf.Errors.Count} 处需要小调整的地方：{string.Join("；", pf.Errors.Select(e => $"{e.Key}: {PhaseHelpers.FriendlyErrorZh(null, e.Value)}"))}"
     };
 
     public bool CanLaunchSession =>
         HasSavedToken &&
-        Snapshot.Session.CanStartNewSession &&
-        Preflight is not null &&
-        Preflight.IsValid();
+        Snapshot.Session.CanStartNewSession;
 
     // -------------------------------------------------------------------------
     // Workbench
@@ -719,22 +737,60 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
     }
 
+    public bool HasLocalClearedLogs => !string.IsNullOrWhiteSpace(_logsClearedBefore);
+
     public async Task RefreshEventsAsync()
     {
         if (_client is null) return;
         try
         {
             var json = await _client.EventsAsync(EventsLimit);
-            Events.Clear();
+            _allFetchedEvents.Clear();
             if (json.TryGetProperty("items", out var items) && items.ValueKind == System.Text.Json.JsonValueKind.Array)
             {
-                var list = items.EnumerateArray().Select(ControlEventModel.FromJson).Reverse().ToList();
-                foreach (var ev in list) Events.Add(ev);
+                foreach (var ev in items.EnumerateArray().Select(ControlEventModel.FromJson).Reverse())
+                    _allFetchedEvents.Add(ev);
             }
+            ApplyLocalEventFilter();
         }
         catch (Exception ex)
         {
             ShowToast(FormatError(ex), true);
+        }
+    }
+
+    public void ClearLogsLocal()
+    {
+        var newest = _allFetchedEvents.FirstOrDefault()?.At;
+        _logsClearedBefore = !string.IsNullOrWhiteSpace(newest)
+            ? newest
+            : DateTimeOffset.UtcNow.ToString("O");
+        _tokenStore.SaveLogsClearedBefore(_logsClearedBefore);
+        ApplyLocalEventFilter();
+        OnPropertyChanged(nameof(HasLocalClearedLogs));
+        ShowToast("已清理本机显示的日志啦（仅影响本设备，不影响云端归档哦～）");
+    }
+
+    public void RestoreClearedLogsLocal()
+    {
+        _logsClearedBefore = null;
+        _tokenStore.SaveLogsClearedBefore(null);
+        ApplyLocalEventFilter();
+        OnPropertyChanged(nameof(HasLocalClearedLogs));
+        ShowToast("已恢复显示本机日志列表～");
+    }
+
+    private void ApplyLocalEventFilter()
+    {
+        Events.Clear();
+        foreach (var ev in _allFetchedEvents)
+        {
+            if (!string.IsNullOrWhiteSpace(_logsClearedBefore) &&
+                string.CompareOrdinal(ev.At, _logsClearedBefore) <= 0)
+            {
+                continue;
+            }
+            Events.Add(ev);
         }
     }
 
@@ -1054,31 +1110,30 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public async Task StartSessionAsync()
     {
         if (_client is null) return;
-        if (!Snapshot.Session.CanStartNewSession) { ShowToast("请等待当前实例完全释放确认后再开机", true); return; }
-        if (Preflight is null || !Preflight.IsValid() || string.IsNullOrWhiteSpace(Preflight.Id))
-        {
-            ShowToast("请先完成有效的网盘预检（10 分钟内有效）", true);
-            return;
-        }
+        if (!Snapshot.Session.CanStartNewSession) { ShowToast("当前还有实例正在释放中呢，稍等确认释放后再开机哦～", true); return; }
         // Never auto-retry start; on failure/timeout pull /v1/state to confirm whether accepted.
         try
         {
-            var res = await _client.StartAsync(new
+            var payload = new Dictionary<string, object?>
             {
-                gpu = SelectedGpu,
-                high_memory = HighMemory,
-                idle_minutes = IdleMinutes,
-                max_runtime_minutes = MaxRuntimeMinutes,
-                preflight_id = Preflight.Id
-            });
+                ["gpu"] = SelectedGpu,
+                ["high_memory"] = HighMemory,
+                ["idle_minutes"] = IdleMinutes,
+                ["max_runtime_minutes"] = MaxRuntimeMinutes
+            };
+            if (Preflight is not null && Preflight.IsValid() && !string.IsNullOrWhiteSpace(Preflight.Id))
+            {
+                payload["preflight_id"] = Preflight.Id;
+            }
+            var res = await _client.StartAsync(payload);
             Snapshot = Snapshot with { Session = SessionModel.FromJson(res) };
             Preflight = null;
-            ShowToast("开机请求已受理（202），正在跟踪云端部署步骤…");
+            ShowToast("开机请求已受理啦，正在云端火速为你准备 ComfyUI～");
             StartAdaptivePolling();
         }
         catch (Exception ex)
         {
-            ShowToast(FormatError(ex) + "（正在拉取最新状态核实）", true);
+            ShowToast(FormatError(ex) + "（已帮你同步最新状态）", true);
             await RefreshStateAsync(silent: true);
         }
     }
@@ -1383,7 +1438,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 if (Preflight.Errors.TryGetValue(kv.Key, out var err))
                 {
                     item.HasPreflightError = true;
-                    item.PreflightNote = err;
+                    item.PreflightNote = PhaseHelpers.FriendlyErrorZh(null, err);
                 }
                 else if (Preflight.Folders.TryGetValue(kv.Key, out var rf))
                 {
@@ -1444,7 +1499,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             nameof(SessionProgress), nameof(ShowProgressBar), nameof(IsSessionActive),
             nameof(IsSessionRunning), nameof(IsReleasePending), nameof(IsWorkbenchReady),
             nameof(QueueSummary), nameof(IdleSummary), nameof(MaxRuntimeSummary),
-            nameof(FlushNotice), nameof(ReleaseNotice), nameof(SessionErrorNotice),
+            nameof(FlushNotice), nameof(ReleaseNotice), nameof(SessionSoftNotice), nameof(SessionErrorNotice),
             nameof(MountsSummary), nameof(BalanceDisplay), nameof(BurnRateDisplay),
             nameof(ActiveAssignmentsDisplay), nameof(UsageStaleNotice),
             nameof(DriveAccountDisplay), nameof(ColabAccountDisplay),
@@ -1473,12 +1528,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     private static string FormatError(Exception ex) => ex switch
     {
-        ControlException ce when ce.StatusCode == System.Net.HttpStatusCode.Unauthorized && ce.Code == "unauthorized" =>
-            "配对令牌失效 (401)，请前往「连接与账号」重新配置配对令牌",
-        ControlException ce when ce.StatusCode == System.Net.HttpStatusCode.Unauthorized =>
-            $"Google 授权失效或尚未完成 ({ce.Code})：{ce.Message}",
-        ControlException ce => $"{ce.Message} ({ce.Code})",
-        _ => $"控制端失联：{ex.Message}（已保留上次状态）"
+        ControlException ce => PhaseHelpers.FriendlyErrorZh(ce.Code, ce.Message),
+        _ => PhaseHelpers.FriendlyErrorZh(null, ex.Message)
     };
 
     private static void OpenExternalUrl(string url)

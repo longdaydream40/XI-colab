@@ -14,7 +14,10 @@ def generate_icons(out_dir: Path | None = None) -> tuple[Path, Path]:
     icon = master.crop((42, 48, 982, 988))
     ico, png = target / "AppIcon.ico", target / "AppIcon.png"
     icon.resize((256, 256), Image.Resampling.LANCZOS).save(
-        ico, sizes=[(n, n) for n in (16, 24, 32, 48, 64, 128, 256)]
+        ico,
+        format="ICO",
+        bitmap_format="bmp",
+        sizes=[(n, n) for n in (16, 24, 32, 48, 64, 128, 256)],
     )
     icon.resize((192, 192), Image.Resampling.LANCZOS).save(png, optimize=True)
     return ico, png

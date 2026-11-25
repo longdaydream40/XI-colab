@@ -173,6 +173,7 @@ def create_api(controller, api_key):
             "model_categories": sorted(MODELS),
             "download_sources": ["direct", "huggingface", "civitai"],
             "download_filename_defaults": True,
+            "optional_preflight": True,
             "max_parallel_sessions": 1,
         }
 

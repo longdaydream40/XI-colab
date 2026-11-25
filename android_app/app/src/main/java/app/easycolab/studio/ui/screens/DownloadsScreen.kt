@@ -493,9 +493,9 @@ private fun TransferQueueCard(tasks: List<DownloadTaskState>) {
                         }
                         if (!task.error.isNullOrBlank()) {
                             Text(
-                                text = "错误：${task.error}",
+                                text = HumanLabels.friendlyErrorZh(null, task.error),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = pal.danger
+                                color = pal.warning
                             )
                         }
                     }

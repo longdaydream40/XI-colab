@@ -397,7 +397,7 @@ private fun FolderMappingsListCard(
                                 overflow = TextOverflow.Ellipsis
                             )
                             if (err != null) {
-                                Text(err, style = MaterialTheme.typography.bodySmall, color = pal.danger)
+                                Text(HumanLabels.friendlyErrorZh(null, err), style = MaterialTheme.typography.bodySmall, color = pal.warning)
                             } else if (resolved != null) {
                                 Text(
                                     "已核验：${resolved.name} (${if (resolved.writable) "可写" else "只读"})",
@@ -712,7 +712,7 @@ private fun PreflightDetailCard(ui: ComfyUiState, vm: ComfyViewModel) {
                 Spacer(Modifier.height(10.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     preflight.errors.forEach { (k, msg) ->
-                        Text("• [$k] $msg", style = MaterialTheme.typography.bodySmall, color = pal.danger)
+                        Text("• [$k] ${HumanLabels.friendlyErrorZh(null, msg)}", style = MaterialTheme.typography.bodySmall, color = pal.warning)
                     }
                 }
             }

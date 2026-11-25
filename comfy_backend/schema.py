@@ -73,7 +73,7 @@ class Start(Strict):
     high_memory: bool = False
     idle_minutes: int = Field(default=30, ge=5, le=120)
     max_runtime_minutes: int = Field(default=240, ge=20, le=720)
-    preflight_id: UUID
+    preflight_id: UUID | None = None
 
 
 class Idle(Strict):

@@ -13,6 +13,7 @@ import app.easycolab.studio.model.DownloadSource
 import app.easycolab.studio.model.DriveFolderItem
 import app.easycolab.studio.model.FolderBinding
 import app.easycolab.studio.model.GoogleLoginFlowState
+import app.easycolab.studio.model.HumanLabels
 import app.easycolab.studio.model.MappingsConfig
 import app.easycolab.studio.model.PreflightResult
 import app.easycolab.studio.model.RequestValidators
@@ -97,6 +98,7 @@ data class ComfyUiState(
     val downloadError: String? = null,
     // Events & Feedback
     val events: List<ControlEventItem> = emptyList(),
+    val logsClearedBefore: String? = null,
     val eventsLimit: Int = 70,
     val isLoadingEvents: Boolean = false,
     val isSubmittingFeedback: Boolean = false,
@@ -109,6 +111,12 @@ data class ComfyUiState(
 ) {
     val activePreflightId: String?
         get() = preflight?.takeIf { it.isValidAt(nowEpochSec.toDouble()) }?.id
+
+    val visibleEvents: List<ControlEventItem>
+        get() {
+            val cutoff = logsClearedBefore ?: return events
+            return events.filter { it.at > cutoff }
+        }
 
     val preflightRemainingSec: Long
         get() = preflight?.remainingSeconds(nowEpochSec.toDouble()) ?: 0L
@@ -146,12 +154,14 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
         val savedTheme = tokenStore.loadThemeMode()
         val savedServer = tokenStore.loadServerUrl()
         val savedToken = tokenStore.loadToken()
+        val savedLogsCutoff = tokenStore.loadLogsClearedBefore()
 
         _ui.update {
             it.copy(
                 themeMode = savedTheme,
                 serverUrlInput = savedServer,
-                hasSavedToken = savedToken != null
+                hasSavedToken = savedToken != null,
+                logsClearedBefore = savedLogsCutoff
             )
         }
 
@@ -427,15 +437,13 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun friendlyThrowable(err: Throwable): String = when (err) {
+        is ControlApiException -> HumanLabels.friendlyErrorZh(err.code, err.message)
+        else -> HumanLabels.friendlyErrorZh(null, err.message)
+    }
+
     private fun handleConnectionFailure(err: Throwable, notifyToast: Boolean) {
-        val message = when (err) {
-            is ControlApiException -> when {
-                err.isUnauthorizedPairing -> "配对令牌失效 (401)，请在「连接与日志」重新填入配对令牌"
-                err.isGoogleAuthRequired -> "Google 授权失效或尚未完成 (${err.code})，请重新授权"
-                else -> "${err.message} (${err.code})"
-            }
-            else -> "控制端失联：${err.message ?: "网络不可达"}（已保留上次状态）"
-        }
+        val message = friendlyThrowable(err)
         _ui.update {
             it.copy(
                 isDisconnected = true,
@@ -443,6 +451,20 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         if (notifyToast) showToast(message, isError = true)
+    }
+
+    fun clearLogsLocal() {
+        val newest = _ui.value.events.maxOfOrNull { it.at }
+        val cutoff = if (!newest.isNullOrBlank()) newest else java.time.Instant.now().toString()
+        tokenStore.saveLogsClearedBefore(cutoff)
+        _ui.update { it.copy(logsClearedBefore = cutoff) }
+        showToast("已清理本机显示的日志啦（仅影响本设备，不影响云端归档哦～）")
+    }
+
+    fun restoreClearedLogsLocal() {
+        tokenStore.saveLogsClearedBefore(null)
+        _ui.update { it.copy(logsClearedBefore = null) }
+        showToast("已恢复显示本机日志列表～")
     }
 
     // -------------------------------------------------------------------------
@@ -465,7 +487,7 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { err ->
                     _ui.update { it.copy(isRefreshingUsage = false) }
-                    showToast(err.message ?: "刷新余额失败", isError = true)
+                    showToast(friendlyThrowable(err), isError = true)
                 }
         }
     }
@@ -481,7 +503,7 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { err ->
                     _ui.update { it.copy(isLoadingEvents = false) }
-                    showToast(err.message ?: "拉取事件日志失败", isError = true)
+                    showToast(friendlyThrowable(err), isError = true)
                 }
         }
     }
@@ -504,7 +526,7 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
                     startPollingGoogleLogin(flow.id, flow.driveUrl)
                 }
                 .onFailure { err ->
-                    val msg = err.message ?: "启动 Google 授权失败"
+                    val msg = friendlyThrowable(err)
                     _ui.update { it.copy(isStartingLogin = false, loginError = msg) }
                     showToast(msg, isError = true)
                 }
@@ -550,7 +572,7 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 .onFailure { err ->
-                    val msg = err.message ?: "查询授权进度失败"
+                    val msg = friendlyThrowable(err)
                     _ui.update { it.copy(loginError = msg) }
                     showToast(msg, isError = true)
                 }
@@ -581,7 +603,7 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
                     refreshStateOnce(silent = true)
                 }
                 .onFailure { err ->
-                    val msg = err.message ?: "提交授权码失败"
+                    val msg = friendlyThrowable(err)
                     _ui.update { it.copy(isCompletingLogin = false, loginError = msg) }
                     showToast(msg, isError = true)
                 }
@@ -620,7 +642,7 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { err ->
                     _ui.update { it.copy(isSavingSecrets = false) }
-                    showToast(err.message ?: "更新密钥失败", isError = true)
+                    showToast(friendlyThrowable(err), isError = true)
                 }
         }
     }
@@ -658,7 +680,7 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 .onFailure { err ->
-                    _ui.update { it.copy(isLoadingDrive = false, driveError = err.message ?: "无法列出网盘目录") }
+                    _ui.update { it.copy(isLoadingDrive = false, driveError = friendlyThrowable(err)) }
                 }
         }
     }
@@ -688,7 +710,7 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 .onFailure { err ->
-                    _ui.update { it.copy(isLoadingDrive = false, driveError = err.message) }
+                    _ui.update { it.copy(isLoadingDrive = false, driveError = friendlyThrowable(err)) }
                 }
         }
     }
@@ -793,18 +815,18 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
                             snapshot = cur.snapshot.copy(mappings = saved)
                         )
                     }
-                    showToast("映射已保存，旧预检编号已自动失效，请重新预检")
+                    showToast("映射已保存，可以直接开机，也可以按需做一次网盘预检哦～")
                 }
                 .onFailure { err ->
                     _ui.update { it.copy(isSavingMappings = false) }
-                    showToast(err.message ?: "保存映射失败", isError = true)
+                    showToast(friendlyThrowable(err), isError = true)
                 }
         }
     }
 
     fun runPreflight() {
         if (_ui.value.mappingsDirty) {
-            showToast("你有未保存的映射更改，请先点击「保存映射」再执行预检", isError = true)
+            showToast("你有未保存的映射更改，先点一下「保存映射」再预检哦～", isError = true)
             return
         }
         viewModelScope.launch {
@@ -813,14 +835,14 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
                 .onSuccess { result ->
                     _ui.update { it.copy(isPreflighting = false, preflight = result) }
                     if (result.ok) {
-                        showToast("预检通过！有效期 10 分钟，现在可以开机")
+                        showToast("预检全部通过啦！现在可以放心开机咯～")
                     } else {
-                        showToast("预检发现 ${result.errors.size} 项问题，请核对下方详情", isError = true)
+                        showToast("预检发现了 ${result.errors.size} 处小问题，看下方详情调整就好哦～", isError = true)
                     }
                 }
                 .onFailure { err ->
                     _ui.update { it.copy(isPreflighting = false) }
-                    showToast(err.message ?: "预检请求失败", isError = true)
+                    showToast(friendlyThrowable(err), isError = true)
                 }
         }
     }
@@ -849,14 +871,10 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
     fun startSession() {
         val cur = _ui.value
         if (!cur.snapshot.session.canStartNewSession) {
-            showToast("当前会话尚未完全释放，请等待释放确认后再开机", isError = true)
+            showToast("当前还有实例正在释放中呢，稍等确认释放后再开机哦～", isError = true)
             return
         }
         val preflightId = cur.activePreflightId
-        if (preflightId == null) {
-            showToast("请先完成有效的网盘预检（10 分钟内有效）再开机", isError = true)
-            return
-        }
         viewModelScope.launch {
             _ui.update { it.copy(isStartingSession = true) }
             runCatching {
@@ -876,12 +894,12 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
                             snapshot = state.snapshot.copy(session = session)
                         )
                     }
-                    showToast("已受理开机请求（202），正在跟踪部署步骤…")
+                    showToast("开机请求已受理啦，正在云端火速为你准备 ComfyUI～")
                     startAdaptivePolling()
                 }
                 .onFailure { err ->
                     _ui.update { it.copy(isStartingSession = false) }
-                    showToast(err.message ?: "开机请求未返回成功，正在拉取最新状态确认…", isError = true)
+                    showToast(friendlyThrowable(err), isError = true)
                     refreshStateOnce(silent = true)
                 }
         }
@@ -907,7 +925,7 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { err ->
                     _ui.update { it.copy(isUpdatingIdle = false) }
-                    showToast(err.message ?: "修改闲置时长失败", isError = true)
+                    showToast(friendlyThrowable(err), isError = true)
                 }
         }
     }
@@ -925,12 +943,12 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
                             snapshot = cur.snapshot.copy(session = session)
                         )
                     }
-                    showToast("已发起停机，请等待 release_confirmed 确认释放")
+                    showToast("已发起停机，正在等待 Colab 确认释放哦～")
                     startAdaptivePolling()
                 }
                 .onFailure { err ->
                     _ui.update { it.copy(isStoppingSession = false) }
-                    showToast(err.message ?: "发起停机失败，正在同步状态…", isError = true)
+                    showToast(friendlyThrowable(err), isError = true)
                     refreshStateOnce(silent = true)
                 }
         }
@@ -938,7 +956,7 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadWorkbench() {
         if (_ui.value.snapshot.session.phase != SessionPhase.RUNNING) {
-            _ui.update { it.copy(workbenchError = "仅在工作台运行中可获取 ComfyUI 直连入口") }
+            _ui.update { it.copy(workbenchError = "工作台进入运行中状态后就能获取直连入口啦～") }
             return
         }
         viewModelScope.launch {
@@ -948,7 +966,7 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
                     _ui.update { it.copy(isLoadingWorkbench = false, workbench = info, workbenchError = null) }
                 }
                 .onFailure { err ->
-                    val msg = err.message ?: "获取工作台入口失败"
+                    val msg = friendlyThrowable(err)
                     _ui.update { it.copy(isLoadingWorkbench = false, workbenchError = msg) }
                     showToast(msg, isError = true)
                 }
@@ -1046,7 +1064,7 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
                     refreshStateOnce(silent = true)
                 }
                 .onFailure { err ->
-                    val msg = err.message ?: "提交下载任务失败，请拉取状态确认是否已受理"
+                    val msg = friendlyThrowable(err)
                     _ui.update { it.copy(isSubmittingDownload = false, downloadError = msg) }
                     showToast(msg, isError = true)
                     refreshStateOnce(silent = true)
@@ -1084,7 +1102,7 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { err ->
                     _ui.update { it.copy(isSubmittingFeedback = false) }
-                    showToast(err.message ?: "提交反馈失败，请检查 logs 映射是否已配置", isError = true)
+                    showToast(friendlyThrowable(err), isError = true)
                 }
         }
     }

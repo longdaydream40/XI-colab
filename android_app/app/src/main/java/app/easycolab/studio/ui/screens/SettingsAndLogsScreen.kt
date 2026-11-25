@@ -1,5 +1,7 @@
 package app.easycolab.studio.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -16,17 +18,20 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.History
@@ -40,11 +45,13 @@ import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,11 +61,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.easycolab.studio.model.ControlEventItem
 import app.easycolab.studio.model.HumanLabels
 import app.easycolab.studio.ui.theme.GlassBadge
 import app.easycolab.studio.ui.theme.GlassCard
@@ -597,13 +607,18 @@ private fun FeedbackAndArchiveCard(ui: ComfyUiState, vm: ComfyViewModel) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EventsTimelineCard(ui: ComfyUiState, vm: ComfyViewModel) {
     val pal = LocalGlassPalette.current
+    val context = LocalContext.current
+    val visible = ui.visibleEvents
+    var inspectedEvent by remember { mutableStateOf<ControlEventItem?>(null) }
+
     GlassCard {
         GlassSectionHeader(
-            title = "控制端事件时间线 (${ui.events.size})",
-            subtitle = "包含启动步骤、下载结果与归档事件（上限 250 条）",
+            title = "控制端事件时间线 (${visible.size})",
+            subtitle = "点击任意记录可查看英文完整日志；一键清理仅作用于本机，不同步其他设备。",
             icon = Icons.Rounded.History,
             trailing = {
                 GlassSecondaryButton(
@@ -615,7 +630,10 @@ private fun EventsTimelineCard(ui: ComfyUiState, vm: ComfyViewModel) {
             }
         )
         Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             listOf(50, 100, 250).forEach { lim ->
                 val selected = ui.eventsLimit == lim
                 val shape = RoundedCornerShape(pal.pillRadius)
@@ -630,14 +648,30 @@ private fun EventsTimelineCard(ui: ComfyUiState, vm: ComfyViewModel) {
                         .padding(horizontal = 10.dp, vertical = 6.dp)
                 )
             }
+            GlassSecondaryButton(
+                text = "一键清理",
+                icon = Icons.Rounded.Delete,
+                onClick = { vm.clearLogsLocal() }
+            )
+            if (ui.logsClearedBefore != null) {
+                GlassSecondaryButton(
+                    text = "恢复显示",
+                    onClick = { vm.restoreClearedLogsLocal() }
+                )
+            }
         }
         Spacer(Modifier.height(10.dp))
-        if (ui.events.isEmpty()) {
-            Text("暂无事件日志。", style = MaterialTheme.typography.bodySmall, color = pal.textMuted)
+        if (visible.isEmpty()) {
+            Text(
+                text = if (ui.logsClearedBefore != null) "当前本机日志已清空啦～ 点击上方「恢复显示」可找回历史记录。" else "暂无事件日志。",
+                style = MaterialTheme.typography.bodySmall,
+                color = pal.textMuted
+            )
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ui.events.asReversed().take(80).forEach { ev ->
-                    val hasErr = !ev.error.isNullOrBlank()
+                visible.asReversed().take(80).forEach { ev ->
+                    val friendlyErr = ev.friendlyError
+                    val hasRealErr = !friendlyErr.isNullOrBlank()
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -645,9 +679,14 @@ private fun EventsTimelineCard(ui: ComfyUiState, vm: ComfyViewModel) {
                             .background(pal.glassInputBg.copy(alpha = 0.7f))
                             .border(
                                 1.dp,
-                                if (hasErr) pal.danger.copy(alpha = 0.4f) else pal.glassBorderTop.copy(alpha = 0.55f),
+                                when {
+                                    hasRealErr -> pal.warning.copy(alpha = 0.45f)
+                                    ev.isSoftNotice -> pal.info.copy(alpha = 0.4f)
+                                    else -> pal.glassBorderTop.copy(alpha = 0.55f)
+                                },
                                 RoundedCornerShape(pal.controlRadius)
                             )
+                            .clickable { inspectedEvent = ev }
                             .padding(horizontal = 12.dp, vertical = 9.dp)
                     ) {
                         Row(
@@ -655,10 +694,11 @@ private fun EventsTimelineCard(ui: ComfyUiState, vm: ComfyViewModel) {
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = ev.event,
+                                text = HumanLabels.eventTitleZh(ev.event),
                                 style = MaterialTheme.typography.labelLarge,
-                                color = if (hasErr) pal.danger else pal.textPrimary,
-                                fontWeight = FontWeight.SemiBold
+                                color = if (hasRealErr) pal.warning else pal.textPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
                             )
                             Text(
                                 text = ev.at.replace("T", " ").removeSuffix("+00:00"),
@@ -670,8 +710,8 @@ private fun EventsTimelineCard(ui: ComfyUiState, vm: ComfyViewModel) {
                             ev.detail?.let { HumanLabels.detailLabel(it) },
                             ev.gpu?.let { "GPU: $it" },
                             ev.progress?.let { "步骤 $it%" },
-                            ev.flush?.let { "写回: $it" },
-                            ev.reason?.let { "原因: $it" }
+                            ev.flush?.let { "写回: ${if (it == "confirmed") "已确认" else "未确认"}" },
+                            ev.reason?.let { "原因: ${HumanLabels.detailLabel(it)}" }
                         ).joinToString(" · ")
                         if (meta.isNotEmpty()) {
                             Text(meta, style = MaterialTheme.typography.bodySmall, color = pal.textSecondary)
@@ -679,13 +719,81 @@ private fun EventsTimelineCard(ui: ComfyUiState, vm: ComfyViewModel) {
                         ev.taskSummary?.let {
                             Text(it, style = MaterialTheme.typography.bodySmall, color = pal.accentSecondary)
                         }
-                        ev.error?.let {
-                            Text("错误：$it", style = MaterialTheme.typography.bodySmall, color = pal.danger)
+                        if (ev.isSoftNotice) {
+                            Text(
+                                "小云朵正在为 ComfyUI 铺好安全通道，马上就好啦～",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = pal.info
+                            )
                         }
+                        friendlyErr?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = pal.warning)
+                        }
+                        Text(
+                            text = "点击查看英文完整日志 ↗",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = pal.textMuted
+                        )
                     }
                 }
             }
         }
+    }
+
+    inspectedEvent?.let { ev ->
+        AlertDialog(
+            onDismissRequest = { inspectedEvent = null },
+            containerColor = pal.glassElevatedTop,
+            titleContentColor = pal.textPrimary,
+            textContentColor = pal.textSecondary,
+            title = {
+                Column {
+                    Text("${HumanLabels.eventTitleZh(ev.event)} (${ev.event})", fontWeight = FontWeight.Bold)
+                    Text(
+                        "${ev.at.replace("T", " ").removeSuffix("+00:00")} · 完整英文日志",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = pal.textMuted
+                    )
+                }
+            },
+            text = {
+                val rawText = ev.rawJson.ifBlank { ev.toString() }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .clip(RoundedCornerShape(pal.controlRadius))
+                        .background(pal.glassInputBg)
+                        .verticalScroll(rememberScrollState())
+                        .padding(10.dp)
+                ) {
+                    SelectionContainer {
+                        Text(
+                            text = rawText,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.5.sp,
+                            color = pal.textPrimary
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                GlassPrimaryButton(
+                    text = "复制英文日志",
+                    icon = Icons.Rounded.ContentCopy,
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("XIcolab Raw Log", ev.rawJson.ifBlank { ev.toString() }))
+                        vm.showToast("已复制英文完整日志～")
+                    }
+                )
+            },
+            dismissButton = {
+                TextButton(onClick = { inspectedEvent = null }) {
+                    Text("关闭", color = pal.textSecondary)
+                }
+            }
+        )
     }
 }
 

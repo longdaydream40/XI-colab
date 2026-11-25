@@ -1,8 +1,10 @@
 package app.easycolab.studio
 
 import app.easycolab.studio.model.Capabilities
+import app.easycolab.studio.model.ControlEventItem
 import app.easycolab.studio.model.ControlSnapshot
 import app.easycolab.studio.model.FolderBinding
+import app.easycolab.studio.model.HumanLabels
 import app.easycolab.studio.model.MappingsConfig
 import app.easycolab.studio.model.PreflightResult
 import app.easycolab.studio.model.RequestValidators
@@ -198,5 +200,21 @@ class ControlModelsTest {
 
         val caps = Capabilities.fromJson(JSONObject("""{"gpu_choices":["T4","L4","G4","A100","H100"]}"""))
         assertEquals(5, caps.gpuChoices.size)
+        assertTrue(caps.optionalPreflight)
+    }
+
+    @Test
+    fun `friendly error translator handles 94 percent tunnel wait gently and keeps raw json`() {
+        assertTrue(HumanLabels.isSoftTunnelWait("Waiting for the public ComfyUI tunnel to accept authenticated requests."))
+        assertTrue(HumanLabels.detailLabel("waiting_public_tunnel").contains("安全通道"))
+        assertTrue(HumanLabels.friendlyErrorZh("colab_capacity", "Colab declined").contains("抢手"))
+        val ev = ControlEventItem.fromJson(
+            JSONObject(
+                """{"at":"2026-11-25T15:30:00+00:00","event":"session_booting","detail":"waiting_public_tunnel","progress":94,"error":"Waiting for the public ComfyUI tunnel to accept authenticated requests."}"""
+            )
+        )
+        assertTrue(ev.isSoftNotice)
+        assertNull(ev.friendlyError)
+        assertTrue(ev.rawJson.contains("waiting_public_tunnel"))
     }
 }

@@ -76,4 +76,13 @@ AssertTrue(Math.Abs(snap.Session.Tasks[0].ProgressPercent - 50.0) < 0.01, "Downl
 AssertTrue(snap.Google.IsFullyAuthorized, "Both Google accounts authorized");
 AssertTrue(snap.ArchivePending == 2, "Archive pending parsed");
 
+// 5. Gentle cute Chinese error & 94% soft tunnel wait & raw English event JSON
+AssertTrue(PhaseHelpers.IsSoftTunnelWait("Waiting for the public ComfyUI tunnel to accept authenticated requests."), "Soft tunnel wait detected");
+AssertTrue(PhaseHelpers.DetailZh("waiting_public_tunnel").Contains("安全通道"), "94% detail is gentle Chinese");
+AssertTrue(PhaseHelpers.FriendlyErrorZh("colab_capacity", "Colab declined").Contains("抢手"), "Gentle Chinese error mapping");
+using var evDoc = JsonDocument.Parse("""{"at":"2026-11-25T15:30:00+00:00","event":"session_booting","detail":"waiting_public_tunnel","progress":94,"error":"Waiting for the public ComfyUI tunnel to accept authenticated requests."}""");
+var parsedEv = ControlEventModel.FromJson(evDoc.RootElement);
+AssertTrue(parsedEv.IsSoftNotice && parsedEv.FriendlyError.Length == 0, "94% tunnel wait is not shown as red error");
+AssertTrue(parsedEv.RawJson.Contains("waiting_public_tunnel"), "Raw English JSON preserved for click-to-inspect");
+
 Console.WriteLine("XIcolab Windows desktop model, download names and security guard tests PASSED.");

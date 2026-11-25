@@ -4,6 +4,7 @@
     <Color x:Key="BgTopColor">#070B13</Color>
     <Color x:Key="BgMidColor">#0E1525</Color>
     <Color x:Key="BgBottomColor">#090E1A</Color>
+    <SolidColorBrush x:Key="WindowFallbackBgBrush" Color="#0A101D" />
 
     <RadialGradientBrush x:Key="OrbPrimaryBrush" Center="0.1,0.08" GradientOrigin="0.1,0.08" RadiusX="0.45" RadiusY="0.62">
         <GradientStop Color="#483B82F6" Offset="0" />

@@ -1,12 +1,17 @@
 import base64
 import json
 import re
+import threading
 import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, urlencode, urlsplit
 from uuid import UUID
 
 import requests
+import websocket
 from colab_cli.client import (
     Accelerator,
     Assignment,
@@ -18,6 +23,7 @@ from colab_cli.client import (
     resolve_assign_shape,
 )
 from colab_cli.runtime import ColabRuntime
+from websocket import ABNF
 
 from .schema import Problem
 
@@ -32,9 +38,279 @@ class TimedSession(requests.Session):
         return super().request(method, url, **kwargs)
 
 
+class ColabKeepalive:
+    """Maintains an official Colab Runtime Proxy WebSocket & tunnel keep-alive strictly while a session is active.
+
+    Prevents Colab's ~20-minute headless orphan-runtime reaper from terminating a busy GPU job,
+    and tears down immediately when the session stops, idles out, or hits max_runtime.
+    """
+
+    def __init__(self, colab):
+        self._colab = colab
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = None
+        self._endpoint = None
+        self._proxy_url = None
+        self._proxy_token = None
+        self._ws = None
+        self._session_id = uuid.uuid4().hex
+        self._kernel_id = None
+
+    def touch(self, assignment):
+        if not assignment or not getattr(assignment, "endpoint", None):
+            return
+        proxy = getattr(assignment, "runtime_proxy_info", None)
+        if not proxy or not getattr(proxy, "url", None) or not getattr(proxy, "token", None):
+            return
+        base = self._colab._proxy_base(assignment)
+        with self._lock:
+            changed_ep = self._endpoint != assignment.endpoint
+            if changed_ep:
+                self._close_ws_locked()
+                self._kernel_id = None
+                self._session_id = uuid.uuid4().hex
+            self._endpoint = assignment.endpoint
+            self._proxy_url = base
+            self._proxy_token = proxy.token
+            if self._thread is None or not self._thread.is_alive():
+                self._stop.clear()
+                self._thread = threading.Thread(target=self._run, daemon=True)
+                self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        with self._lock:
+            self._endpoint = None
+            self._proxy_url = None
+            self._proxy_token = None
+            self._kernel_id = None
+            self._close_ws_locked()
+            thread = self._thread
+            self._thread = None
+        if thread and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=3)
+
+    def _close_ws_locked(self):
+        ws = self._ws
+        self._ws = None
+        if ws is not None:
+            try:
+                ws.close(timeout=1)
+            except Exception:
+                pass
+
+    def _headers(self, token):
+        return {
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "X-Colab-Client-Agent": "vscode",
+            "X-Colab-Runtime-Proxy-Token": token,
+            "Authorization": f"Bearer {token}",
+        }
+
+    def _resolve_kernel(self, base, token):
+        headers = self._headers(token)
+        params = {"authuser": "0", "colab-runtime-proxy-token": token}
+        r = requests.get(
+            f"{base}/api/kernels",
+            headers=headers,
+            params=params,
+            timeout=(6, 12),
+            allow_redirects=False,
+        )
+        if r.status_code != 200:
+            return None
+        kernels = r.json() if r.text else []
+        if isinstance(kernels, list):
+            known = [str(k.get("id")) for k in kernels if isinstance(k, dict) and k.get("id")]
+            if known:
+                if self._kernel_id in known:
+                    return self._kernel_id
+                return known[0]
+        pr = requests.post(
+            f"{base}/api/kernels",
+            headers=headers,
+            params=params,
+            json={"name": "python3"},
+            timeout=(6, 12),
+            allow_redirects=False,
+        )
+        if pr.status_code in (200, 201):
+            return str((pr.json() or {}).get("id") or "") or None
+        return None
+
+    def _open_ws(self, base, token, kernel_id):
+        ws_base = "wss://" + base[len("https://") :]
+        qs = urlencode(
+            {
+                "session_id": self._session_id,
+                "token": token,
+                "colab-runtime-proxy-token": token,
+                "authuser": "0",
+            }
+        )
+        ws_url = f"{ws_base}/api/kernels/{kernel_id}/channels?{qs}"
+        headers = [
+            f"X-Colab-Runtime-Proxy-Token: {token}",
+            f"Authorization: Bearer {token}",
+            "X-Colab-Client-Agent: vscode",
+            "User-Agent: EasyColab/2.0",
+        ]
+        return websocket.create_connection(
+            ws_url,
+            timeout=15.0,
+            origin=base,
+            header=headers,
+            enable_multithread=True,
+        )
+
+    @staticmethod
+    def _drain_frames(ws, wait_s=1.0, stop_msg_id=""):
+        deadline = time.monotonic() + max(0.05, wait_s)
+        while True:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                return True
+            try:
+                ws.settimeout(min(rem, 1.0))
+                opcode, frame = ws.recv_data(control_frame=True)
+                if opcode == ABNF.OPCODE_CLOSE:
+                    return False
+                if stop_msg_id and opcode == ABNF.OPCODE_TEXT and frame:
+                    txt = (
+                        frame.decode("utf-8", errors="replace")
+                        if isinstance(frame, (bytes, bytearray))
+                        else str(frame)
+                    )
+                    if stop_msg_id in txt and '"execute_reply"' in txt:
+                        return True
+            except websocket.WebSocketTimeoutException:
+                return True
+            except Exception:
+                return False
+
+    def _send_heartbeat(self, ws):
+        msg_id = uuid.uuid4().hex
+        msg = {
+            "channel": "shell",
+            "header": {
+                "msg_id": msg_id,
+                "username": "easycolab",
+                "session": self._session_id,
+                "date": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                "msg_type": "execute_request",
+                "version": "5.3",
+            },
+            "parent_header": {},
+            "metadata": {},
+            "content": {
+                "code": "_easycolab_hb = 1",
+                "silent": False,
+                "store_history": False,
+                "user_expressions": {},
+                "allow_stdin": False,
+                "stop_on_error": False,
+            },
+        }
+        try:
+            ws.settimeout(10.0)
+            ws.ping("easycolab")
+            ws.send(json.dumps(msg))
+            return self._drain_frames(ws, wait_s=2.0, stop_msg_id=msg_id)
+        except Exception:
+            return False
+
+    def _touch_tunnel_keepalive(self, endpoint):
+        try:
+            client = self._colab._client()
+            keepalive_url = f"{client.colab_domain.rstrip('/')}/tun/m/{quote(endpoint, safe='')}/keep-alive/"
+            client._issue_request(
+                keepalive_url,
+                method="GET",
+                headers={"X-Colab-Tunnel": "Google"},
+            )
+        except Exception:
+            pass
+
+    def _run(self):
+        connected_url = None
+        connected_token = None
+        last_hb = 0.0
+        last_tunnel = 0.0
+        while not self._stop.is_set():
+            with self._lock:
+                ep, base, token, ws = self._endpoint, self._proxy_url, self._proxy_token, self._ws
+            if not ep or not base or not token:
+                break
+            now = time.monotonic()
+            if now - last_tunnel >= 45.0:
+                self._touch_tunnel_keepalive(ep)
+                last_tunnel = time.monotonic()
+            if ws is not None and (
+                not getattr(ws, "connected", False)
+                or connected_url != base
+                or connected_token != token
+            ):
+                with self._lock:
+                    self._close_ws_locked()
+                ws = None
+            if ws is None:
+                try:
+                    kid = self._resolve_kernel(base, token)
+                    if kid and not self._stop.is_set():
+                        new_ws = self._open_ws(base, token, kid)
+                        if self._send_heartbeat(new_ws):
+                            with self._lock:
+                                if self._stop.is_set() or self._endpoint != ep:
+                                    try:
+                                        new_ws.close(timeout=1)
+                                    except Exception:
+                                        pass
+                                    continue
+                                self._close_ws_locked()
+                                self._ws = new_ws
+                                self._kernel_id = kid
+                            connected_url, connected_token = base, token
+                            last_hb = time.monotonic()
+                            continue
+                        try:
+                            new_ws.close(timeout=1)
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
+                self._stop.wait(4.0)
+                continue
+            if time.monotonic() - last_hb >= 25.0:
+                if self._send_heartbeat(ws):
+                    last_hb = time.monotonic()
+                else:
+                    with self._lock:
+                        self._close_ws_locked()
+                    self._stop.wait(2.0)
+                    continue
+            else:
+                if not self._drain_frames(ws, wait_s=1.0):
+                    with self._lock:
+                        self._close_ws_locked()
+                    self._stop.wait(2.0)
+                    continue
+            self._stop.wait(1.0)
+        with self._lock:
+            self._close_ws_locked()
+
+
 class Colab:
     def __init__(self, google):
         self.google = google
+        self._keepalive = ColabKeepalive(self)
+
+    def keepalive_touch(self, assignment):
+        self._keepalive.touch(assignment)
+
+    def keepalive_stop(self):
+        self._keepalive.stop()
 
     def _client(self):
         token, _ = self.google.access("colab")
@@ -103,7 +379,7 @@ class Colab:
         raise Problem("colab_release_unconfirmed", "Colab has not confirmed release; will retry.", 502)
 
     @staticmethod
-    def _url(assignment, filename):
+    def _proxy_base(assignment):
         proxy = assignment.runtime_proxy_info
         p = urlsplit(proxy.url)
         if (
@@ -120,12 +396,17 @@ class Colab:
             )
         ):
             raise Problem("colab_proxy", "Unexpected Colab runtime endpoint.", 502)
-        return f"{proxy.url.rstrip('/')}/api/contents/content/{quote(filename, safe='')}"
+        return proxy.url.rstrip("/")
 
-    def upload(self, assignment, filename, contents):
+    @classmethod
+    def _url(cls, assignment, filename):
+        return f"{cls._proxy_base(assignment)}/api/contents/content/{quote(filename, safe='')}"
+
+    def upload(self, assignment, filename, contents, session=None):
         url = self._url(assignment, filename)
         token = assignment.runtime_proxy_info.token
-        res = requests.put(
+        client = session or requests
+        res = client.put(
             url,
             params={"authuser": "0", "colab-runtime-proxy-token": token},
             json={
@@ -168,17 +449,30 @@ class Colab:
         source = Path(__file__).parent
         files = {name: (source / name).read_bytes() for name in ("worker.py", "transfer.py")}
         files["startup.json"] = json.dumps(startup).encode()
-        for attempt in range(5):
-            try:
-                self.upload(assignment, f"easycolab-{nonce}-worker.py", files["worker.py"])
-                break
-            except (Problem, requests.RequestException):
-                if attempt == 4:
-                    raise
-                time.sleep(3 * (attempt + 1))
-        for name, content in files.items():
-            if name != "worker.py":
-                self.upload(assignment, f"easycolab-{nonce}-{name}", content)
+        with requests.Session() as session:
+            for attempt in range(6):
+                try:
+                    self.upload(
+                        assignment,
+                        f"easycolab-{nonce}-worker.py",
+                        files["worker.py"],
+                        session=session,
+                    )
+                    break
+                except (Problem, requests.RequestException):
+                    if attempt == 5:
+                        raise
+                    time.sleep(1.5 * (attempt + 1))
+            remaining = [(name, content) for name, content in files.items() if name != "worker.py"]
+            with ThreadPoolExecutor(max_workers=len(remaining)) as executor:
+                futures = [
+                    executor.submit(
+                        self.upload, assignment, f"easycolab-{nonce}-{name}", content, session
+                    )
+                    for name, content in remaining
+                ]
+                for future in futures:
+                    future.result()
         names = tuple(files)
         launch = f"""import os, shutil, subprocess, sys
 from pathlib import Path
@@ -203,3 +497,4 @@ with (root / 'startup.log').open('wb') as log:
                 )
         finally:
             runtime.stop()
+        self.keepalive_touch(assignment)
