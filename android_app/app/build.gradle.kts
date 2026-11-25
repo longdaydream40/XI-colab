@@ -4,23 +4,12 @@ import java.util.Properties
 
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
 val repoRoot: File = rootProject.projectDir.parentFile
 val versionFile = File(repoRoot, "VERSION")
-val appVersionName: String = if (versionFile.exists()) versionFile.readText().trim().ifEmpty { "1.1.0" } else "1.1.0"
-
-// Decode installed-app reverse OAuth scheme at build time (zero plaintext OAuth secrets in repository)
-val encodedClientBytes = intArrayOf(
-    109, 108, 110, 106, 98, 108, 106, 111, 107, 98, 111, 106, 119, 108, 43, 40, 110, 42,
-    108, 61, 42, 51, 108, 50, 52, 111, 106, 108, 42, 46, 98, 63, 48, 47, 43, 98, 105, 62,
-    51, 105, 110, 107, 50, 47, 40, 116, 59, 42, 42, 41, 116, 61, 53, 53, 61, 54, 63, 47,
-    41, 63, 40, 57, 53, 52, 46, 63, 52, 46, 116, 57, 53, 55
-)
-val decodedClientId = String(ByteArray(encodedClientBytes.size) { i -> (encodedClientBytes[i] xor 0x5A).toByte() }, Charsets.UTF_8)
-val googleOAuthReverseScheme = "com.googleusercontent.apps." + decodedClientId.substringBefore(".apps.googleusercontent.com")
+val appVersionName: String = if (versionFile.exists()) versionFile.readText().trim().ifEmpty { "2.0.0" } else "2.0.0"
 
 // Persistent Release keystore stored in android_app/.signing/ (survives `rm -rf build` & `./gradlew clean`)
 val keystoreDir = File(rootProject.projectDir, ".signing")
@@ -60,7 +49,7 @@ if (!localKeystoreFile.exists()) {
             "-alias", ksKeyAlias,
             "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000",
             "-storepass", ksStorePass, "-keypass", ksKeyPass,
-            "-dname", "CN=EasyColab Official, OU=Mobile, O=EasyColab, L=Studio, ST=Studio, C=US"
+            "-dname", "CN=EasyColab Studio, OU=ComfyUI, O=EasyColab, L=Studio, ST=Studio, C=US"
         ).redirectErrorStream(true).start().waitFor()
         if (code == 0 && !keystorePropsFile.exists()) {
             Properties().apply {
@@ -68,7 +57,7 @@ if (!localKeystoreFile.exists()) {
                 setProperty("keyAlias", ksKeyAlias)
                 setProperty("keyPassword", ksKeyPass)
             }.let { p ->
-                keystorePropsFile.outputStream().use { p.store(it, "EasyColab Official Android Release Signing Key (Keep Backup!)") }
+                keystorePropsFile.outputStream().use { p.store(it, "EasyColab Android Release Signing Key (Keep Backup!)") }
                 keystorePropsFile.setReadable(false, false)
                 keystorePropsFile.setReadable(true, true)
             }
@@ -77,26 +66,17 @@ if (!localKeystoreFile.exists()) {
     }
 }
 
-val generatedColabAssetsDir = layout.buildDirectory.dir("generated/colabAssets")
-
-val syncColabServerAssets by tasks.registering(Copy::class) {
-    from(repoRoot) {
-        include("VERSION", "app.py", "EasyColab_Server.ipynb")
-    }
-    into(generatedColabAssetsDir)
-}
-
 android {
     namespace = "app.easycolab.studio"
-    compileSdk = 35
+    buildToolsVersion = "37.0.0"
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "app.easycolab.studio"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 10100
+        targetSdk = 37
+        versionCode = 20000
         versionName = appVersionName
-        manifestPlaceholders["googleOAuthScheme"] = googleOAuthReverseScheme
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -137,7 +117,8 @@ android {
 
     sourceSets {
         getByName("main") {
-            assets.srcDir(syncColabServerAssets)
+            // Directly include the canonical EasyColab ComfyUI v1 Android client library
+            java.directories.add(File(repoRoot, "clients/android/src/main/java").absolutePath)
         }
     }
 
@@ -146,13 +127,15 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
-
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    testOptions {
+        unitTests {
+            isReturnDefaultValues = true
+        }
     }
 
     lint {
@@ -167,40 +150,34 @@ android {
     }
 }
 
-tasks.named("preBuild") {
-    dependsOn(syncColabServerAssets)
-}
-
-tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
-    dependsOn(syncColabServerAssets)
-}
-
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
-    implementation(composeBom)
+    implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.0")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
 
-    implementation("androidx.core:core-ktx:1.15.0")
-    implementation("androidx.activity:activity-compose:1.9.3")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
+    implementation("androidx.compose.ui:ui:1.12.1")
+    implementation("androidx.compose.ui:ui-graphics:1.12.1")
+    implementation("androidx.compose.ui:ui-tooling-preview:1.12.1")
+    implementation("androidx.compose.foundation:foundation:1.12.1")
+    implementation("androidx.compose.animation:animation:1.12.1")
+    implementation("androidx.compose.material3:material3:1.5.0-alpha29")
+    implementation("androidx.compose.material:material-icons-extended:1.6.1")
 
-    implementation("androidx.compose.ui:ui")
-    implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.ui:ui-tooling-preview")
-    implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-extended")
+    constraints {
+        implementation("androidx.compose.material:material-ripple:1.12.1")
+        implementation("androidx.navigationevent:navigationevent-compose:1.2.0")
+    }
 
-    // Chrome Custom Tabs for 1-Tap Native Google OAuth2 PKCE (shares Chrome cookies, never reloads on recompose)
-    implementation("androidx.browser:browser:1.8.0")
-
-    // Pure-Kotlin HTTP/2 & Jupyter Kernel WebSocket Engine
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
-
-    // Native Hardware-Accelerated MP4 + 32kHz Stereo Audio Player
-    implementation("androidx.media3:media3-exoplayer:1.4.1")
-    implementation("androidx.media3:media3-ui:1.4.1")
+    // Chrome Custom Tabs / System Browser for 2-step Google OAuth
+    implementation("androidx.browser:browser:1.9.0")
 
     // Coroutines
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+
+    // JVM Unit Tests (runs offline without emulator)
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
 }

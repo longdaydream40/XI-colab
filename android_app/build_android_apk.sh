@@ -6,10 +6,10 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 OUTPUT_APK="${REPO_ROOT}/EasyColab-Android.apk"
 
 echo "============================================================"
-echo "  EasyColab Android — Standalone Signed Release APK Builder"
+echo "  EasyColab Android — ComfyUI v1 Release APK Builder"
 echo "============================================================"
 
-# 1. Auto-detect JDK 17+ (Required by AGP 8.7 + Gradle 8.11)
+# 1. Auto-detect JDK 17+
 detect_java_home() {
     if [[ -n "${JAVA_HOME:-}" && -x "${JAVA_HOME}/bin/java" ]]; then
         local ver
@@ -30,6 +30,8 @@ detect_java_home() {
     fi
 
     local candidates=(
+        "/usr/lib/jvm/java-21-openjdk-amd64"
+        "/usr/lib/jvm/java-17-openjdk-amd64"
         "/Applications/Android Studio.app/Contents/jbr/Contents/Home"
         "$HOME/Applications/Android Studio.app/Contents/jbr/Contents/Home"
         "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home"
@@ -56,8 +58,8 @@ detect_android_sdk() {
     local candidates=(
         "${ANDROID_HOME:-}"
         "${ANDROID_SDK_ROOT:-}"
-        "$HOME/Library/Android/sdk"
         "$HOME/Android/Sdk"
+        "$HOME/Library/Android/sdk"
         "/usr/local/lib/android/sdk"
         "/opt/homebrew/share/android-commandlinetools"
     )
@@ -83,8 +85,12 @@ echo "[2/4] Android SDK:    ${SDK_DIR}"
 # 3. Build Release APK (R8 shrunk + auto-signed with persistent local release keystore)
 cd "${SCRIPT_DIR}"
 chmod +x ./gradlew
+GRADLE_ARGS=("assembleRelease")
+if [[ "${EASYCOLAB_GRADLE_OFFLINE:-0}" == "1" ]]; then
+    GRADLE_ARGS+=("--offline")
+fi
 echo "[3/4] Compiling & signing Release APK..."
-./gradlew assembleRelease
+./gradlew "${GRADLE_ARGS[@]}"
 
 BUILT_APK="${SCRIPT_DIR}/app/build/outputs/apk/release/app-release.apk"
 if [[ ! -f "${BUILT_APK}" ]]; then
@@ -94,10 +100,10 @@ fi
 
 cp -f "${BUILT_APK}" "${OUTPUT_APK}"
 
-# 4. Verify bundled Colab server engine & APK v2 signature
+# 4. Verify APK contents & signature
 APK_ENTRIES="$(unzip -Z1 "${OUTPUT_APK}")"
-if ! grep -Fxq "assets/app.py" <<< "${APK_ENTRIES}"; then
-    echo "ERROR: assets/app.py missing from ${OUTPUT_APK}!" >&2
+if ! grep -Fxq "classes.dex" <<< "${APK_ENTRIES}"; then
+    echo "ERROR: classes.dex missing from ${OUTPUT_APK}!" >&2
     exit 1
 fi
 
@@ -111,5 +117,5 @@ APK_SIZE="$(du -h "${OUTPUT_APK}" | awk '{print $1}')"
 echo "============================================================"
 echo "[4/4] SUCCESS! Standalone Android Release APK ready:"
 echo "      ${OUTPUT_APK} (${APK_SIZE})"
-echo "      Install to phone: bash android_app/install_release_android.sh"
+echo "      Install to device: bash android_app/install_release_android.sh"
 echo "============================================================"

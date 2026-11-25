@@ -1,8 +1,9 @@
 package app.easycolab.studio
 
-import android.content.Intent
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -11,47 +12,51 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Cloud
-import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.filled.VideoLibrary
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.rounded.Brush
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Dashboard
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,226 +64,505 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-
-private val EasyColabLightColors = lightColorScheme(
-    primary = Color(0xFF2563EB),
-    onPrimary = Color.White,
-    secondary = Color(0xFF0891B2),
-    background = Color(0xFFF3F5F9),
-    surface = Color.White,
-    surfaceVariant = Color(0xFFE5EAF2)
-)
-
-private val EasyColabDarkColors = darkColorScheme(
-    primary = Color(0xFF60A5FA),
-    onPrimary = Color(0xFF0B192C),
-    secondary = Color(0xFF22D3EE),
-    background = Color(0xFF0B1120),
-    surface = Color(0xFF141D2F),
-    surfaceVariant = Color(0xFF1E293B)
-)
+import app.easycolab.studio.model.SessionPhase
+import app.easycolab.studio.security.AppThemeMode
+import app.easycolab.studio.ui.screens.DashboardScreen
+import app.easycolab.studio.ui.screens.DownloadsScreen
+import app.easycolab.studio.ui.screens.MappingsScreen
+import app.easycolab.studio.ui.screens.SettingsAndLogsScreen
+import app.easycolab.studio.ui.screens.WorkbenchScreen
+import app.easycolab.studio.ui.theme.AmbientGlassBackdrop
+import app.easycolab.studio.ui.theme.EasyColabGlassTheme
+import app.easycolab.studio.ui.theme.GlassBadge
+import app.easycolab.studio.ui.theme.LocalGlassPalette
+import app.easycolab.studio.ui.theme.ThemeSwitcherPill
+import app.easycolab.studio.viewmodel.AppDestination
+import app.easycolab.studio.viewmodel.ComfyUiState
+import app.easycolab.studio.viewmodel.ComfyViewModel
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
-
-    private val studioViewModel: StudioViewModel by viewModels()
+    private val viewModel: ComfyViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        consumeOAuthIntentIfPresent(intent)
 
         setContent {
-            val darkTheme = isSystemInDarkTheme()
-            MaterialTheme(
-                colorScheme = if (darkTheme) EasyColabDarkColors else EasyColabLightColors
-            ) {
-                EasyColabRootApp(vm = studioViewModel)
+            val ui by viewModel.ui.collectAsState()
+            val isDark = ui.themeMode == AppThemeMode.OBSIDIAN_LUXE
+
+            LaunchedEffect(isDark) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (isDark) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (isDark) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    }
+                )
             }
-        }
-    }
 
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        consumeOAuthIntentIfPresent(intent)
-    }
-
-    private fun consumeOAuthIntentIfPresent(incoming: Intent?) {
-        if (incoming != null && studioViewModel.handleOAuthCallbackIntent(incoming)) {
-            incoming.data = null
+            EasyColabGlassTheme(mode = ui.themeMode) {
+                EasyColabAppShell(ui = ui, vm = viewModel)
+            }
         }
     }
 }
 
 @Composable
-fun EasyColabRootApp(vm: StudioViewModel) {
-    val context = LocalContext.current
+private fun EasyColabAppShell(ui: ComfyUiState, vm: ComfyViewModel) {
     val lifecycleOwner = LocalLifecycleOwner.current
-
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                vm.onAppResumed(context)
+                vm.onAppResumed()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        Scaffold(
-            bottomBar = {
-                NavigationBar {
-                    NavigationBarItem(
-                        selected = vm.selectedTab == AppTab.CREATE,
-                        onClick = { vm.selectedTab = AppTab.CREATE },
-                        icon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
-                        label = { Text(L("创作台", "Create"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
-                    )
-                    NavigationBarItem(
-                        selected = vm.selectedTab == AppTab.CLOUD,
-                        onClick = { vm.selectedTab = AppTab.CLOUD },
-                        icon = { Icon(Icons.Default.Cloud, contentDescription = null) },
-                        label = { Text(L("云算力", "Cloud"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
-                    )
-                    NavigationBarItem(
-                        selected = vm.selectedTab == AppTab.GALLERY,
-                        onClick = { vm.selectedTab = AppTab.GALLERY },
-                        icon = { Icon(Icons.Default.VideoLibrary, contentDescription = null) },
-                        label = { Text(L("作品库", "Gallery"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
-                    )
-                    NavigationBarItem(
-                        selected = vm.selectedTab == AppTab.SETTINGS,
-                        onClick = { vm.selectedTab = AppTab.SETTINGS },
-                        icon = { Icon(Icons.Default.Terminal, contentDescription = null) },
-                        label = { Text(L("设置", "Console"), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
-                    )
-                }
-            }
-        ) { innerPadding ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-            ) {
-                when (vm.selectedTab) {
-                    AppTab.CREATE -> CreateTabScreen(vm = vm)
-                    AppTab.CLOUD -> CloudGpuTabScreen(vm = vm)
-                    AppTab.GALLERY -> GalleryTabScreen(vm = vm)
-                    AppTab.SETTINGS -> ConsoleAndSettingsTabScreen(vm = vm)
-                }
-            }
-        }
-
-        // Floating Toast Banner
-        AnimatedVisibility(
-            visible = vm.toastBanner != null,
-            enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
+    AmbientGlassBackdrop {
+        BoxWithConstraints(
             modifier = Modifier
-                .align(Alignment.TopCenter)
+                .fillMaxSize()
                 .statusBarsPadding()
-                .padding(top = 10.dp, start = 20.dp, end = 20.dp)
+                .navigationBarsPadding()
         ) {
-            Surface(
-                shape = CircleShape,
-                color = Color(0xFF0F172A).copy(alpha = 0.92f),
-                shadowElevation = 6.dp
+            val isExpandedTablet = maxWidth >= 900.dp
+            val isMediumRail = maxWidth >= 600.dp && maxWidth < 900.dp
+            val isWideContent = maxWidth >= 820.dp
+            val hideChrome = ui.destination == AppDestination.WORKBENCH && ui.workbenchFullscreen
+
+            if (isExpandedTablet || isMediumRail) {
+                // Tablet Landscape (Expanded Sidebar) or Tablet Portrait / Foldable (Compact Rail)
+                Row(modifier = Modifier.fillMaxSize()) {
+                    if (!hideChrome) {
+                        GlassNavigationSidebar(
+                            ui = ui,
+                            vm = vm,
+                            expanded = isExpandedTablet
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        if (!hideChrome) {
+                            DesktopLikeTopStatusBar(ui = ui, vm = vm, showCompactTheme = isMediumRail)
+                        }
+                        if (ui.isDisconnected) {
+                            OfflineRecoveryStrip(ui = ui, onRetry = { vm.refreshStateOnce(silent = false) })
+                        }
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            DestinationHost(ui = ui, vm = vm, isWideLayout = isWideContent)
+                        }
+                    }
+                }
+            } else {
+                // Compact Phone Portrait Layout
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (!hideChrome) {
+                        CompactTopHeader(ui = ui, vm = vm)
+                    }
+                    if (ui.isDisconnected) {
+                        OfflineRecoveryStrip(ui = ui, onRetry = { vm.refreshStateOnce(silent = false) })
+                    }
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        DestinationHost(ui = ui, vm = vm, isWideLayout = false)
+                    }
+                    if (!hideChrome) {
+                        FloatingGlassBottomBar(
+                            current = ui.destination,
+                            workbenchReady = ui.snapshot.session.workbenchAvailable,
+                            onSelect = { vm.selectDestination(it) }
+                        )
+                    }
+                }
+            }
+
+            // Floating Glass Toast Overlay
+            AnimatedVisibility(
+                visible = ui.toastMessage != null,
+                enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
+                exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp, start = 20.dp, end = 20.dp)
             ) {
-                Text(
-                    text = vm.toastBanner.orEmpty(),
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
-                )
+                val pal = LocalGlassPalette.current
+                val accent = if (ui.toastIsError) pal.danger else pal.accentPrimary
+                Surface(
+                    shape = CircleShape,
+                    color = pal.glassElevatedTop,
+                    shadowElevation = 12.dp,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, accent.copy(alpha = 0.55f)),
+                    modifier = Modifier.clickable { vm.dismissToast() }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(accent)
+                        )
+                        Text(
+                            text = ui.toastMessage.orEmpty(),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = pal.textPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
-    }
-
-    if (vm.showOnboardingDialog) {
-        OnboardingGuideDialog(
-            onDismiss = { vm.setOnboardingVisible(false) },
-            onJumpToCloud = {
-                vm.setOnboardingVisible(false)
-                vm.selectedTab = AppTab.CLOUD
-            }
-        )
     }
 }
 
 @Composable
-private fun OnboardingGuideDialog(
-    onDismiss: () -> Unit,
-    onJumpToCloud: () -> Unit
+private fun DestinationHost(
+    ui: ComfyUiState,
+    vm: ComfyViewModel,
+    isWideLayout: Boolean
 ) {
-    var step by remember { mutableIntStateOf(0) }
-    val steps = listOf(
-        Triple(
-            L("1. 一键绑定 Google 账号", "1. 1-Tap Google Sign-In"),
-            L("在「云算力」页点击绑定 Google 账号，通过系统安全标签页完成授权后将自动跳回 App，实时同步付费 CU 余额。", "Sign in with Google via Chrome Custom Tabs — redirects right back to the app and syncs your paid CU balance."),
-            "☁️"
-        ),
-        Triple(
-            L("2. 免网页唤醒 G4 (96GB) 实例", "2. Headless G4 (96GB) Wake"),
-            L("无需在手机浏览器打开 Colab 网页，一键分配 96GB 显存的 RTX PRO 6000 实例并自动挂载 Google Drive 云盘持久化权重。", "Provision an RTX PRO 6000 (96GB) VM headlessly with automatic rclone Google Drive weight persistence."),
-            "⚡"
-        ),
-        Triple(
-            L("3. 5 大多模态引擎 + ComfyUI", "3. 5 Multimodal Engines + ComfyUI"),
-            L("畅玩 MiniMax-H3 有声视频、Z-Image 8 步生图、Qwen-Image 修图、Qwen3.8 256K 推理与 4 套预置视频工作流包。", "Create stereo audio-videos, posters, photo edits, 256K CoT reasoning, and 4 preset ComfyUI video packs."),
-            "🎬"
-        ),
-        Triple(
-            L("4. 自动存相册 & 零闲置扣费", "4. Auto-Save & Zero Idle Drain"),
-            L("生成成片自动存入手机系统相册；闲置超时自动关机，也可随时一键销毁所有云端实例将扣费归零 (0.00 CU/h)。", "Outputs auto-save to Android Gallery; idle auto-sleep and 1-tap VM termination protect your CU balance."),
-            "🛡️"
-        )
-    )
+    when (ui.destination) {
+        AppDestination.DASHBOARD -> DashboardScreen(ui = ui, vm = vm, isWideLayout = isWideLayout)
+        AppDestination.WORKBENCH -> WorkbenchScreen(ui = ui, vm = vm, isWideLayout = isWideLayout)
+        AppDestination.MAPPINGS -> MappingsScreen(ui = ui, vm = vm, isWideLayout = isWideLayout)
+        AppDestination.DOWNLOADS -> DownloadsScreen(ui = ui, vm = vm, isWideLayout = isWideLayout)
+        AppDestination.SETTINGS -> SettingsAndLogsScreen(ui = ui, vm = vm, isWideLayout = isWideLayout)
+    }
+}
 
-    val (title, body, iconText) = steps[step]
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(iconText, fontSize = 22.sp)
-                Spacer(Modifier.width(8.dp))
-                Text(title, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+@Composable
+private fun GlassNavigationSidebar(
+    ui: ComfyUiState,
+    vm: ComfyViewModel,
+    expanded: Boolean
+) {
+    val pal = LocalGlassPalette.current
+    val shape = RoundedCornerShape(pal.cardRadius)
+    Column(
+        modifier = Modifier
+            .padding(start = 12.dp, top = 12.dp, bottom = 12.dp)
+            .width(if (expanded) 232.dp else 82.dp)
+            .fillMaxHeight()
+            .shadow(12.dp, shape, ambientColor = pal.glassShadow, spotColor = pal.glassShadow)
+            .clip(shape)
+            .background(Brush.verticalGradient(listOf(pal.glassElevatedTop, pal.glassRailBg)))
+            .border(1.dp, Brush.linearGradient(listOf(pal.glassBorderTop, pal.glassBorderBottom)), shape)
+            .padding(vertical = 16.dp, horizontal = if (expanded) 14.dp else 10.dp),
+        horizontalAlignment = if (expanded) Alignment.Start else Alignment.CenterHorizontally
+    ) {
+        // Brand Header
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(horizontal = if (expanded) 4.dp else 0.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(pal.accentPrimary),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.Brush, contentDescription = null, tint = pal.onAccentPrimary, modifier = Modifier.size(21.dp))
             }
-        },
-        text = {
-            Column {
-                Text(body, fontSize = 14.sp, lineHeight = 20.sp)
-                Spacer(Modifier.height(12.dp))
+            if (expanded) {
+                Column {
+                    Text("EasyColab", style = MaterialTheme.typography.titleMedium, color = pal.textPrimary, fontWeight = FontWeight.Bold)
+                    Text("ComfyUI 控制台", style = MaterialTheme.typography.bodySmall, color = pal.textMuted, fontSize = 11.5.sp)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(18.dp))
+
+        // Navigation Items
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            AppDestination.entries.forEach { dest ->
+                val selected = ui.destination == dest
+                val itemShape = RoundedCornerShape(pal.controlRadius)
+                val bg = if (selected) pal.accentSoftBg else androidx.compose.ui.graphics.Color.Transparent
+                val fg = if (selected) pal.accentPrimary else pal.textSecondary
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(itemShape)
+                        .background(bg)
+                        .border(
+                            width = if (selected) 1.dp else 0.dp,
+                            color = if (selected) pal.accentPrimary.copy(alpha = 0.35f) else androidx.compose.ui.graphics.Color.Transparent,
+                            shape = itemShape
+                        )
+                        .clickable { vm.selectDestination(dest) }
+                        .padding(horizontal = if (expanded) 12.dp else 0.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = if (expanded) Arrangement.Start else Arrangement.Center
+                ) {
+                    Icon(destinationIcon(dest), contentDescription = dest.titleZh, tint = fg, modifier = Modifier.size(21.dp))
+                    if (expanded) {
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = dest.titleZh,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (selected) pal.textPrimary else pal.textSecondary,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (dest == AppDestination.WORKBENCH && ui.snapshot.session.workbenchAvailable) {
+                            Box(Modifier.size(8.dp).clip(CircleShape).background(pal.success))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Expanded Sidebar Footer: CU mini-summary + Theme Switcher
+        if (expanded) {
+            val bal = ui.snapshot.usage.balance
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(pal.controlRadius))
+                    .background(pal.glassInputBg.copy(alpha = 0.72f))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 Text(
-                    text = "${step + 1} / ${steps.size}",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold
+                    text = "账号余额：${bal?.let { String.format(Locale.US, "%.2f CU", it) } ?: "—"}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = pal.textPrimary
+                )
+                Text(
+                    text = "控制往返：${ui.controlRttMs?.let { "${it} ms" } ?: "未测"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = pal.textMuted,
+                    fontSize = 11.sp
                 )
             }
-        },
-        confirmButton = {
-            if (step < steps.lastIndex) {
-                Button(onClick = { step += 1 }) {
-                    Text(L("下一步", "Next"))
-                }
-            } else {
-                Button(onClick = onJumpToCloud) {
-                    Text(L("前往云算力绑定", "Go to Cloud Tab"))
-                }
+            Spacer(Modifier.height(10.dp))
+            ThemeSwitcherPill(
+                current = ui.themeMode,
+                onSelect = { vm.setThemeMode(it) },
+                compact = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
+@Composable
+private fun DesktopLikeTopStatusBar(
+    ui: ComfyUiState,
+    vm: ComfyViewModel,
+    showCompactTheme: Boolean
+) {
+    val pal = LocalGlassPalette.current
+    val session = ui.snapshot.session
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = ui.destination.titleZh,
+                style = MaterialTheme.typography.headlineSmall,
+                color = pal.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${session.phase.labelZh} · ${session.displayGpuLabel}",
+                style = MaterialTheme.typography.bodySmall,
+                color = pal.textSecondary
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (showCompactTheme) {
+                ThemeSwitcherPill(current = ui.themeMode, onSelect = { vm.setThemeMode(it) }, compact = true)
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(L("跳过", "Skip"))
+            GlassBadge(
+                text = when {
+                    ui.isDisconnected -> "控制端失联"
+                    ui.isConnected -> ui.controlRttMs?.let { "在线 · ${it}ms" } ?: "在线"
+                    else -> "未连接"
+                },
+                accentColor = when {
+                    ui.isDisconnected -> pal.warning
+                    ui.isConnected -> pal.success
+                    else -> pal.textMuted
+                },
+                backgroundColor = when {
+                    ui.isDisconnected -> pal.warningSoft
+                    ui.isConnected -> pal.successSoft
+                    else -> pal.glassInputBg
+                },
+                dot = true
+            )
+            IconButton(onClick = { vm.refreshStateOnce(silent = false) }) {
+                Icon(Icons.Rounded.Refresh, contentDescription = "刷新", tint = pal.textPrimary)
             }
-        },
-        shape = RoundedCornerShape(20.dp)
-    )
+        }
+    }
+}
+
+@Composable
+private fun CompactTopHeader(ui: ComfyUiState, vm: ComfyViewModel) {
+    val pal = LocalGlassPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "EasyColab · ${ui.destination.shortZh}",
+                style = MaterialTheme.typography.titleLarge,
+                color = pal.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${ui.snapshot.session.phase.labelZh} · ${ui.controlRttMs?.let { "控制 ${it}ms" } ?: "未连接"}",
+                style = MaterialTheme.typography.bodySmall,
+                color = pal.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        ThemeSwitcherPill(current = ui.themeMode, onSelect = { vm.setThemeMode(it) }, compact = true)
+    }
+}
+
+@Composable
+private fun FloatingGlassBottomBar(
+    current: AppDestination,
+    workbenchReady: Boolean,
+    onSelect: (AppDestination) -> Unit
+) {
+    val pal = LocalGlassPalette.current
+    val shape = RoundedCornerShape(pal.cardRadius)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .shadow(12.dp, shape, ambientColor = pal.glassShadow, spotColor = pal.glassShadow)
+            .clip(shape)
+            .background(Brush.verticalGradient(listOf(pal.glassElevatedTop, pal.glassRailBg)))
+            .border(1.dp, Brush.linearGradient(listOf(pal.glassBorderTop, pal.glassBorderBottom)), shape)
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceAround,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AppDestination.entries.forEach { dest ->
+            val selected = current == dest
+            val pillShape = RoundedCornerShape(pal.controlRadius)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(pillShape)
+                    .background(if (selected) pal.accentSoftBg else androidx.compose.ui.graphics.Color.Transparent)
+                    .clickable { onSelect(dest) }
+                    .padding(vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box {
+                    Icon(
+                        imageVector = destinationIcon(dest),
+                        contentDescription = dest.shortZh,
+                        tint = if (selected) pal.accentPrimary else pal.textSecondary,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    if (dest == AppDestination.WORKBENCH && workbenchReady) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(pal.success)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = dest.shortZh,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontSize = 11.sp,
+                    color = if (selected) pal.accentPrimary else pal.textSecondary,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OfflineRecoveryStrip(ui: ComfyUiState, onRetry: () -> Unit) {
+    val pal = LocalGlassPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(pal.controlRadius))
+            .background(pal.warningSoft)
+            .border(1.dp, pal.warning.copy(alpha = 0.45f), RoundedCornerShape(pal.controlRadius))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.CloudOff, contentDescription = null, tint = pal.warning, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = ui.connectionError ?: "与控制端失联，界面已保留上次状态快照。",
+                style = MaterialTheme.typography.bodySmall,
+                color = pal.textPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = "重试",
+            style = MaterialTheme.typography.labelLarge,
+            color = pal.warning,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onRetry)
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+        )
+    }
+}
+
+private fun destinationIcon(dest: AppDestination): ImageVector = when (dest) {
+    AppDestination.DASHBOARD -> Icons.Rounded.Dashboard
+    AppDestination.WORKBENCH -> Icons.Rounded.Brush
+    AppDestination.MAPPINGS -> Icons.Rounded.Folder
+    AppDestination.DOWNLOADS -> Icons.Rounded.Download
+    AppDestination.SETTINGS -> Icons.Rounded.Settings
 }

@@ -6,6 +6,6 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Remove="smoke/**/*.cs" />
+    <Compile Remove="smoke/**/*.cs;EasyColab.Desktop/**/*.cs;EasyColab.Desktop.Tests/**/*.cs;bin/**/*.cs;obj/**/*.cs" />
   </ItemGroup>
 </Project>
