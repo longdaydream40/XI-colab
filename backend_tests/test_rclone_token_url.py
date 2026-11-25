@@ -16,7 +16,8 @@ from comfy_backend.worker import Worker
 
 
 @pytest.mark.skipif(not shutil.which("rclone"), reason="real rclone required")
-def test_real_rclone_refreshes_using_custom_url(tmp_path):
+@pytest.mark.parametrize("mode", ["public_broker", "colab_relay"])
+def test_real_rclone_refreshes_using_custom_url(tmp_path, mode):
     store = Store(tmp_path / "state")
     store.put("lease.json", {"token": "test-broker-lease", "until": time.time() + 100})
     exchanged = []
@@ -59,11 +60,17 @@ def test_real_rclone_refreshes_using_custom_url(tmp_path):
                 "session_id": "test",
                 "max_runtime_minutes": 10,
                 "broker_token": "test-broker-lease",
-                "broker_url": f"http://127.0.0.1:{port}",
+                "broker_url": f"http://127.0.0.1:{port}" if mode == "public_broker" else None,
+                "drive_access": {
+                    "access_token": "deliberately-fake-drive-access",
+                    "expires_at": time.time() + 2400,
+                },
                 "folders": {"loras": {"id": "fakefolder001"}},
             },
         )
         worker.rclone = shutil.which("rclone")
+        if mode == "colab_relay":
+            worker.check_broker()
         worker.configure_drive()
         local_proxy = f"http://127.0.0.1:{proxy.server_port}"
         env = {
@@ -83,12 +90,16 @@ def test_real_rclone_refreshes_using_custom_url(tmp_path):
             check=False,
         )
         assert run.returncode != 0  # Upstream list was deliberately blocked.
-        assert exchanged == ["drive"], run.stderr.decode(errors="replace")
+        assert exchanged == (["drive"] if mode == "public_broker" else []), run.stderr.decode(
+            errors="replace"
+        )
         lines = (root / "rclone.conf").read_text().splitlines()
         token = json.loads(next(line.partition("=")[2] for line in lines if line.startswith("token =")))
         assert token["access_token"] == "deliberately-fake-drive-access"
         assert token["refresh_token"] == "test-broker-lease"
     finally:
+        if "worker" in locals() and mode == "colab_relay":
+            worker.cleanup()
         broker.should_exit = True
         runner.join(timeout=4)
         sock.close()

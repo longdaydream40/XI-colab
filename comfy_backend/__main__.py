@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 import uvicorn
 
 from .api import create_api
-from .broker import BrokerLink, broker_app
+from .broker import BrokerLink, ColabBroker, broker_app
 from .colab import Colab
 from .controller import Controller
 from .drive import Drive
@@ -72,8 +72,13 @@ def main():
         # Unexpected ASGI transport exceptions can contain callback URLs. No request logging.
         logging.getLogger("uvicorn.error").setLevel(logging.CRITICAL)
         google = Google(store, args.drive_oauth_config, args.google_callback)
-        broker = BrokerLink(store.path, args.broker_port, args.broker_public_url, args.cloudflared)
-        controller = Controller(store, google, Drive(google), Colab(google), broker)
+        colab = Colab(google)
+        broker = (
+            BrokerLink(store.path, args.broker_port, args.broker_public_url, args.cloudflared)
+            if args.broker_public_url
+            else ColabBroker(google, colab)
+        )
+        controller = Controller(store, google, Drive(google), colab, broker)
         api = create_api(controller, pair["token"])
         services = []
 

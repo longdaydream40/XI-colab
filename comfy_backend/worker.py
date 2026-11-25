@@ -36,9 +36,7 @@ TUNNEL = (
     "56f13335143ec0e22772963290683a84a04114a35ec64cbc794a4d39ff9bb8cf",
 )
 COMFY_COMMIT = "355cd6b14c92c19ac3188fe528e47a3f21ef5178"
-CORE = frozenset(
-    "torch torchvision torchaudio triton numpy transformers pillow scipy aiohttp safetensors tokenizers".split()
-)
+CORE = frozenset("torch torchvision torchaudio triton".split())
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -156,6 +154,10 @@ class Worker:
         self.queue_marker = None
         self.control_server = None
         self.download_thread = None
+        self.relay_server = None
+        self.drive_token_file = (
+            root.parent / f"easycolab-{config['session_id'].replace('-', '')}-drive.json"
+        )
         self.status_file = root.parent / f"easycolab-{config['session_id'].replace('-', '')}-status.json"
         self.rc = []
 
@@ -175,7 +177,7 @@ class Worker:
             temporary.write_text(json.dumps(self.state), encoding="utf-8")
             temporary.replace(self.status_file)
 
-    def run(self, args, seconds, message, capture=False, cwd=None):
+    def run(self, args, seconds, message, capture=False, cwd=None, log_name=None):
         try:
             result = subprocess.run(
                 [str(a) for a in args],
@@ -183,12 +185,26 @@ class Worker:
                 timeout=max(1, min(seconds, self.hard_deadline - time.monotonic())),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stderr=subprocess.PIPE if log_name else subprocess.DEVNULL,
                 check=False,
             )
         except (OSError, subprocess.TimeoutExpired):
             raise WorkerError(message) from None
+        if log_name:
+            (self.root / log_name).write_bytes(result.stderr)
         if result.returncode:
+            if log_name:
+                lines = result.stderr.decode(errors="replace").splitlines()
+                summary = next(
+                    (
+                        line.strip()
+                        for line in reversed(lines)
+                        if "https://" not in line and line.strip()
+                    ),
+                    "",
+                )
+                if summary:
+                    message += f" {summary[:170]}"
             raise WorkerError(message)
         return result.stdout
 
@@ -305,7 +321,8 @@ class Worker:
                 "expiry": "2000-01-01T00:00:00Z",
             }
         )
-        token_url = self.config["broker_url"] + "/token"
+        broker_url = self.config["broker_url"]
+        token_url = (broker_url if broker_url else self.start_token_relay()) + "/token"
         sections = [
             f"""[drive]
 type = drive
@@ -331,6 +348,84 @@ token = {token}
             "--retries",
             "2",
         ]
+
+    def start_token_relay(self):
+        from urllib.parse import parse_qs
+
+        lease = self.relay_lease
+        token_file = self.drive_token_file
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                value = {"error": "invalid_grant"}
+                code = 400
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if self.path == "/token" and 0 < length <= 4096:
+                        form = parse_qs(self.rfile.read(length).decode("ascii"), max_num_fields=10)
+                        supplied = form.get("refresh_token", [""])[0]
+                        if form.get("grant_type") == ["refresh_token"] and hmac.compare_digest(
+                            supplied.encode(), lease.encode()
+                        ):
+                            token = json.loads(token_file.read_bytes())
+                            expires = int(token["expires_at"] - time.time())
+                            if expires >= 30:
+                                value = {
+                                    "access_token": token["access_token"],
+                                    "expires_in": expires,
+                                    "token_type": "Bearer",
+                                }
+                                code = 200
+                            else:
+                                value, code = {"error": "temporarily_unavailable"}, 503
+                except (OSError, KeyError, TypeError, ValueError):
+                    value, code = {"error": "temporarily_unavailable"}, 503
+                data = json.dumps(value).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        self.relay_server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.relay_server.serve_forever, daemon=True).start()
+        return f"http://127.0.0.1:{self.relay_server.server_port}"
+
+    def check_broker(self):
+        if not self.config["broker_url"]:
+            token = self.config.pop("drive_access", {})
+            if not token.get("access_token") or token["expires_at"] < time.time() + 30:
+                raise WorkerError("No current Drive token was delivered to the Colab runtime.")
+            self.relay_lease = self.config["broker_token"]
+            self.drive_token_file.write_text(json.dumps(token))
+            self.drive_token_file.chmod(0o600)
+            return
+        request = urllib.request.Request(
+            self.config["broker_url"] + "/token",
+            data=b"grant_type=refresh_token&refresh_token=probe",
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        for attempt in range(3):
+            try:
+                with OPENER.open(request, timeout=8):
+                    raise WorkerError("Broker accepted a synthetic invalid lease.")
+            except urllib.error.HTTPError as error:
+                if error.code == 400 and b'"invalid_grant"' in error.read(512):
+                    return
+                reason = f"HTTP {error.code}"
+            except OSError as error:
+                reason = (
+                    type(error.reason).__name__
+                    if isinstance(error, urllib.error.URLError)
+                    else type(error).__name__
+                )
+            if attempt < 2:
+                time.sleep(1)
+        raise WorkerError(f"Colab could not reach the Google Drive token broker: {reason}.")
 
     def drive_mounts(self):
         self.record("mounting_drive", 25)
@@ -381,9 +476,25 @@ token = {token}
                     break
                 time.sleep(0.5)
             if process.poll() is not None or not dest.is_mount():
-                raise WorkerError(
-                    f"Drive mount failed for {kind}; check FUSE and Token Broker reachability."
-                )
+                messages = (self.root / f"mount-{kind}.log").read_text(errors="replace").lower()[-12000:]
+                if any(
+                    word in messages
+                    for word in ("operation not permitted", "permission denied", "device not found")
+                ):
+                    cause = "FUSE permissions or device unavailable"
+                elif "invalid_grant" in messages or "refresh token" in messages:
+                    cause = "Drive token refresh rejected"
+                elif "timeout" in messages or "deadline exceeded" in messages:
+                    cause = "Drive or token request timed out"
+                elif "status code 403" in messages or "googleapi: error 403" in messages:
+                    cause = "Google Drive refused permission"
+                else:
+                    cause = (
+                        "rclone exited"
+                        if process.poll() is not None
+                        else "rclone did not finish mounting"
+                    )
+                raise WorkerError(f"Drive mount failed for {kind}: {cause}.")
             # is_mount alone does not prove that rclone can list the Drive folder.
             self.run(["ls", "-A", "--", dest], 35, f"Drive folder {kind} is mounted but unreadable.")
         for kind, files in self.config["required_models"].items():
@@ -437,7 +548,7 @@ token = {token}
             raise WorkerError("ComfyUI source package has no main.py.")
         venv = self.root / "venv"
         self.run(
-            [self.uv, "venv", "--system-site-packages", "--python", sys.executable, venv],
+            [self.uv, "venv", "--seed", "--system-site-packages", "--python", sys.executable, venv],
             80,
             "Could not create the ComfyUI virtual environment.",
         )
@@ -456,19 +567,20 @@ token = {token}
         )
         self.run(
             [
-                self.uv,
+                python,
+                "-m",
                 "pip",
                 "install",
-                "--python",
-                python,
+                "--disable-pip-version-check",
                 "--constraint",
                 constraints,
                 "--requirement",
                 requirements,
             ],
             650,
-            "ComfyUI dependencies could not be installed without changing the pinned Colab packages.",
+            "ComfyUI dependencies could not be installed with the Colab GPU packages pinned.",
             cwd=comfy,
+            log_name="dependencies.log",
         )
         self.run(
             [python, "-c", "import torch, torchvision; assert torch.cuda.is_available()"],
@@ -831,6 +943,11 @@ token = {token}
             time.sleep(15)
 
     def cleanup(self):
+        if self.relay_server:
+            self.relay_server.shutdown()
+            self.relay_server.server_close()
+            self.relay_server = None
+        self.drive_token_file.unlink(missing_ok=True)
         for dest, _, _ in self.mounts.values():
             if dest.is_mount():
                 try:
@@ -854,7 +971,9 @@ def main():
     settings.unlink()
     worker = Worker(root, config)
     try:
-        worker.record("booting", 5)
+        worker.record("checking_drive_broker", 10)
+        worker.check_broker()
+        worker.record("drive_broker_reachable", 11)
         worker.tools()
         worker.configure_drive()
         worker.drive_mounts()
@@ -869,8 +988,9 @@ def main():
             error=str(err) if isinstance(err, WorkerError) else "Worker startup did not complete.",
         )
         worker.cleanup()
+        # Give the controller a chance to read the failure before the fallback releases the VM.
+        time.sleep(28)
         while not worker.done:
-            time.sleep(10)
             worker.unassign()
     finally:
         worker.cleanup()

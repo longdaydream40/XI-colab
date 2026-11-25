@@ -1,4 +1,5 @@
 import hmac
+import json
 import os
 import re
 import shutil
@@ -64,6 +65,36 @@ def broker_app(store, google):
     return api
 
 
+class ColabBroker:
+    """Deliver short-lived Drive access through the owned runtime's authenticated file channel."""
+
+    def __init__(self, google, colab):
+        self.google, self.colab = google, colab
+        self.next_refresh = 0
+
+    def ensure(self):
+        self.google.access("drive")
+        return None
+
+    def token(self):
+        access, lifetime = self.google.access("drive")
+        self.next_refresh = time.monotonic() + max(5, lifetime - 120)
+        return {"access_token": access, "expires_at": int(time.time()) + lifetime}
+
+    def refresh(self, assignment, session_id):
+        if time.monotonic() < self.next_refresh:
+            return
+        data = json.dumps(self.token()).encode()
+        try:
+            self.colab.upload(assignment, f"easycolab-{session_id.replace('-', '')}-drive.json", data)
+        except Exception:
+            self.next_refresh = time.monotonic() + 10
+            raise
+
+    def close(self):
+        self.next_refresh = 0
+
+
 class BrokerLink:
     def __init__(self, state: Path, port: int, public_url: str = "", cloudflared: str = ""):
         self.state, self.port = state, port
@@ -73,13 +104,13 @@ class BrokerLink:
             if (
                 p.scheme != "https"
                 or not p.hostname
-                or p.path
+                or (p.path and not re.fullmatch(r"(?:/[a-zA-Z0-9_-]+)+", p.path))
                 or p.username
                 or p.password
                 or p.query
                 or p.fragment
             ):
-                raise ValueError("broker public URL must be an HTTPS origin")
+                raise ValueError("broker public URL must be HTTPS with an optional simple path prefix")
         self.binary = cloudflared
         self.process = None
         self.url = None

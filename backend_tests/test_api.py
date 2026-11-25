@@ -201,6 +201,21 @@ def test_control_plane_full_lifecycle(setup, monkeypatch):
     assert (ctl.store.path / "download-secrets.json").stat().st_mode & 0o777 == 0o600
 
 
+def test_runtime_disappearing_during_boot_is_failed_and_released(setup):
+    ctl, api = setup
+    api.put("/v1/mappings", json=BINDINGS).raise_for_status()
+    preflight = api.post("/v1/preflight").json()
+    api.post("/v1/session/start", json={"gpu": "L4", "preflight_id": preflight["id"]}).raise_for_status()
+    wait_for_launch(ctl)
+    assert ctl.public()["phase"] == "booting"
+    ctl.colab.allocated = False
+    ctl.tick()
+    assert ctl.public()["phase"] == "failed"
+    assert ctl.public()["release_confirmed"] is True
+    assert "before the workbench was ready" in ctl.public()["error"]
+    assert ctl.store.get("lease.json") is None
+
+
 def test_invalid_paths_keys_and_preflight_cannot_start(setup):
     ctl, api = setup
     assert api.get("/v1/ping", headers={"Authorization": "Bearer bad"}).status_code == 401

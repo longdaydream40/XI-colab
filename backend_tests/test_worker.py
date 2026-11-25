@@ -44,8 +44,9 @@ def test_mount_missing_fails_closed(worker, monkeypatch, tmp_path):
     worker.rc = ["rclone"]
     worker.config["folders"] = {"loras": {"id": "folder0001"}}
     worker.config["required_models"] = {}
+    (worker.root / "mount-loras.log").write_text("fusermount3: mount failed: Operation not permitted")
     monkeypatch.setattr(worker, "spawn", lambda *args: SimpleNamespace(poll=lambda: 1))
-    with pytest.raises(WorkerError, match="Drive mount failed for loras"):
+    with pytest.raises(WorkerError, match="Drive mount failed for loras: FUSE permissions"):
         worker.drive_mounts()
     assert not (worker.root / "mnt/loras").is_mount()
 

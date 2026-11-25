@@ -7,6 +7,7 @@ from uuid import uuid4
 
 import requests
 
+from .broker import ColabBroker
 from .drive import fingerprint
 from .schema import MODELS, Problem
 from .store import stamp
@@ -313,6 +314,8 @@ class Controller:
                 requirements_sha256=config.requirements_sha256,
                 download_limit=100 * 1024**3,
             )
+            if not broker_url:
+                startup["drive_access"] = self.broker.token()
             self.colab.bootstrap(assignment, startup)
         except Exception as err:
             code = err.code if isinstance(err, Problem) else "colab_bootstrap_or_allocate_failed"
@@ -369,8 +372,17 @@ class Controller:
         try:
             assignment = self.colab.lookup(current["endpoint"])
             if not assignment:
+                if phase == "booting":
+                    current = self._update(
+                        "release_pending",
+                        detail="allocation_ended_during_boot",
+                        reason="startup_failed",
+                        error="Colab released the runtime before the workbench was ready.",
+                    )
                 self._finish(current, "colab_assignment_ended")
                 return
+            if isinstance(self.broker, ColabBroker):
+                self.broker.refresh(assignment, current["id"])
             filename = f"easycolab-{current['id'].replace('-', '')}-status.json"
             worker = self.colab.remote_json(assignment, filename)
             if not worker:

@@ -1,5 +1,6 @@
 import base64
 import json
+import re
 import time
 from pathlib import Path
 from urllib.parse import quote, urlsplit
@@ -10,6 +11,7 @@ from colab_cli.client import (
     Accelerator,
     Assignment,
     Client,
+    ColabRequestError,
     Prod,
     TooManyAssignmentsError,
     Variant,
@@ -22,7 +24,10 @@ from .schema import Problem
 
 class TimedSession(requests.Session):
     def request(self, method, url, **kwargs):
-        kwargs.setdefault("timeout", (7, 55))
+        allocating = method == "POST" and urlsplit(url).path == "/tun/m/assign"
+        # Colab can take several minutes to provision a GPU. A short read timeout
+        # interrupts a valid allocation while ordinary account requests stay bounded.
+        kwargs.setdefault("timeout", (7, 210 if allocating else 30))
         kwargs.setdefault("allow_redirects", False)
         return super().request(method, url, **kwargs)
 
@@ -58,6 +63,19 @@ class Colab:
             raise Problem(
                 "colab_capacity",
                 "Colab declined the selected GPU; check account quota and active instances.",
+            ) from None
+        except ColabRequestError as error:
+            status = error.response.status_code
+            raise Problem(
+                "colab_allocation_http", f"Google returned HTTP {status} while allocating {gpu}.", 502
+            ) from None
+        except requests.Timeout:
+            raise Problem(
+                "colab_allocation_timeout", f"Google did not confirm the {gpu} allocation in time.", 502
+            ) from None
+        except requests.ConnectionError:
+            raise Problem(
+                "colab_allocation_connection", "Connection to Google failed during allocation.", 502
             ) from None
 
     def reconcile(self, session_id, gpu, high_memory):
@@ -96,7 +114,10 @@ class Colab:
             or p.port not in (None, 443)
             or p.query
             or p.fragment
-            or not (p.hostname.endswith((".google.com", ".googleusercontent.com", ".googleapis.com")))
+            or not (
+                p.hostname.endswith((".google.com", ".googleusercontent.com", ".googleapis.com"))
+                or re.fullmatch(r"8080-[a-z0-9-]+\.[a-z0-9-]+\.prod\.r\.colab\.dev", p.hostname)
+            )
         ):
             raise Problem("colab_proxy", "Unexpected Colab runtime endpoint.", 502)
         return f"{proxy.url.rstrip('/')}/api/contents/content/{quote(filename, safe='')}"

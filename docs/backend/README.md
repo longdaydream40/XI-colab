@@ -20,9 +20,8 @@ uv run python -m comfy_backend serve \
 - `pair` 只在私有终端执行。它生成或接受一枚配对令牌，写在权限为 `0700` 的用户状态目录，文件权限为 `0600`。令牌填入客户端，不写进项目、聊天或打包产物。默认状态目录：`~/.local/state/easycolab-comfy/`，可用 `--state` 改。
 - 控制应用程序编程接口，Application Programming Interface（API），默认只监听本机 Tailscale 地址 `100.126.201.48:8765`。这段普通 HTTP 数据由 Tailscale 加密传输；只允许你信任的组网设备访问该端口。不要把它映射到公网或局域网。开发测试可加 `--host 127.0.0.1`；如配置其他绑定地址，必须配 `--tls-cert`、`--tls-key` 并自行限制访问范围。客户端使用系统信任的证书，不跳过证书检查。
 - 本机回调 `127.0.0.1:8767` 只处理 Drive 授权。桌面型 Google OAuth 客户端的授权页面须在控制机浏览器打开；如果是在另一台电脑的浏览器打开，可以先在该电脑通过已有安全外壳协议，Secure Shell（SSH），连接做 `-L 8767:127.0.0.1:8767`，不要把回调指向 Tailscale 数字地址。Android 远程登录可用下文的 Web 客户端回调；也可先在控制机完成一次配对授权，两端共享服务状态。
-- 令牌中转器，Token Broker，单独监听 `127.0.0.1:8766`。Colab 公网实例不能直接访问这个回环地址或本机的 Tailscale 地址，所以需要一个加密超文本传输协议，Hypertext Transfer Protocol Secure（HTTPS）入口。
-  - 推荐：用自己的 HTTPS 域名反代到 `127.0.0.1:8766`，设置 `--broker-public-url https://你的域名`。只公开 `POST /token`，不要把整个管理接口公开。
-  - 测试：安装官方 `cloudflared`，或传它的绝对路径 `--cloudflared`；未指定固定入口时，后端只在开机前创建临时隧道，先验证 `/token` 能正确拒绝假租约，再申请 Colab。隧道断开或重启后地址会变，不用它长期托管。
+- 默认通过 Google Colab 自己的已认证文件通道，把短期 Google Drive 访问令牌送到本次运行的实例。rclone 的 `token_url` 指向实例内的回环端口；本机不需要给令牌服务开公网入口。Google 刷新令牌仍留在控制机上。
+- 也可显式设置 `--broker-public-url https://你的域名/可选前缀`，让实例使用你管理的令牌中转器，Token Broker。公网入口只应转发 `POST /token` 到本机 `127.0.0.1:8766`，不要公开管理接口。务必从 Colab 实际验证可达，本机能访问不代表 Colab 也能访问。
 
 ## 为什么一次登录分两步
 
