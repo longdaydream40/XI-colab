@@ -1,0 +1,132 @@
+using System.Diagnostics;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace Xi.XIcolab;
+
+public sealed class ControlException(HttpStatusCode status, string code, string message) : HttpRequestException(message, null, status)
+{
+    public string Code { get; } = code;
+}
+
+public sealed class WorkbenchCredentials(Uri url, string username, string password)
+{
+    public Uri Url { get; } = url;
+    public string Username { get; } = username;
+    public string Password { get; } = password;
+}
+
+public sealed class XIcolabClient : IDisposable
+{
+    public static Uri DefaultServer { get; } = new("http://100.126.201.48:8765");
+    private readonly HttpClient http;
+    private readonly string token;
+
+    public XIcolabClient(string token, Uri? server = null)
+    {
+        var origin = server ?? DefaultServer;
+        if (!origin.IsAbsoluteUri || origin.UserInfo.Length != 0 || origin.AbsolutePath != "/" ||
+            origin.Query.Length != 0 || origin.Fragment.Length != 0 ||
+            !(origin.Scheme == "https" || (origin.Scheme == "http" && origin.Host is "127.0.0.1" or "100.126.201.48")))
+            throw new ArgumentException("Use HTTPS, the default private Tailscale IP, or local loopback", nameof(server));
+        if (!Regex.IsMatch(token, @"\A[A-Za-z0-9_-]{32,128}\z", RegexOptions.CultureInvariant))
+            throw new ArgumentException("Invalid control token", nameof(token));
+        this.token = token;
+        http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
+            { BaseAddress = origin, Timeout = TimeSpan.FromSeconds(70), MaxResponseContentBufferSize = 2 * 1024 * 1024 };
+    }
+
+    private async Task<JsonElement> Request(HttpMethod method, string path, object? body, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(method, path);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        if (body is not null) request.Content = JsonContent.Create(body);
+        using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
+        JsonElement data;
+        try
+        {
+            using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            using var parsed = await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
+            data = parsed.RootElement.Clone();
+            if (data.ValueKind != JsonValueKind.Object) throw new JsonException("Expected object");
+        }
+        catch (JsonException) when (!response.IsSuccessStatusCode)
+        {
+            throw new ControlException(response.StatusCode, "http_error", $"Control server returned HTTP {(int)response.StatusCode}");
+        }
+        if (!response.IsSuccessStatusCode)
+            throw new ControlException(response.StatusCode, ReadString(data, "code") ?? "http_error",
+                ReadString(data, "message") ?? $"Control server returned HTTP {(int)response.StatusCode}");
+        return data;
+    }
+
+    private static string? ReadString(JsonElement data, string key) =>
+        data.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    public async Task<double> LatencyMillisecondsAsync(CancellationToken ct = default)
+    {
+        long started = Stopwatch.GetTimestamp();
+        await Request(HttpMethod.Get, "/v1/ping", null, ct).ConfigureAwait(false);
+        return Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+    }
+
+    public Task<JsonElement> StateAsync(CancellationToken ct = default) => Get("/v1/state", ct);
+    public Task<JsonElement> CapabilitiesAsync(CancellationToken ct = default) => Get("/v1/capabilities", ct);
+    public Task<JsonElement> UsageAsync(CancellationToken ct = default) => Get("/v1/usage", ct);
+    public Task<JsonElement> EventsAsync(int limit = 70, CancellationToken ct = default) => Get($"/v1/events?limit={limit}", ct);
+    public Task<JsonElement> BeginLoginAsync(CancellationToken ct = default) => Post("/v1/google/login", null, ct);
+    public Task<JsonElement> LoginProgressAsync(string id, CancellationToken ct = default) => Get($"/v1/google/login/{Uri.EscapeDataString(id)}", ct);
+    public Task<JsonElement> CompleteLoginAsync(string id, string code, CancellationToken ct = default) =>
+        Post($"/v1/google/login/{Uri.EscapeDataString(id)}/complete", new { code }, ct);
+    public Task<JsonElement> SaveSecretsAsync(object keys, CancellationToken ct = default) => Put("/v1/secrets", keys, ct);
+    public Task<JsonElement> DriveFoldersAsync(string parent = "root", string? page = null, CancellationToken ct = default) =>
+        Get($"/v1/drive/folders?parent={Uri.EscapeDataString(parent)}" + (page is null ? "" : $"&page={Uri.EscapeDataString(page)}"), ct);
+    public Task<JsonElement> MappingsAsync(CancellationToken ct = default) => Get("/v1/mappings", ct);
+    public Task<JsonElement> SaveMappingsAsync(object config, CancellationToken ct = default) => Put("/v1/mappings", config, ct);
+    public Task<JsonElement> PreflightAsync(CancellationToken ct = default) => Post("/v1/preflight", null, ct);
+    public Task<JsonElement> StartAsync(object selection, CancellationToken ct = default) => Post("/v1/session/start", selection, ct);
+
+    public Task<JsonElement> StopAsync(string? sessionId = null, CancellationToken ct = default) =>
+        string.IsNullOrWhiteSpace(sessionId)
+            ? Post("/v1/session/stop", null, ct)
+            : Post($"/v1/sessions/{Uri.EscapeDataString(sessionId)}/stop", null, ct);
+
+    public Task<JsonElement> DismissSessionAsync(string sessionId, CancellationToken ct = default) =>
+        Request(HttpMethod.Delete, $"/v1/sessions/{Uri.EscapeDataString(sessionId)}", null, ct);
+
+    public Task<JsonElement> SetIdleAsync(int minutes, string? sessionId = null, CancellationToken ct = default) =>
+        string.IsNullOrWhiteSpace(sessionId)
+            ? Put("/v1/session/idle", new { minutes }, ct)
+            : Put($"/v1/sessions/{Uri.EscapeDataString(sessionId)}/idle", new { minutes }, ct);
+
+    public Task<JsonElement> DownloadAsync(object source, string? sessionId = null, CancellationToken ct = default) =>
+        string.IsNullOrWhiteSpace(sessionId)
+            ? Post("/v1/downloads", source, ct)
+            : Post($"/v1/sessions/{Uri.EscapeDataString(sessionId)}/downloads", source, ct);
+
+    public Task<JsonElement> FeedbackAsync(string text, string category = "general", CancellationToken ct = default) =>
+        Post("/v1/feedback", new { text, category }, ct);
+    public Task<JsonElement> ArchiveAsync(string id, CancellationToken ct = default) => Get($"/v1/archives/{Uri.EscapeDataString(id)}", ct);
+
+    public async Task<WorkbenchCredentials> WorkbenchAsync(string? sessionId = null, CancellationToken ct = default)
+    {
+        var path = string.IsNullOrWhiteSpace(sessionId)
+            ? "/v1/workbench"
+            : $"/v1/sessions/{Uri.EscapeDataString(sessionId)}/workbench";
+        var info = await Get(path, ct).ConfigureAwait(false);
+        var url = new Uri(ReadString(info, "url") ?? "", UriKind.Absolute);
+        if (url.Scheme != "https" || url.Port != 443 || !Regex.IsMatch(url.Host, @"\A[a-z0-9-]+\.trycloudflare\.com\z") ||
+            url.UserInfo.Length != 0 || url.AbsolutePath != "/" || url.Query.Length != 0 || url.Fragment.Length != 0)
+            throw new HttpRequestException("Unexpected workbench URL");
+        return new WorkbenchCredentials(url, ReadString(info, "username") ?? "", ReadString(info, "password") ?? "");
+    }
+
+    private Task<JsonElement> Get(string path, CancellationToken ct) => Request(HttpMethod.Get, path, null, ct);
+    private Task<JsonElement> Post(string path, object? body, CancellationToken ct) => Request(HttpMethod.Post, path, body, ct);
+    private Task<JsonElement> Put(string path, object body, CancellationToken ct) => Request(HttpMethod.Put, path, body, ct);
+    public void Dispose() => http.Dispose();
+}

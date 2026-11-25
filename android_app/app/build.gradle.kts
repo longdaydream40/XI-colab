@@ -9,11 +9,11 @@ plugins {
 
 val repoRoot: File = rootProject.projectDir.parentFile
 val versionFile = File(repoRoot, "VERSION")
-val appVersionName: String = if (versionFile.exists()) versionFile.readText().trim().ifEmpty { "2.0.0" } else "2.0.0"
+val appVersionName: String = if (versionFile.exists()) versionFile.readText().trim().ifEmpty { "1.2.0" } else "1.2.0"
 
-// Persistent Release keystore stored in android_app/.signing/ (survives `rm -rf build` & `./gradlew clean`)
+// Persistent Release keystore stored in android_app/.signing/ (gitignored)
 val keystoreDir = File(rootProject.projectDir, ".signing")
-val localKeystoreFile = File(keystoreDir, "easycolab_release.jks")
+val localKeystoreFile = File(keystoreDir, "xicolab_release.jks")
 val keystorePropsFile = File(keystoreDir, "keystore.properties")
 val ksProps = Properties().apply {
     if (keystorePropsFile.exists()) {
@@ -27,13 +27,13 @@ fun generateRandomSecret(len: Int = 24): String {
     return (1..len).map { alphabet[rng.nextInt(alphabet.length)] }.joinToString("")
 }
 
-val ksStorePass: String = System.getenv("EASYCOLAB_KEYSTORE_PASS")
+val ksStorePass: String = System.getenv("XICOLAB_KEYSTORE_PASS")?.takeIf { it.isNotBlank() }
     ?: ksProps.getProperty("storePassword")?.takeIf { it.isNotBlank() }
     ?: generateRandomSecret(24)
-val ksKeyAlias: String = System.getenv("EASYCOLAB_KEY_ALIAS")
+val ksKeyAlias: String = System.getenv("XICOLAB_KEY_ALIAS")?.takeIf { it.isNotBlank() }
     ?: ksProps.getProperty("keyAlias")?.takeIf { it.isNotBlank() }
-    ?: "easycolab_release"
-val ksKeyPass: String = System.getenv("EASYCOLAB_KEY_PASS")
+    ?: "xicolab_release"
+val ksKeyPass: String = System.getenv("XICOLAB_KEY_PASS")?.takeIf { it.isNotBlank() }
     ?: ksProps.getProperty("keyPassword")?.takeIf { it.isNotBlank() }
     ?: ksStorePass
 
@@ -49,7 +49,7 @@ if (!localKeystoreFile.exists()) {
             "-alias", ksKeyAlias,
             "-keyalg", "RSA", "-keysize", "2048", "-validity", "10000",
             "-storepass", ksStorePass, "-keypass", ksKeyPass,
-            "-dname", "CN=EasyColab Studio, OU=ComfyUI, O=EasyColab, L=Studio, ST=Studio, C=US"
+            "-dname", "CN=XIcolab Studio, OU=ComfyUI, O=XIcolab, L=Studio, ST=Studio, C=US"
         ).redirectErrorStream(true).start().waitFor()
         if (code == 0 && !keystorePropsFile.exists()) {
             Properties().apply {
@@ -57,7 +57,7 @@ if (!localKeystoreFile.exists()) {
                 setProperty("keyAlias", ksKeyAlias)
                 setProperty("keyPassword", ksKeyPass)
             }.let { p ->
-                keystorePropsFile.outputStream().use { p.store(it, "EasyColab Android Release Signing Key (Keep Backup!)") }
+                keystorePropsFile.outputStream().use { p.store(it, "XIcolab Android Release Signing Key") }
                 keystorePropsFile.setReadable(false, false)
                 keystorePropsFile.setReadable(true, true)
             }
@@ -67,15 +67,15 @@ if (!localKeystoreFile.exists()) {
 }
 
 android {
-    namespace = "app.easycolab.studio"
+    namespace = "app.xicolab.studio"
     buildToolsVersion = "37.0.0"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "app.easycolab.studio"
+        applicationId = "app.xicolab.studio"
         minSdk = 26
         targetSdk = 37
-        versionCode = 20001
+        versionCode = 20200
         versionName = appVersionName
         vectorDrawables {
             useSupportLibrary = true
@@ -117,7 +117,6 @@ android {
 
     sourceSets {
         getByName("main") {
-            // Directly include the canonical EasyColab ComfyUI v1 Android client library
             java.directories.add(File(repoRoot, "clients/android/src/main/java").absolutePath)
         }
     }
@@ -170,13 +169,9 @@ dependencies {
         implementation("androidx.navigationevent:navigationevent-compose:1.2.0")
     }
 
-    // Chrome Custom Tabs / System Browser for 2-step Google OAuth
     implementation("androidx.browser:browser:1.9.0")
-
-    // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
 
-    // JVM Unit Tests (runs offline without emulator)
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")

@@ -41,7 +41,11 @@ def model_filename(data, upstream_name="", inferred=""):
             "Could not determine the file format; select a format or use a named weight download URL."
         )
     if not name:
-        fallback = f"model-{data['version_id']}" if data.get("version_id") else "model"
+        fallback = (
+            f"model-{data['version_id']}"
+            if data.get("version_id")
+            else (f"model-{data['model_id']}" if data.get("model_id") else "model")
+        )
         base = upstream_name[: -len(upstream_suffix)] if upstream_suffix else upstream_name
         base = re.sub(r"[^\w .()+,@-]", "_", base).strip(" .")
         name = (base if re.match(r"\w", base) else fallback)[: 200 - len(suffix)].rstrip(" .") + suffix
@@ -52,21 +56,92 @@ def model_filename(data, upstream_name="", inferred=""):
     return name
 
 
+def normalize_download(data):
+    """Normalize pasted Civitai, Hugging Face, or direct links into canonical download fields."""
+    out = dict(data)
+    source = out.get("source") or "auto"
+    raw_url = (out.get("url") or "").strip()
+
+    # Accept bare numeric IDs when source is explicitly civitai (or auto with digits in url).
+    if raw_url and raw_url.isdigit() and source in ("auto", "civitai"):
+        out["source"] = "civitai"
+        out.setdefault("version_id", int(raw_url))
+        out["url"] = None
+        return out
+
+    if raw_url:
+        parsed = valid_url(raw_url)
+        host = (parsed.hostname or "").lower()
+        if host in ("civitai.com", "www.civitai.com", "civitai.red", "www.civitai.red"):
+            if source == "direct":
+                raise TransferError("Choose the dedicated Civitai or auto source for Civitai links.")
+            qs = parse_qs(parsed.query)
+            ver_from_qs = qs.get("modelVersionId", [None])[0]
+            dl_match = re.match(r"^/api/download/models/(\d+)(?:/|$)", parsed.path)
+            model_match = re.match(r"^/models/(\d+)(?:/|$)", parsed.path)
+            api_ver_match = re.match(r"^/api/v1/model-versions/(\d+)(?:/|$)", parsed.path)
+            out["source"] = "civitai"
+            out["url"] = None
+            if dl_match:
+                out["version_id"] = int(dl_match.group(1))
+            elif api_ver_match:
+                out["version_id"] = int(api_ver_match.group(1))
+            elif ver_from_qs and ver_from_qs.isdigit():
+                out["version_id"] = int(ver_from_qs)
+            elif model_match:
+                out["model_id"] = int(model_match.group(1))
+            else:
+                raise TransferError(
+                    "Paste a Civitai model page link, download link, or version ID."
+                )
+            return out
+        if host in ("huggingface.co", "www.huggingface.co"):
+            if source == "direct":
+                raise TransferError("Choose the dedicated Hugging Face or auto source for Hugging Face links.")
+            hf_match = re.match(
+                r"^/([^/]+/[^/]+)/(?:blob|resolve|raw)/([^/]+)/(.+)$",
+                unquote(parsed.path),
+            )
+            if not hf_match:
+                raise TransferError(
+                    "Paste a Hugging Face file URL (containing /blob/ or /resolve/), or enter repo_id and repo_file."
+                )
+            out["source"] = "huggingface"
+            out["repo_id"] = hf_match.group(1)
+            out["revision"] = hf_match.group(2)
+            out["repo_file"] = hf_match.group(3)
+            out["url"] = None
+            return out
+        if source == "auto":
+            out["source"] = "direct"
+            return out
+
+    if source == "auto":
+        if out.get("version_id") or out.get("model_id"):
+            out["source"] = "civitai"
+        elif out.get("repo_id") and out.get("repo_file"):
+            out["source"] = "huggingface"
+        else:
+            raise TransferError("Paste a Civitai, Hugging Face, or HTTPS model download link.")
+    return out
+
+
 def source_spec(data):
-    source = data["source"]
-    if data.get("filename") and not re.fullmatch(r"[\w][\w .()+,@-]{0,199}", data["filename"]):
+    norm = normalize_download(data)
+    source = norm["source"]
+    if norm.get("filename") and not re.fullmatch(r"[\w][\w .()+,@-]{0,199}", norm["filename"]):
         raise TransferError("Invalid model filename.")
-    if data.get("file_format") and weight_suffix(data.get("filename") or ""):
-        model_filename(data)
+    if norm.get("file_format") and weight_suffix(norm.get("filename") or ""):
+        model_filename(norm)
     if source == "direct":
-        url = data.get("url") or ""
+        url = norm.get("url") or ""
         parsed = valid_url(url)
         if parsed.hostname in ("civitai.com", "civitai.red", "huggingface.co"):
             raise TransferError("Choose the dedicated Civitai or Hugging Face source.")
         return url
     if source == "huggingface":
-        repo = data.get("repo_id") or ""
-        filename, revision = data.get("repo_file") or "", data.get("revision", "main")
+        repo = norm.get("repo_id") or ""
+        filename, revision = norm.get("repo_file") or "", norm.get("revision", "main")
         if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo) or any(p in (".", "..") for p in repo.split("/")):
             raise TransferError("Hugging Face repo_id must be owner/model.")
         for path in (filename, revision):
@@ -75,9 +150,13 @@ def source_spec(data):
             ):
                 raise TransferError("Invalid Hugging Face file or revision.")
         return f"{HF}/{quote(repo, safe='/')}/resolve/{quote(revision, safe='')}/{quote(filename, safe='/')}"
-    if source == "civitai" and data.get("version_id"):
-        return f"{CIVITAI}/api/v1/model-versions/{int(data['version_id'])}"
-    raise TransferError("Civitai requires a model version ID.")
+    if source == "civitai":
+        if norm.get("version_id"):
+            return f"{CIVITAI}/api/v1/model-versions/{int(norm['version_id'])}"
+        if norm.get("model_id"):
+            return f"{CIVITAI}/api/v1/models/{int(norm['model_id'])}"
+        raise TransferError("Civitai requires a model link, model ID, or version ID.")
+    raise TransferError("Unsupported download source.")
 
 
 def valid_url(url):
@@ -120,7 +199,7 @@ def request(url, token=None, credential_host=None):
     for _ in range(7):
         parsed = valid_url(url)
         host = parsed.hostname
-        headers = {"Host": host, "User-Agent": "EasyColab-Comfy/0.1", "Accept-Encoding": "identity"}
+        headers = {"Host": host, "User-Agent": "XIcolab/1.2", "Accept-Encoding": "identity"}
         if token and host == credential_host:
             headers["Authorization"] = f"Bearer {token}"
         for address in public_ips(host):
@@ -167,12 +246,20 @@ def request(url, token=None, credential_host=None):
 def civitai_file(url, token, file_id, file_format=None):
     pool, response = request(url, token, "civitai.com")
     try:
-        version = json.loads(response.read(2 * 1024 * 1024 + 1))
+        payload = json.loads(response.read(4 * 1024 * 1024 + 1))
     except (ValueError, TypeError):
         raise TransferError("Civitai did not return valid version metadata.") from None
     finally:
         response.close()
         pool.close()
+    # Support pasting a top-level Civitai model page URL (auto-select latest version with files).
+    if isinstance(payload, dict) and isinstance(payload.get("modelVersions"), list):
+        versions = [v for v in payload["modelVersions"] if isinstance(v, dict) and v.get("files")]
+        if not versions:
+            raise TransferError("Civitai model has no downloadable versions.")
+        version = versions[0]
+    else:
+        version = payload if isinstance(payload, dict) else {}
     files = version.get("files", [])
     if file_id:
         choices = [f for f in files if f.get("id") == file_id]
@@ -185,6 +272,14 @@ def civitai_file(url, token, file_id, file_format=None):
         primary = [f for f in choices if f.get("primary") is True]
         if len(primary) == 1:
             choices = primary
+        elif len(choices) > 1:
+            model_only = [f for f in choices if f.get("type") == "Model"]
+            if len(model_only) == 1:
+                choices = model_only
+            elif len(model_only) > 1:
+                st = [f for f in model_only if f.get("name", "").lower().endswith(".safetensors")]
+                if len(st) == 1:
+                    choices = st
         if not choices:
             raise TransferError("Civitai has no matching weight file in this version.")
     if len(choices) != 1:
@@ -240,20 +335,21 @@ def check_header(filename, head):
 
 
 def transfer(data, key, rclone, remote, limit, progress, task_id):
-    url = source_spec(data)
-    checksum = data.get("sha256")
+    norm = normalize_download(data)
+    url = source_spec(norm)
+    checksum = norm.get("sha256")
     host, upstream_name = None, ""
-    if data["source"] == "civitai":
-        preference = data.get("file_format") or weight_suffix(data.get("filename") or "").lstrip(".")
-        url, expected, upstream_name = civitai_file(url, key, data.get("file_id"), preference)
+    if norm["source"] == "civitai":
+        preference = norm.get("file_format") or weight_suffix(norm.get("filename") or "").lstrip(".")
+        url, expected, upstream_name = civitai_file(url, key, norm.get("file_id"), preference)
         if checksum and checksum != expected:
             raise TransferError("Requested checksum does not match Civitai metadata.")
         checksum, host = expected, "civitai.com"
-    elif data["source"] == "huggingface":
+    elif norm["source"] == "huggingface":
         host = "huggingface.co"
-        upstream_name = data["repo_file"].rsplit("/", 1)[-1]
+        upstream_name = norm["repo_file"].rsplit("/", 1)[-1]
     pool, response = request(url, key, host)
-    stage = remote + f".easycolab-{task_id}.part"
+    stage = remote + f".xicolab-{task_id}.part"
     wrote = False
     try:
         head = response.read(512)
@@ -271,7 +367,7 @@ def transfer(data, key, rclone, remote, limit, progress, task_id):
         upstream_name = upstream_name or response_filename(response, url)
         if detected and weight_suffix(upstream_name) not in ("", detected):
             raise TransferError("Model header does not match the upstream file extension.")
-        filename = model_filename(data, upstream_name, detected)
+        filename = model_filename(norm, upstream_name, detected)
         check_header(filename, head)
         final = remote + filename
         contents = subprocess.run(

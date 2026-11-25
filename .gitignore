@@ -4,9 +4,7 @@
 .LSOverride
 ._*
 
-# Private Local iOS & Android Signing Credentials / Internal Notes (NEVER commit)
-/ios_app/APP_STORE_SUBMISSION_GUIDE.md
-/ios_app/archive_appstore_ios.sh
+# Private Local Signing Credentials (NEVER commit)
 LocalSigning.xcconfig
 **/LocalSigning.xcconfig
 *.xcconfig
@@ -22,7 +20,7 @@ android_app/.signing/
 *.jks
 *.keystore
 
-# Compiled macOS, Windows, iOS & Android Application Bundles / Archives (publish via GitHub Releases)
+# Compiled Application Bundles & Build Artifacts (publish via GitHub Releases)
 *.app/
 *.ipa
 *.xcarchive/
@@ -34,6 +32,8 @@ android_app/.signing/
 *.exe
 build/
 **/build/
+**/bin/
+**/obj/
 dist/
 Payload/
 *.xcodeproj/project.xcworkspace/

@@ -16,6 +16,16 @@ from fastapi.responses import JSONResponse
 from .schema import Problem
 
 
+def _active_leases(store):
+    leases = store.get("leases.json")
+    if isinstance(leases, dict):
+        return leases
+    legacy = store.get("lease.json")
+    if isinstance(legacy, dict) and legacy.get("token"):
+        return {legacy.get("session_id", "default"): legacy}
+    return {}
+
+
 def broker_app(store, google):
     api = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
 
@@ -42,11 +52,21 @@ def broker_app(store, google):
         from starlette.concurrency import run_in_threadpool
 
         def issue():
+            supplied = data["refresh_token"][0].encode()
+            matched_sid = None
+            matched_token = None
+            now = time.time()
             with store.lock:
-                lease = store.get("lease.json", {})
-                if lease.get("until", 0) < time.time() or not hmac.compare_digest(
-                    lease["token"].encode(), data["refresh_token"][0].encode()
-                ):
+                for sid, lease in _active_leases(store).items():
+                    tok = lease.get("token") if isinstance(lease, dict) else None
+                    if (
+                        tok
+                        and lease.get("until", 0) >= now
+                        and hmac.compare_digest(tok.encode(), supplied)
+                    ):
+                        matched_sid = sid
+                        matched_token = tok
+                if not matched_token:
                     return response(400, {"error": "invalid_grant"})
             try:
                 access, lifetime = google.access("drive")
@@ -54,7 +74,8 @@ def broker_app(store, google):
                 return response(503, {"error": "temporarily_unavailable"})
             # Recheck after refreshing: a stopped worker must not renew a lease.
             with store.lock:
-                if store.get("lease.json", {}).get("token") != lease["token"]:
+                current_lease = _active_leases(store).get(matched_sid, {})
+                if current_lease.get("token") != matched_token:
                     return response(400, {"error": "invalid_grant"})
             return response(
                 200, {"access_token": access, "token_type": "Bearer", "expires_in": lifetime}
@@ -66,33 +87,37 @@ def broker_app(store, google):
 
 
 class ColabBroker:
-    """Deliver short-lived Drive access through the owned runtime's authenticated file channel."""
+    """Deliver short-lived Drive access through each owned runtime's authenticated file channel."""
 
     def __init__(self, google, colab):
         self.google, self.colab = google, colab
-        self.next_refresh = 0
+        self.next_refresh: dict[str, float] = {}
 
     def ensure(self):
         self.google.access("drive")
         return None
 
-    def token(self):
+    def token(self, session_id=None):
         access, lifetime = self.google.access("drive")
-        self.next_refresh = time.monotonic() + max(5, lifetime - 120)
+        if session_id:
+            self.next_refresh[session_id] = time.monotonic() + max(5, lifetime - 120)
         return {"access_token": access, "expires_at": int(time.time()) + lifetime}
 
     def refresh(self, assignment, session_id):
-        if time.monotonic() < self.next_refresh:
+        if time.monotonic() < self.next_refresh.get(session_id, 0):
             return
-        data = json.dumps(self.token()).encode()
+        data = json.dumps(self.token(session_id)).encode()
         try:
-            self.colab.upload(assignment, f"easycolab-{session_id.replace('-', '')}-drive.json", data)
+            self.colab.upload(assignment, f"xicolab-{session_id.replace('-', '')}-drive.json", data)
         except Exception:
-            self.next_refresh = time.monotonic() + 10
+            self.next_refresh[session_id] = time.monotonic() + 10
             raise
 
-    def close(self):
-        self.next_refresh = 0
+    def close(self, session_id=None):
+        if session_id is None:
+            self.next_refresh.clear()
+        else:
+            self.next_refresh.pop(session_id, None)
 
 
 class BrokerLink:
@@ -187,7 +212,9 @@ class BrokerLink:
             503,
         )
 
-    def close(self):
+    def close(self, session_id=None):
+        if session_id is not None:
+            return
         if self.process and self.process.poll() is None:
             self.process.terminate()
             try:

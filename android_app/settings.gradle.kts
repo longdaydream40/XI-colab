@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "EasyColab"
+rootProject.name = "XIcolab"
 include(":app")

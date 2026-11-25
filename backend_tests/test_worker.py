@@ -102,10 +102,10 @@ def test_required_model_cache_is_staged_and_preferred(worker, monkeypatch):
     monkeypatch.setattr("comfy_backend.worker.local_json", lambda *a, **kw: {})
     worker.start_comfy(worker.root, worker.root / "python")
     config = json.loads((worker.root / "extra_model_paths.yaml").read_text())
-    assert list(config) == ["easycolab_drive", "easycolab_fast_disk"]
-    assert config["easycolab_fast_disk"] == {"is_default": True, "text_encoders": str(local)}
-    # Staged categories are deduplicated from easycolab_drive while un-staged Drive files remain reachable via symlink.
-    assert "text_encoders" not in config["easycolab_drive"]
+    assert list(config) == ["xicolab_drive", "xicolab_fast_disk"]
+    assert config["xicolab_fast_disk"] == {"is_default": True, "text_encoders": str(local)}
+    # Staged categories are deduplicated from xicolab_drive while un-staged Drive files remain reachable via symlink.
+    assert "text_encoders" not in config["xicolab_drive"]
     assert (local / "extra.safetensors").is_symlink()
     assert (local / "extra.safetensors").read_bytes() == b"remote-only"
 
@@ -215,13 +215,13 @@ def test_real_nginx_guards_ingress_and_upgrades(worker):
     ).stdout.strip()
     path = worker.root / "nginx.conf"
     path.write_text(nginx_config(worker.root, ingress, comfy, control))
-    (worker.root / "users").write_text(f"easycolab:{digest}\n")
+    (worker.root / "users").write_text(f"xicolab:{digest}\n")
     proc = worker.spawn("nginx", ["nginx", "-p", worker.root, "-c", path])
     base = f"http://127.0.0.1:{ingress}"
-    auth = ("easycolab", password)
+    auth = ("xicolab", password)
     try:
         Worker.check_ingress(base, base64.b64encode(":".join(auth).encode()).decode())
-        assert requests.get(base + "/queue", auth=("easycolab", "bad"), timeout=3).status_code == 401
+        assert requests.get(base + "/queue", auth=("xicolab", "bad"), timeout=3).status_code == 401
         assert (
             requests.get(
                 base + "/queue", auth=auth, headers={"Origin": "https://foreign.example"}, timeout=3
@@ -239,13 +239,13 @@ def test_real_nginx_guards_ingress_and_upgrades(worker):
         )
         assert (
             requests.post(
-                base + "/_easycolab/idle", auth=auth, json={"minutes": 8}, timeout=3
+                base + "/_xicolab/idle", auth=auth, json={"minutes": 8}, timeout=3
             ).status_code
             == 401
         )
         assert (
             requests.post(
-                base + "/_easycolab/idle",
+                base + "/_xicolab/idle",
                 headers={"Authorization": "Bearer runtime-key"},
                 json={"minutes": 8},
                 timeout=3,
@@ -367,3 +367,93 @@ def test_source_resolves_civitai_exact_file_and_never_accepts_local_targets(monk
             transfer.public_ips(host)
     with pytest.raises(transfer.TransferError):
         transfer.valid_url("http://example.com/model")
+
+
+def test_smart_url_normalization_and_civitai_model_page(monkeypatch):
+    # Civitai model page with version query
+    n1 = transfer.normalize_download(
+        {"source": "auto", "target": "loras", "url": "https://civitai.com/models/12345/my-lora?modelVersionId=67890"}
+    )
+    assert n1["source"] == "civitai" and n1["version_id"] == 67890
+    assert transfer.source_spec(n1) == "https://civitai.com/api/v1/model-versions/67890"
+
+    # Civitai model page WITHOUT version query -> resolves to /api/v1/models/<id> and picks latest version
+    n2 = transfer.normalize_download(
+        {"source": "auto", "target": "loras", "url": "https://civitai.com/models/12345/cool-style"}
+    )
+    assert n2["source"] == "civitai" and n2["model_id"] == 12345
+    assert transfer.source_spec(n2) == "https://civitai.com/api/v1/models/12345"
+
+    model_payload = {
+        "id": 12345,
+        "modelVersions": [
+            {
+                "id": 99999,
+                "files": [
+                    {
+                        "id": 77,
+                        "name": "cool-style.safetensors",
+                        "type": "Model",
+                        "primary": True,
+                        "downloadUrl": "https://civitai.com/api/download/models/99999",
+                        "hashes": {"SHA256": "a" * 64},
+                    }
+                ],
+            }
+        ],
+    }
+    monkeypatch.setattr(
+        transfer,
+        "request",
+        lambda *args: (SimpleNamespace(close=lambda: None), FakeResponse(json.dumps(model_payload).encode())),
+    )
+    link, digest, fname = transfer.civitai_file(transfer.source_spec(n2), "key", None)
+    assert link == "https://civitai.com/api/download/models/99999"
+    assert digest == "a" * 64 and fname == "cool-style.safetensors"
+
+    # Civitai direct download link & bare numeric ID
+    n3 = transfer.normalize_download(
+        {"source": "auto", "target": "loras", "url": "https://civitai.com/api/download/models/88888?type=Model"}
+    )
+    assert n3["source"] == "civitai" and n3["version_id"] == 88888
+
+    n4 = transfer.normalize_download({"source": "civitai", "target": "loras", "url": "77777"})
+    assert n4["source"] == "civitai" and n4["version_id"] == 77777
+
+    # Hugging Face /blob/ URL -> normalized to /resolve/
+    n5 = transfer.normalize_download(
+        {
+            "source": "auto",
+            "target": "diffusion_models",
+            "url": "https://huggingface.co/org/repo/blob/main/weights/model.safetensors",
+        }
+    )
+    assert n5["source"] == "huggingface" and n5["repo_id"] == "org/repo"
+    assert n5["repo_file"] == "weights/model.safetensors"
+    assert transfer.source_spec(n5) == "https://huggingface.co/org/repo/resolve/main/weights/model.safetensors"
+
+
+def test_cpu_worker_mode_health_and_command(tmp_path):
+    root = tmp_path / "cpu-worker"
+    root.mkdir()
+    w = Worker(
+        root,
+        {
+            "session_id": "11111111-2222-3333-4444-555555555555",
+            "gpu": "CPU",
+            "idle_minutes": 15,
+            "max_runtime_minutes": 60,
+            "worker_key": "k" * 40,
+            "model_kinds": ["loras"],
+            "folders": {"loras": {"id": "folder1"}},
+        },
+    )
+    assert w.cpu_only is True
+    assert w.state["mode"] == "download_only"
+    port = w.admin()
+    try:
+        q = requests.get(f"http://127.0.0.1:{port}/queue", timeout=3).json()
+        assert q["mode"] == "cpu_download" and q["queue_running"] == []
+    finally:
+        w.control_server.shutdown()
+        w.control_server.server_close()

@@ -3,13 +3,12 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-OUTPUT_APK="${REPO_ROOT}/EasyColab-Android.apk"
+OUTPUT_APK="${REPO_ROOT}/XIcolab-Android.apk"
 
 echo "============================================================"
-echo "  EasyColab Android — ComfyUI v1 Release APK Builder"
+echo "  XIcolab Android — Release APK Builder"
 echo "============================================================"
 
-# 1. Auto-detect JDK 17+
 detect_java_home() {
     if [[ -n "${JAVA_HOME:-}" && -x "${JAVA_HOME}/bin/java" ]]; then
         local ver
@@ -53,7 +52,6 @@ fi
 
 echo "[1/4] Java Toolchain: $(java -version 2>&1 | head -n 1)"
 
-# 2. Auto-detect Android SDK & write git-ignored local.properties
 detect_android_sdk() {
     local candidates=(
         "${ANDROID_HOME:-}"
@@ -82,11 +80,10 @@ export ANDROID_SDK_ROOT="${SDK_DIR}"
 printf "sdk.dir=%s\n" "${SDK_DIR}" > "${SCRIPT_DIR}/local.properties"
 echo "[2/4] Android SDK:    ${SDK_DIR}"
 
-# 3. Build Release APK (R8 shrunk + auto-signed with persistent local release keystore)
 cd "${SCRIPT_DIR}"
 chmod +x ./gradlew
 GRADLE_ARGS=("assembleRelease")
-if [[ "${EASYCOLAB_GRADLE_OFFLINE:-0}" == "1" ]]; then
+if [[ "${XICOLAB_GRADLE_OFFLINE:-0}" == "1" ]]; then
     GRADLE_ARGS+=("--offline")
 fi
 echo "[3/4] Compiling & signing Release APK..."
@@ -100,7 +97,6 @@ fi
 
 cp -f "${BUILT_APK}" "${OUTPUT_APK}"
 
-# 4. Verify APK contents & signature
 APK_ENTRIES="$(unzip -Z1 "${OUTPUT_APK}")"
 if ! grep -Fxq "classes.dex" <<< "${APK_ENTRIES}"; then
     echo "ERROR: classes.dex missing from ${OUTPUT_APK}!" >&2

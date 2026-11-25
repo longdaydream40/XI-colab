@@ -25,25 +25,25 @@ DEFAULT_PORT = 8765
 
 def paths():
     state = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
-    return state / "easycolab-comfy"
+    return state / "xicolab-comfy"
 
 
 def main():
     os.umask(0o077)
-    cli = argparse.ArgumentParser(description="EasyColab ComfyUI control server")
+    cli = argparse.ArgumentParser(description="XIcolab ComfyUI control server")
     cli.add_argument("command", choices=("serve", "pair"))
     cli.add_argument("--state", type=Path, default=paths())
     cli.add_argument("--host", default=DEFAULT_HOST)
     cli.add_argument("--port", type=int, default=DEFAULT_PORT)
     cli.add_argument("--broker-port", type=int, default=8766)
-    cli.add_argument("--broker-public-url", default=os.getenv("EASYCOLAB_BROKER_URL", ""))
-    cli.add_argument("--cloudflared", default=os.getenv("EASYCOLAB_CLOUDFLARED", ""))
+    cli.add_argument("--broker-public-url", default=os.getenv("XICOLAB_BROKER_URL", ""))
+    cli.add_argument("--cloudflared", default=os.getenv("XICOLAB_CLOUDFLARED", ""))
     cli.add_argument(
-        "--drive-oauth-config", type=Path, default=os.getenv("EASYCOLAB_DRIVE_OAUTH_CONFIG")
+        "--drive-oauth-config", type=Path, default=os.getenv("XICOLAB_DRIVE_OAUTH_CONFIG")
     )
-    cli.add_argument("--google-callback", default=os.getenv("EASYCOLAB_GOOGLE_CALLBACK", ""))
-    cli.add_argument("--tls-cert", default=os.getenv("EASYCOLAB_TLS_CERT"))
-    cli.add_argument("--tls-key", default=os.getenv("EASYCOLAB_TLS_KEY"))
+    cli.add_argument("--google-callback", default=os.getenv("XICOLAB_GOOGLE_CALLBACK", ""))
+    cli.add_argument("--tls-cert", default=os.getenv("XICOLAB_TLS_CERT"))
+    cli.add_argument("--tls-key", default=os.getenv("XICOLAB_TLS_KEY"))
     args = cli.parse_args()
     if args.host not in (DEFAULT_HOST, "127.0.0.1") and not (args.tls_cert and args.tls_key):
         cli.error("Use the control host Tailscale IP, loopback, or configure a certificate and key.")
@@ -58,9 +58,9 @@ def main():
                 cli.error("pair requires a private interactive terminal")
             key = getpass.getpass("Control token, or Enter to generate: ") or secrets.token_urlsafe(36)
             if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", key):
-                cli.error("token must use 32–128 URL-safe ASCII characters")
+                cli.error("token must use 32-128 URL-safe ASCII characters")
             store.put("pairing-secret.json", {"token": key})
-            print("Control token — save in the client password store:", key)
+            print("Control token - save in the client password store:", key)
             return
         pair = store.get("pairing-secret.json")
         if not pair:
@@ -69,7 +69,6 @@ def main():
             cli.error("Supply both TLS files when enabled, and distinct control/broker ports.")
         logging.getLogger("colab_cli").setLevel(logging.ERROR)
         logging.getLogger("jupyter_kernel_client").setLevel(logging.CRITICAL)
-        # Unexpected ASGI transport exceptions can contain callback URLs. No request logging.
         logging.getLogger("uvicorn.error").setLevel(logging.CRITICAL)
         google = Google(store, args.drive_oauth_config, args.google_callback)
         colab = Colab(google)
@@ -99,8 +98,6 @@ def main():
             services.append((service, thread))
 
         callback = urlsplit(args.google_callback)
-        # Allow Desktop OAuth in a browser on the host (or through an SSH forward)
-        # without serving the whole control API on that callback port.
         if (
             callback.scheme == "http"
             and callback.hostname in ("127.0.0.1", "localhost")

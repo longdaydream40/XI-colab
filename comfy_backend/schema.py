@@ -3,7 +3,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, field_validator
 
-GPUS = ("T4", "L4", "G4", "A100", "H100")
+GPUS = ("CPU", "T4", "L4", "G4", "A100", "H100")
 MODELS = frozenset(
     """checkpoints configs loras diffusion_models unet text_encoders clip clip_vision
     vae vae_approx controlnet embeddings style_models upscale_models hypernetworks gligen
@@ -69,7 +69,7 @@ class Mappings(Strict):
 
 
 class Start(Strict):
-    gpu: Literal["T4", "L4", "G4", "A100", "H100"]
+    gpu: Literal["CPU", "T4", "L4", "G4", "A100", "H100"]
     high_memory: bool = False
     idle_minutes: int = Field(default=30, ge=5, le=120)
     max_runtime_minutes: int = Field(default=240, ge=20, le=720)
@@ -86,8 +86,9 @@ class Secrets(Strict):
 
 
 class Download(Strict):
-    source: Literal["direct", "huggingface", "civitai"]
+    source: Literal["auto", "direct", "huggingface", "civitai"] = "auto"
     target: str
+    session_id: UUID | None = None
     filename: Annotated[str, StringConstraints(pattern=r"^[\w][\w .()+,@-]{0,199}$")] | None = None
     file_format: Literal["safetensors", "gguf", "pt", "pth", "ckpt", "bin", "onnx", "sft"] | None = None
     sha256: Digest | None = None
@@ -95,6 +96,7 @@ class Download(Strict):
     repo_id: str | None = Field(default=None, max_length=200)
     revision: str = Field(default="main", max_length=160)
     repo_file: str | None = Field(default=None, max_length=700)
+    model_id: int | None = Field(default=None, gt=0)
     version_id: int | None = Field(default=None, gt=0)
     file_id: int | None = Field(default=None, gt=0)
 

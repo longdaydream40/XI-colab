@@ -1,0 +1,190 @@
+<UserControl x:Class="Xi.XIcolab.Desktop.Views.MappingsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:views="clr-namespace:Xi.XIcolab.Desktop.Views">
+    <ScrollViewer x:Name="PageScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
+        <Border Width="{Binding ViewportWidth, ElementName=PageScroll}" Padding="22,10,22,24" MaxWidth="1524">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <Border Grid.Row="0" Margin="0,0,0,14" Padding="14,10" CornerRadius="{DynamicResource ControlCornerRadius}"
+                    Background="{DynamicResource WarningSoftBrush}" BorderBrush="{DynamicResource WarningBrush}" BorderThickness="1"
+                    Visibility="{Binding HasAnyActiveSession, Converter={StaticResource BoolToVis}}">
+                <TextBlock Text="{Binding L.MappingsLocked}" TextWrapping="Wrap" />
+            </Border>
+
+            <views:AdaptiveColumns Grid.Row="1">
+                <StackPanel>
+                    <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,0,16">
+                        <StackPanel>
+                            <TextBlock Text="{Binding L.KreaPresetTitle}" Style="{StaticResource SectionTitleText}" />
+                            <TextBlock Margin="0,3,0,12" Style="{StaticResource SectionSubtitleText}" Text="{Binding L.KreaPresetSub}" />
+                            <TextBlock Text="{Binding L.RootFolderIdLabel}" Style="{StaticResource FieldLabelText}" />
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Content="{Binding L.ApplyPreset}" Click="ApplyKrea2_Click" Margin="10,0,0,0"
+                                        Style="{StaticResource GlassPrimaryButtonStyle}"
+                                        IsEnabled="{Binding HasAnyActiveSession, Converter={StaticResource InvBool}}" />
+                                <TextBox Text="{Binding KreaRootId, UpdateSourceTrigger=PropertyChanged}"
+                                         Style="{StaticResource GlassTextBoxStyle}"
+                                         IsEnabled="{Binding HasAnyActiveSession, Converter={StaticResource InvBool}}" />
+                            </DockPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource GlassElevatedCardStyle}" Margin="0,0,0,16">
+                        <StackPanel>
+                            <TextBlock Text="{Binding L.MappingsCardTitle}" Style="{StaticResource SectionTitleText}" />
+                            <TextBlock Margin="0,3,0,12" Style="{StaticResource SectionSubtitleText}" Text="{Binding L.MappingsSub}" />
+
+                            <TextBlock Text="{Binding L.CategoryLabel}" Style="{StaticResource FieldLabelText}" />
+                            <ComboBox ItemsSource="{Binding AllMappingCategories}" SelectedItem="{Binding EditCategory, Mode=TwoWay}"
+                                      Style="{StaticResource GlassComboBoxStyle}" Margin="0,0,0,8"
+                                      IsEnabled="{Binding HasAnyActiveSession, Converter={StaticResource InvBool}}" />
+                            <TextBlock Text="{Binding L.FolderIdLabel}" Style="{StaticResource FieldLabelText}" />
+                            <TextBox Text="{Binding EditFolderId, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource GlassTextBoxStyle}"
+                                     Margin="0,0,0,8" IsEnabled="{Binding HasAnyActiveSession, Converter={StaticResource InvBool}}" />
+                            <TextBlock Text="{Binding L.RelativePathLabel}" Style="{StaticResource FieldLabelText}" />
+                            <DockPanel Margin="0,0,0,12">
+                                <Button DockPanel.Dock="Right" Content="{Binding L.AddOrUpdate}" Click="AddMapping_Click" Margin="8,0,0,0"
+                                        Style="{StaticResource GlassSecondaryButtonStyle}"
+                                        IsEnabled="{Binding HasAnyActiveSession, Converter={StaticResource InvBool}}" />
+                                <TextBox Text="{Binding EditRelative, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource GlassTextBoxStyle}"
+                                         IsEnabled="{Binding HasAnyActiveSession, Converter={StaticResource InvBool}}" />
+                            </DockPanel>
+
+                            <ItemsControl ItemsSource="{Binding MappingItems}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Style="{StaticResource GlassSubTileStyle}" Margin="0,0,0,8">
+                                            <DockPanel>
+                                                <Button DockPanel.Dock="Right" Content="{Binding DataContext.L.Remove, RelativeSource={RelativeSource AncestorType=UserControl}}" Tag="{Binding Category}"
+                                                        Click="RemoveMapping_Click" Margin="10,0,0,0"
+                                                        Style="{StaticResource GlassDangerButtonStyle}" Padding="10,5" FontSize="12" />
+                                                <StackPanel>
+                                                    <TextBlock Text="{Binding CategoryDisplay}" FontWeight="SemiBold" />
+                                                    <TextBlock Margin="0,2,0,0" Text="{Binding PathSummary}" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" />
+                                                    <TextBlock Margin="0,2,0,0" Text="{Binding PreflightNote}" FontSize="12"
+                                                               Visibility="{Binding PreflightNote, Converter={StaticResource StrNotEmptyToVis}}">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}" />
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding HasPreflightError}" Value="True">
+                                                                        <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
+                                                </StackPanel>
+                                            </DockPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+
+                            <WrapPanel Margin="0,10,0,0">
+                                <Button Content="{Binding L.SaveMappings}" Click="SaveMappings_Click" Margin="0,0,10,0"
+                                        Style="{StaticResource GlassPrimaryButtonStyle}"
+                                        IsEnabled="{Binding HasAnyActiveSession, Converter={StaticResource InvBool}}" />
+                                <Button Content="{Binding L.RunCheck}" Click="RunPreflight_Click"
+                                        Style="{StaticResource GlassSecondaryButtonStyle}"
+                                        IsEnabled="{Binding HasSavedToken}" />
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource GlassCardStyle}">
+                        <StackPanel>
+                            <TextBlock Text="{Binding L.AdvancedBundleTitle}" Style="{StaticResource SectionTitleText}" />
+                            <TextBlock Margin="0,8,0,4" Text="{Binding L.BundleShaLabel}" Style="{StaticResource FieldLabelText}" />
+                            <TextBox Text="{Binding BundleSha256Input, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource GlassTextBoxStyle}"
+                                     IsEnabled="{Binding HasAnyActiveSession, Converter={StaticResource InvBool}}" />
+                            <TextBlock Margin="0,10,0,4" Text="{Binding L.ReqShaLabel}" Style="{StaticResource FieldLabelText}" />
+                            <TextBox Text="{Binding RequirementsSha256Input, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource GlassTextBoxStyle}"
+                                     IsEnabled="{Binding HasAnyActiveSession, Converter={StaticResource InvBool}}" />
+                            <TextBlock Margin="0,10,0,4" Text="{Binding L.RequiredNodesLabel}" Style="{StaticResource FieldLabelText}" />
+                            <TextBox Text="{Binding RequiredNodesInput, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource GlassTextBoxStyle}"
+                                     IsEnabled="{Binding HasAnyActiveSession, Converter={StaticResource InvBool}}" />
+                            <TextBlock Margin="0,10,0,4" Text="{Binding L.RequiredModelsLabel}" Style="{StaticResource FieldLabelText}" />
+                            <TextBox Text="{Binding RequiredModelsText, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" MinLines="4"
+                                     Style="{StaticResource GlassTextBoxStyle}"
+                                     IsEnabled="{Binding HasAnyActiveSession, Converter={StaticResource InvBool}}" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <StackPanel>
+                    <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,0,16">
+                        <StackPanel>
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Content="{Binding L.Refresh}" Click="RefreshDrive_Click"
+                                        Style="{StaticResource GlassSecondaryButtonStyle}" Padding="10,6" />
+                                <StackPanel>
+                                    <TextBlock Text="{Binding L.DriveBrowserTitle}" Style="{StaticResource SectionTitleText}" />
+                                    <TextBlock Margin="0,3,0,0" Style="{StaticResource SectionSubtitleText}" Text="{Binding L.DriveBrowserSub}" />
+                                </StackPanel>
+                            </DockPanel>
+
+                            <ItemsControl Margin="0,12,0,10" ItemsSource="{Binding DriveBreadcrumbs}">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <WrapPanel />
+                                    </ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Button Content="{Binding Name}" Tag="{Binding}" Click="Breadcrumb_Click" Margin="0,0,6,6"
+                                                Style="{StaticResource GlassSecondaryButtonStyle}" Padding="10,4" FontSize="12" />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+
+                            <Border Margin="0,0,0,10" Padding="10,7" CornerRadius="{DynamicResource ControlCornerRadius}"
+                                    Background="{DynamicResource DangerSoftBrush}"
+                                    Visibility="{Binding DriveError, Converter={StaticResource StrNotEmptyToVis}}">
+                                <TextBlock Text="{Binding DriveError}" TextWrapping="Wrap" FontSize="12" />
+                            </Border>
+
+                            <ItemsControl ItemsSource="{Binding DriveItems}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Style="{StaticResource GlassSubTileStyle}" Margin="0,0,0,6" Padding="12,8">
+                                            <DockPanel>
+                                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                                    <Button Content="{Binding DataContext.L.EnterFolder, RelativeSource={RelativeSource AncestorType=UserControl}}" Tag="{Binding}" Click="EnterDriveFolder_Click" Margin="0,0,6,0"
+                                                            Style="{StaticResource GlassSecondaryButtonStyle}" Padding="9,4" FontSize="12" />
+                                                    <Button Content="{Binding DataContext.L.PickFolder, RelativeSource={RelativeSource AncestorType=UserControl}}" Tag="{Binding Id}" Click="PickDriveFolder_Click"
+                                                            Style="{StaticResource GlassPrimaryButtonStyle}" Padding="10,4" FontSize="12" />
+                                                </StackPanel>
+                                                <StackPanel VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Name}" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
+                                                    <TextBlock Text="{Binding PermissionLabel}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" />
+                                                </StackPanel>
+                                            </DockPanel>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+
+                            <Button Margin="0,8,0,0" Content="{Binding L.LoadMore}" Click="LoadMoreDrive_Click"
+                                    Style="{StaticResource GlassSecondaryButtonStyle}"
+                                    Visibility="{Binding HasMoreDrivePages, Converter={StaticResource BoolToVis}}" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource GlassElevatedCardStyle}">
+                        <StackPanel>
+                            <TextBlock Text="{Binding L.PreflightReportTitle}" Style="{StaticResource SectionTitleText}" />
+                            <TextBlock Margin="0,10,0,0" Text="{Binding PreflightStatusBanner}" TextWrapping="Wrap" LineHeight="21" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </views:AdaptiveColumns>
+        </Grid>
+        </Border>
+    </ScrollViewer>
+</UserControl>

@@ -1,6 +1,6 @@
-using Xi.EasyColab;
+using Xi.XIcolab;
 
-using var client = new EasyColabClient(new string('a', 45), new Uri(args[0]));
+using var client = new XIcolabClient(new string('a', 45), new Uri(args[0]));
 var rtt = await client.LatencyMillisecondsAsync();
 var caps = await client.CapabilitiesAsync();
 if (caps.GetProperty("gpu_choices").GetArrayLength() != 5) throw new Exception("GPU choices");

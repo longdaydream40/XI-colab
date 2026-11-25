@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import Field, SecretStr
 
+from .controller import MAX_PARALLEL_SESSIONS
 from .schema import (
     GPUS,
     MODELS,
@@ -24,7 +25,9 @@ from .schema import (
 )
 from .store import stamp
 
-WEB_DIR = Path(__file__).resolve().parent.parent / "clients" / "web"
+ROOT_DIR = Path(__file__).resolve().parent.parent
+WEB_DIR = ROOT_DIR / "clients" / "web"
+BRAND_DIR = ROOT_DIR / "assets" / "brand"
 WEB_ASSETS = {
     "styles.css": "text/css; charset=utf-8",
     "app.js": "application/javascript; charset=utf-8",
@@ -33,10 +36,13 @@ WEB_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; "
         "connect-src 'self' https: http://100.126.201.48:* http://127.0.0.1:*; "
+        "frame-src https://*.trycloudflare.com; "
         "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     ),
     "X-Frame-Options": "DENY",
 }
+
+SessionIdPath = Annotated[str, Field(pattern=r"^[0-9a-fA-F-]{36}$")]
 
 
 class LoginComplete(Strict):
@@ -88,8 +94,8 @@ def create_api(controller, api_key):
             controller.close()
 
     api = FastAPI(
-        title="EasyColab ComfyUI control API",
-        version="1.0.0",
+        title="XIcolab Control API",
+        version="1.2.0",
         lifespan=lifespan,
         docs_url=None,
         redoc_url=None,
@@ -101,7 +107,6 @@ def create_api(controller, api_key):
     def guard(
         auth: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))],
     ):
-        # No cookies and no CORS: browser navigation alone cannot operate the control API.
         if not auth or not hmac.compare_digest(auth.credentials.encode(), api_key.encode()):
             raise Problem("unauthorized", "A valid local control token is required.", 401)
 
@@ -126,7 +131,6 @@ def create_api(controller, api_key):
 
     @api.exception_handler(RequestValidationError)
     async def invalid(_, ex):
-        # Pydantic errors can echo credential-bearing input; identify fields only.
         return JSONResponse(
             {
                 "code": "validation_error",
@@ -158,6 +162,14 @@ def create_api(controller, api_key):
             raise Problem("not_found", "Web asset was not found.", 404)
         return FileResponse(target, media_type=media_type, headers=WEB_HEADERS)
 
+    @api.get("/assets/xicolab.png", include_in_schema=False)
+    def brand_icon():
+        for name in ("xicolab_icon.png", "xicolab.png"):
+            target = BRAND_DIR / name
+            if target.is_file():
+                return FileResponse(target, media_type="image/png", headers=WEB_HEADERS)
+        raise Problem("not_found", "Brand icon not found.", 404)
+
     @api.get("/v1/ping", dependencies=auth)
     def ping():
         return {"ok": True, "api_version": "1", "server_time": stamp()}
@@ -171,10 +183,12 @@ def create_api(controller, api_key):
         return {
             "gpu_choices": list(GPUS),
             "model_categories": sorted(MODELS),
-            "download_sources": ["direct", "huggingface", "civitai"],
+            "download_sources": ["auto", "direct", "huggingface", "civitai"],
             "download_filename_defaults": True,
             "optional_preflight": True,
-            "max_parallel_sessions": 1,
+            "cpu_download_mode": True,
+            "smart_downloads": True,
+            "max_parallel_sessions": MAX_PARALLEL_SESSIONS,
         }
 
     @api.get("/v1/state", dependencies=auth)
@@ -182,6 +196,7 @@ def create_api(controller, api_key):
         store = controller.store
         return {
             "session": controller.public(),
+            "sessions": controller.all_public(),
             "google": controller.google.status(),
             "usage": controller.usage(),
             "secrets_configured": {
@@ -229,14 +244,14 @@ def create_api(controller, api_key):
                 raise Problem("oauth_invalid_state", "Invalid authorization callback.", 400)
             controller.google.drive_callback(state, code)
             msg, status = (
-                ("Drive authorization received. Return to the client for the Colab step.", 200)
+                ("Drive authorization received. Return to XIcolab for the Colab step.", 200)
                 if code
                 else ("Drive authorization was not completed. Start sign-in again.", 400)
             )
         except Problem:
-            msg, status = "Drive authorization was rejected or expired. Return to the client.", 400
+            msg, status = "Drive authorization was rejected or expired. Return to XIcolab.", 400
         return HTMLResponse(
-            f'<!doctype html><meta charset="utf-8"><title>EasyColab</title><p>{msg}</p>',
+            f'<!doctype html><meta charset="utf-8"><title>XIcolab</title><p>{msg}</p>',
             status_code=status,
             headers={
                 "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
@@ -286,20 +301,46 @@ def create_api(controller, api_key):
         return controller.start(req)
 
     @api.post("/v1/session/stop", dependencies=auth, status_code=202)
-    def stop():
-        return controller.stop()
+    def stop(session_id: Annotated[str | None, Query(pattern=r"^[0-9a-fA-F-]{36}$")] = None):
+        return controller.stop(session_id=session_id)
+
+    @api.post("/v1/sessions/{session_id}/stop", dependencies=auth, status_code=202)
+    def stop_session(session_id: SessionIdPath):
+        return controller.stop(session_id=session_id)
+
+    @api.delete("/v1/sessions/{session_id}", dependencies=auth)
+    def dismiss_session(session_id: SessionIdPath):
+        return controller.dismiss(session_id)
 
     @api.put("/v1/session/idle", dependencies=auth)
-    def idle(req: Idle):
-        return controller.idle(req.minutes)
+    def idle(
+        req: Idle,
+        session_id: Annotated[str | None, Query(pattern=r"^[0-9a-fA-F-]{36}$")] = None,
+    ):
+        return controller.idle(req.minutes, session_id=session_id)
+
+    @api.put("/v1/sessions/{session_id}/idle", dependencies=auth)
+    def idle_session(session_id: SessionIdPath, req: Idle):
+        return controller.idle(req.minutes, session_id=session_id)
 
     @api.get("/v1/workbench", dependencies=auth)
-    def workbench():
-        return controller.workbench()
+    def workbench(session_id: Annotated[str | None, Query(pattern=r"^[0-9a-fA-F-]{36}$")] = None):
+        return controller.workbench(session_id=session_id)
+
+    @api.get("/v1/sessions/{session_id}/workbench", dependencies=auth)
+    def workbench_session(session_id: SessionIdPath):
+        return controller.workbench(session_id=session_id)
 
     @api.post("/v1/downloads", dependencies=auth, status_code=202)
-    def download(req: Download):
-        return controller.download(req)
+    def download(
+        req: Download,
+        session_id: Annotated[str | None, Query(pattern=r"^[0-9a-fA-F-]{36}$")] = None,
+    ):
+        return controller.download(req, session_id=session_id)
+
+    @api.post("/v1/sessions/{session_id}/downloads", dependencies=auth, status_code=202)
+    def download_session(session_id: SessionIdPath, req: Download):
+        return controller.download(req, session_id=session_id)
 
     @api.post("/v1/feedback", dependencies=auth, status_code=202)
     def feedback(req: Feedback):

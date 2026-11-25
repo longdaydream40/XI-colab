@@ -7,200 +7,415 @@
   const SHA256_REGEX = /^[0-9a-fA-F]{64}$/;
   const FILENAME_REGEX = /^[\w][\w .()+,@-]{0,199}$/;
   const SLUG_REGEX = /^[a-z][a-z0-9_-]{0,39}$/;
-  const HF_REPO_REGEX = /^[\w.-]+\/[\w.-]+$/;
   const WEIGHT_SUFFIXES = [".safetensors", ".gguf", ".pt", ".pth", ".ckpt", ".bin", ".onnx", ".sft"];
   const ACTIVE_PHASES = new Set(["queued", "allocating", "booting", "running", "stopping", "release_pending"]);
   const WRITABLE_KINDS = new Set(["logs", "input", "output", "workflows"]);
 
-  const PHASE_LABELS = {
-    idle: "空闲待命",
-    queued: "排队受理中",
-    allocating: "申请云端显卡中",
-    booting: "环境部署与挂载中",
-    running: "工作台运行中",
-    stopping: "正在刷写网盘并停机",
-    release_pending: "等待释放确认",
-    stopped: "已安全释放",
-    failed: "启动或运行异常",
+  const I18N = {
+    zh: {
+      brandSub: "云端 ComfyUI 控制台",
+      navDashboard: "实例与启动",
+      navWorkbench: "ComfyUI 画布",
+      navMappings: "网盘目录",
+      navDownloads: "模型下载",
+      navLogs: "日志与反馈",
+      navSettings: "设置与授权",
+      mobDashboard: "实例",
+      mobWorkbench: "画布",
+      mobMappings: "目录",
+      mobDownloads: "下载",
+      mobLogs: "日志",
+      mobSettings: "设置",
+      balanceShort: "算力余额",
+      latencyShort: "延迟",
+      themeDark: "深色",
+      themeLight: "浅色",
+      themeDarkSub: "曜石深底 · 暖金点缀",
+      themeLightSub: "蜜桃浅底 · 柔和通透",
+      refresh: "刷新",
+      reconnect: "重连",
+      newInstance: "+ 新建实例",
+      welcomeTitle: "欢迎使用 XIcolab",
+      welcomeSub: "请先在设置中连接控制端并完成 Google 授权，即可一键启动云端实例。",
+      goSettings: "前往设置",
+      instanceStatusTitle: "当前实例状态",
+      specLabel: "运行规格",
+      queueLabel: "任务队列",
+      idleLabel: "空闲计时",
+      maxRuntimeLabel: "运行时限",
+      progressTitle: "部署进度",
+      mountsTitle: "已挂载目录",
+      openCanvas: "打开 ComfyUI 画布",
+      goDownloadModel: "去下载模型",
+      stopInstance: "停止并释放",
+      stopShort: "停止",
+      liveIdlePrefix: "空闲自动关机：",
+      minutesUnit: "分钟",
+      apply: "应用",
+      launchCardTitle: "启动新实例",
+      launchCardSub: "支持同时运行多台实例，或启动「CPU 无卡下载模式」低成本快速下载模型到网盘。",
+      highMemCheck: "大内存模式",
+      highMemHint: "按需开启",
+      idleSettingLabel: "空闲自动关机",
+      maxRuntimeSettingLabel: "最长运行时限",
+      maxRuntimeNote: "到达运行上限后会自动保存并释放实例。",
+      optionalPreflight: "网盘自检（可选）",
+      launchNow: "立即启动",
+      usageTitle: "Colab 计算单元",
+      usageSub: "账号余额与当前消耗速率",
+      balanceLabel: "剩余额度",
+      burnRateLabel: "消耗速率",
+      usageStale: "当前为缓存余额，稍后将自动更新。",
+      preflightTitle: "网盘目录状态",
+      manageFolders: "管理目录",
+      recentEventsTitle: "近期动态",
+      allLogs: "全部日志",
+      canvasNotReady: "画布尚未就绪",
+      canvasNotReadySub: "启动一台 GPU 实例并进入运行状态后，即可在这里直接使用或全屏打开 ComfyUI 画布。",
+      goDashboard: "前往实例页",
+      showUrl: "显示",
+      hideUrl: "隐藏",
+      copyPassword: "复制密码",
+      reloadCanvas: "刷新画布",
+      fullscreen: "全屏显示",
+      exitFullscreen: "退出全屏 (Esc)",
+      openBrowser: "新标签页打开 ↗",
+      authUserLabel: "账号：",
+      authPassLabel: "密码：",
+      showPass: "显示密码",
+      hidePass: "隐藏密码",
+      authBrowserTip: "如浏览器弹出登录框，先点「复制密码」粘贴即可。",
+      mappingsLocked: "当前有运行中的实例，目录配置已暂时锁定。停止全部实例后即可修改。",
+      presetTitle: "快捷目录模板",
+      presetSub: "从右侧选择根目录或填入 ID，一键配置常用模型与工作流目录。",
+      rootIdPlaceholder: "选择或粘贴根目录 ID",
+      applyPreset: "套用模板",
+      mappingsTitle: "云盘目录映射",
+      mappingsSub: "配置模型、工作流与输出对应的 Google Drive 目录。",
+      folderIdPlaceholder: "文件夹 ID",
+      relativePlaceholder: "子目录路径（可选）",
+      addOrUpdate: "添加 / 更新",
+      reset: "还原",
+      saveMappings: "保存目录配置",
+      checkFolders: "检查目录",
+      advancedBundleTitle: "镜像包与预热清单（可选）",
+      bundleShaLabel: "镜像包 SHA-256（可选）",
+      reqShaLabel: "依赖清单 SHA-256（可选）",
+      reqNodesLabel: "必检节点（逗号分隔，可选）",
+      reqModelsLabel: "启动预热模型（每行一条：分类:文件名）",
+      driveBrowserTitle: "Google Drive 浏览器",
+      driveBrowserSub: "浏览并点选需要绑定的目录。",
+      selectCurrentFolder: "选用当前目录",
+      loadMore: "加载更多",
+      checkResultTitle: "检查结果",
+      dlNeedRunning: "请先启动一台运行中的实例（推荐在实例页启动「CPU 无卡下载模式」，几乎不耗算力且高速直写网盘）。",
+      downloadsTitle: "一键下载模型到网盘",
+      downloadsSub: "直接粘贴 Civitai 页面/下载链接、Hugging Face 文件链接或 HTTPS 直链，自动识别来源并高速直写 Google Drive。",
+      pasteLinkLabel: "模型链接（直接粘贴 Civitai / Hugging Face / HTTPS 直链）",
+      quickCivitaiHint: "下载 Civitai 模型需要先保存 API Key（在 civitai.com/user/account → API Keys 生成）",
+      saveKey: "保存密钥",
+      targetCategoryLabel: "保存到分类",
+      targetInstanceLabel: "执行下载的实例",
+      advancedOptions: "高级选项（自定义文件名 / 格式 / 校验）",
+      filenameLabel: "自定义文件名（留空自动命名）",
+      formatLabel: "文件格式",
+      fileIdLabel: "Civitai 文件 ID（多文件时可选）",
+      sha256Label: "SHA-256 校验码（可选）",
+      credStatusTitle: "下载站点密钥",
+      manageKeys: "管理密钥",
+      taskListTitle: "当前实例下载进度",
+      logsTitle: "运行日志",
+      logsSub: "点击任意记录可查看完整日志；清理仅作用于当前浏览器。",
+      clearLocal: "清理",
+      restoreLocal: "恢复",
+      rawLogHeader: "完整原始日志",
+      copyRaw: "复制日志",
+      close: "关闭",
+      feedbackTitle: "问题反馈",
+      feedbackSub: "提交后会同步保存到您的网盘日志目录。",
+      categoryLabel: "分类",
+      fbIssue: "问题排查",
+      fbGeneral: "常规建议",
+      fbMapping: "网盘目录",
+      fbDownload: "模型下载",
+      fbContentLabel: "说明内容",
+      submitFeedback: "发送反馈",
+      receiptsTitle: "发送记录",
+      languageTitle: "界面语言 / Language",
+      languageSub: "即时切换中文或英文界面，无需刷新页面。",
+      themeTitle: "外观主题",
+      themeSub: "深色与浅色主题即时切换。",
+      connectionTitle: "控制端连接",
+      connectionSub: "填写控制端地址与配对令牌。",
+      serverUrlLabel: "服务地址",
+      tokenLabel: "配对令牌",
+      show: "显示",
+      hide: "隐藏",
+      rememberTabTitle: "在当前标签页记住令牌",
+      rememberTabSub: "关闭标签页后自动清除",
+      saveAndConnect: "保存并连接",
+      pingTest: "测速",
+      clearToken: "清除令牌",
+      googleAuthTitle: "Google 账号授权",
+      googleAuthSub: "分两步分别授权 Google Drive 与 Colab 账号。",
+      step1Drive: "第 1 步 · Drive",
+      step2Colab: "第 2 步 · Colab",
+      oauthLocked: "请先停止运行中的实例再切换 Google 账号。",
+      beginAuth: "开始 / 重新授权",
+      openAuthPage: "打开授权页 ↗",
+      checkAuth: "检查进度",
+      cancel: "取消",
+      pasteCodeLabel: "粘贴授权码",
+      submitCode: "提交",
+      siteKeysTitle: "模型站点密钥",
+      siteKeysSub: "用于下载需要登录授权的 Civitai / Hugging Face 模型。",
+      save: "保存",
+      clear: "清除",
+      stopModalTitle: "确认停止实例？",
+      confirmStop: "确认停止",
+    },
+    en: {
+      brandSub: "Cloud ComfyUI Studio",
+      navDashboard: "Instances",
+      navWorkbench: "Canvas",
+      navMappings: "Drive Folders",
+      navDownloads: "Downloads",
+      navLogs: "Logs & Feedback",
+      navSettings: "Settings",
+      mobDashboard: "Home",
+      mobWorkbench: "Canvas",
+      mobMappings: "Drive",
+      mobDownloads: "Models",
+      mobLogs: "Logs",
+      mobSettings: "Settings",
+      balanceShort: "Balance",
+      latencyShort: "Latency",
+      themeDark: "Dark",
+      themeLight: "Light",
+      themeDarkSub: "Obsidian Glass · Warm Gold",
+      themeLightSub: "Peach Glass · Soft Daylight",
+      refresh: "Refresh",
+      reconnect: "Reconnect",
+      newInstance: "+ New Instance",
+      welcomeTitle: "Welcome to XIcolab",
+      welcomeSub: "Connect your controller and authorize Google in Settings to launch cloud instances.",
+      goSettings: "Open Settings",
+      instanceStatusTitle: "Instance Status",
+      specLabel: "Runtime",
+      queueLabel: "Queue",
+      idleLabel: "Idle Timer",
+      maxRuntimeLabel: "Max Runtime",
+      progressTitle: "Setup Progress",
+      mountsTitle: "Mounted Folders",
+      openCanvas: "Open ComfyUI Canvas",
+      goDownloadModel: "Download Models",
+      stopInstance: "Stop & Release",
+      stopShort: "Stop",
+      liveIdlePrefix: "Auto-stop on idle: ",
+      minutesUnit: "min",
+      apply: "Apply",
+      launchCardTitle: "Launch New Instance",
+      launchCardSub: "Run multiple instances concurrently, or launch CPU Download Mode for low-cost fast model downloads to Drive.",
+      highMemCheck: "High RAM",
+      highMemHint: "Optional",
+      idleSettingLabel: "Auto-stop on Idle",
+      maxRuntimeSettingLabel: "Max Runtime",
+      maxRuntimeNote: "Instances automatically flush Drive writes and release at max runtime.",
+      optionalPreflight: "Check Drive (Optional)",
+      launchNow: "Launch Instance",
+      usageTitle: "Colab Compute Units",
+      usageSub: "Account balance & burn rate",
+      balanceLabel: "Balance",
+      burnRateLabel: "Burn Rate",
+      usageStale: "Showing cached balance; will refresh shortly.",
+      preflightTitle: "Drive Folders",
+      manageFolders: "Manage Folders",
+      recentEventsTitle: "Recent Activity",
+      allLogs: "All Logs",
+      canvasNotReady: "Canvas Not Ready",
+      canvasNotReadySub: "Launch a GPU instance to use or fullscreen the ComfyUI canvas here.",
+      goDashboard: "Go to Instances",
+      showUrl: "Show",
+      hideUrl: "Hide",
+      copyPassword: "Copy Password",
+      reloadCanvas: "Reload",
+      fullscreen: "Fullscreen",
+      exitFullscreen: "Exit Fullscreen (Esc)",
+      openBrowser: "Open in New Tab ↗",
+      authUserLabel: "User: ",
+      authPassLabel: "Password: ",
+      showPass: "Show",
+      hidePass: "Hide",
+      authBrowserTip: "If the browser prompts for login, click Copy Password and paste it.",
+      mappingsLocked: "Folder mappings are locked while an instance is active. Stop active instances to edit.",
+      presetTitle: "Quick Folder Preset",
+      presetSub: "Pick a root folder from Drive to configure standard ComfyUI folders in one click.",
+      rootIdPlaceholder: "Pick or paste Root Folder ID",
+      applyPreset: "Apply Preset",
+      mappingsTitle: "Drive Folder Mappings",
+      mappingsSub: "Map your Google Drive folders for models, workflows, and outputs.",
+      folderIdPlaceholder: "Folder ID",
+      relativePlaceholder: "Subfolder path (optional)",
+      addOrUpdate: "Add / Update",
+      reset: "Reset",
+      saveMappings: "Save Mappings",
+      checkFolders: "Check Folders",
+      advancedBundleTitle: "Bundle & Preload (Optional)",
+      bundleShaLabel: "Bundle SHA-256 (optional)",
+      reqShaLabel: "Requirements SHA-256 (optional)",
+      reqNodesLabel: "Required Nodes (comma-separated, optional)",
+      reqModelsLabel: "Preload Models (one per line: category:filename)",
+      driveBrowserTitle: "Google Drive Browser",
+      driveBrowserSub: "Browse and select folders to map.",
+      selectCurrentFolder: "Select Current Folder",
+      loadMore: "Load More",
+      checkResultTitle: "Check Result",
+      dlNeedRunning: "Start an instance first (CPU Download Mode is recommended for fast, low-cost Drive downloads).",
+      downloadsTitle: "Download Models to Drive",
+      downloadsSub: "Paste any Civitai, Hugging Face, or direct HTTPS model link. Your cloud runtime downloads and verifies it straight to Google Drive.",
+      pasteLinkLabel: "Model Link (Civitai, Hugging Face, or Direct HTTPS)",
+      quickCivitaiHint: "Civitai downloads require an API Key (create one at civitai.com/user/account → API Keys)",
+      saveKey: "Save Key",
+      targetCategoryLabel: "Save to Category",
+      targetInstanceLabel: "Download Instance",
+      advancedOptions: "Advanced Options (Filename / Format / SHA-256)",
+      filenameLabel: "Custom Filename (optional)",
+      formatLabel: "Format",
+      fileIdLabel: "Civitai File ID (optional)",
+      sha256Label: "Expected SHA-256 (optional)",
+      credStatusTitle: "Site Credentials",
+      manageKeys: "Manage Keys",
+      taskListTitle: "Download Progress",
+      logsTitle: "Event Log",
+      logsSub: "Click any entry to inspect raw details. Clear only affects this browser.",
+      clearLocal: "Clear",
+      restoreLocal: "Restore",
+      rawLogHeader: "Raw Event Log",
+      copyRaw: "Copy Log",
+      close: "Close",
+      feedbackTitle: "Feedback",
+      feedbackSub: "Notes are synced to your Google Drive logs folder.",
+      categoryLabel: "Category",
+      fbIssue: "Issue",
+      fbGeneral: "General",
+      fbMapping: "Folders",
+      fbDownload: "Downloads",
+      fbContentLabel: "Message",
+      submitFeedback: "Send Feedback",
+      receiptsTitle: "Submitted",
+      languageTitle: "Language / 界面语言",
+      languageSub: "Switch between Chinese and English immediately.",
+      themeTitle: "Appearance",
+      themeSub: "Switch between Dark and Light glass themes.",
+      connectionTitle: "Controller Connection",
+      connectionSub: "Enter your controller address and pairing token.",
+      serverUrlLabel: "Server Address",
+      tokenLabel: "Pairing Token",
+      show: "Show",
+      hide: "Hide",
+      rememberTabTitle: "Remember token in this tab",
+      rememberTabSub: "Automatically cleared when tab closes",
+      saveAndConnect: "Save & Connect",
+      pingTest: "Ping",
+      clearToken: "Clear Token",
+      googleAuthTitle: "Google Account Authorization",
+      googleAuthSub: "Authorize Google Drive and Colab in two quick steps.",
+      step1Drive: "Step 1 · Drive",
+      step2Colab: "Step 2 · Colab",
+      oauthLocked: "Stop active instances before changing Google account.",
+      beginAuth: "Authorize / Re-link",
+      openAuthPage: "Open Auth Page ↗",
+      checkAuth: "Check Status",
+      cancel: "Cancel",
+      pasteCodeLabel: "Paste Authorization Code",
+      submitCode: "Submit",
+      siteKeysTitle: "Model Site Keys",
+      siteKeysSub: "Used for authenticated Civitai and Hugging Face downloads.",
+      save: "Save",
+      clear: "Clear",
+      stopModalTitle: "Stop Instance?",
+      confirmStop: "Stop & Release",
+    },
   };
 
-  const DETAIL_LABELS = {
-    preflight_recheck: "开机前快速核对网盘目录与额度",
-    resolving_drive_folders: "正在快速定位网盘目录",
-    verifying_account_and_folders: "正在核对账号额度与目录映射",
-    requesting_selected_gpu: "正在向 Google Colab 申请目标显卡",
-    uploading_worker: "正在把小助手送到云端机器上",
-    checking_drive_broker: "正在打通云端网盘加密令牌通道",
-    drive_broker_reachable: "云端网盘加密令牌通道已就绪",
-    booting: "云端小助手已就位",
-    worker_started: "云端小助手已就位",
-    checking_gpu_and_tools: "核验显卡型号并并行准备工具链",
-    mounting_drive: "正在高速并行挂载 Google Drive 目录",
-    installing_comfy: "正在恢复 ComfyUI 主程序与依赖",
-    restoring_comfyui: "正在恢复 ComfyUI 主程序与依赖",
-    caching_required_models: "正在把核心模型预热到云端高速固态硬盘",
-    starting_comfy: "正在启动 ComfyUI 并自检节点与模型",
-    starting_and_verifying_comfyui: "正在启动 ComfyUI 并自检节点与模型",
-    checking_authenticated_tunnel: "小云朵正在为 ComfyUI 铺好安全通道，马上就好啦～",
-    waiting_public_tunnel: "小云朵正在为 ComfyUI 铺好安全通道，马上就好啦～",
-    ready: "ComfyUI 工作台已就绪，开始创作吧",
-    stop_requested: "已收到停机请求，正在温柔收尾",
-    stop_requested_during_allocation: "申请阶段收到停机请求，正在等待释放",
-    draining_drive_writes: "正在停止服务并等待网盘缓存安全写回",
-    drive_flush_confirmed: "网盘缓存已全部安全写回",
-    drive_flush_unconfirmed: "达到等待上限，已先释放避免计费",
-    release_confirmed: "Colab 已确认释放该实例",
-    release_unconfirmed: "Colab 正在确认释放，控制端持续跟进中",
-    colab_assignment_ended: "云端算力会话已结束",
-    preflight_failed: "网盘目录校验没通过呢，点开日志看看哪一项需要调整哦",
-    compute_units_required: "算力小钱包暂时空啦，需要付费计算单元大于 0 才能开机哦",
-    startup_timeout: "云端准备时间稍长，已贴心自动回收释放啦",
-    worker_failed: "云端环境准备遇到了一点小波折",
-    worker_health_lost: "云端工作台刚才走神失联啦，已自动收尾释放",
-    controller_restarted: "控制服务重启，正在安全回收旧实例",
-    controller_shutdown: "控制服务关闭，正在安全回收旧实例",
+  const state = {
+    lang: localStorage.getItem("xicolab_lang") === "en" ? "en" : "zh",
+    theme: localStorage.getItem("xicolab_theme") === "peach-souffle" ? "peach-souffle" : "obsidian-luxe",
+    section: "dashboard",
+    serverOrigin: localStorage.getItem("xicolab_server_origin") || defaultOrigin(),
+    token: sessionStorage.getItem("xicolab_pairing_token") || "",
+    rememberInSession: true,
+    isConnected: false,
+    isDisconnected: false,
+    connectionError: "",
+    rttMs: null,
+
+    capabilities: {
+      gpu_choices: ["CPU", "T4", "L4", "G4", "A100", "H100"],
+      model_categories: [
+        "animatediff_models", "audio_encoders", "checkpoints", "classifiers", "clip", "clip_vision",
+        "configs", "controlnet", "diffusion_models", "embeddings", "gligen", "hypernetworks",
+        "ipadapter", "latent_upscale_models", "loras", "model_patches", "photomaker", "pulid",
+        "sam", "sams", "style_models", "text_encoders", "ultralytics", "ultralytics_bbox",
+        "ultralytics_segm", "unet", "upscale_models", "vae", "vae_approx",
+      ],
+      download_sources: ["auto", "direct", "huggingface", "civitai"],
+      max_parallel_sessions: 5,
+      cpu_download_mode: true,
+      smart_downloads: true,
+    },
+
+    snapshot: {
+      session: {
+        id: null, phase: "idle", mode: "comfyui", progress: 0, retry_attempt: 0,
+        idle_minutes: 30, max_runtime_minutes: 240, mounts: [], tasks: {}, workbench_available: false,
+      },
+      sessions: [],
+      google: { drive: null, colab: null },
+      usage: { balance: null, units_per_hour: null, active_assignments: 0, stale: false },
+      secrets_configured: { civitai_key: false, huggingface_token: false },
+      mappings: { folders: {}, required_nodes: [], required_models: {} },
+      archive_pending: 0,
+    },
+    selectedSessionId: null,
+
+    selectedGpu: "L4",
+    highMemory: false,
+    idleMinutes: 30,
+    maxRuntimeMinutes: 240,
+    preflight: null,
+
+    workbench: null,
+    wbLoadedUrl: "",
+    wbMaskUrl: true,
+    wbMaskPass: true,
+    wbFullscreen: false,
+
+    mappingsDraft: { folders: {}, bundle_sha256: "", requirements_sha256: "", required_nodes: [], required_models: {} },
+    mappingsDirty: false,
+
+    driveStack: [{ id: "root", name: "我的云端硬盘" }],
+    driveItems: [],
+    driveNextPage: null,
+    driveError: "",
+
+    loginFlow: null,
+    events: [],
+    logsClearedBefore: localStorage.getItem("xicolab_logs_cleared_before") || "",
+    eventsLimit: 70,
+    activeRawLogText: "",
+    archiveReceipts: [],
+
+    pollTimer: null,
+    loginPollTimer: null,
+    archivePollTimer: null,
+    toastTimer: null,
   };
 
-  const EVENT_TITLES = {
-    session_queued: "已收到开机任务",
-    session_allocating: "申请云端显卡",
-    session_booting: "云端环境部署",
-    session_running: "工作台运行就绪",
-    session_stopping: "正在安全停机",
-    session_release_pending: "等待释放确认",
-    session_stopped: "实例已安全释放",
-    session_failed: "这次启动没能完成",
-    download_queued: "已加入模型下载队列",
-    download_succeeded: "模型已成功写入网盘",
-    download_failed: "模型下载没能完成",
-    feedback: "已记录一条问题反馈",
-    monitor_internal_error: "后台巡检遇到短暂波动",
-  };
-
-  const FRIENDLY_ERROR_BY_CODE = {
-    unauthorized: "配对令牌好像过期或不太对劲呢，去「连接 · 授权 · 密钥」重新贴一下就好啦～",
-    google_auth_required: "还没完成 Google Drive 和 Colab 双步授权哦，先去设置页点一下授权吧～",
-    mappings_incomplete: "网盘目录映射还差一点点呢，请先配好可写的 logs 目录（配了 bundle 时也要填上两个 SHA-256 哦）～",
-    preflight_required: "刚才的预检编号已经过期或变动啦，可以重新预检一次，或者直接跳过预检一键开机哦～",
-    preflight_failed: "网盘目录或权限好像有点变化呢，去「网盘映射」看一眼再试就好啦～",
-    session_active: "现在还有一台云端显卡在工作或收尾中哦，等它完全释放后再开新卡更省心～",
-    compute_units_required: "算力小钱包暂时空啦，需要 Google Colab 付费计算单元大于 0 才能开启 ComfyUI 哦～",
-    colab_capacity: "Google Colab 这会儿该型号显卡有点抢手呢，暂时没分到名额，可以稍等一下或换款显卡试试～",
-    colab_allocation_http: "Google Colab 刚才回应有点小脾气，没能分到显卡，过一会儿再试试吧～",
-    colab_allocation_timeout: "等 Google Colab 分配显卡稍微超时啦，控制端会自动核对不会漏释放哦～",
-    colab_allocation_connection: "连接 Google Colab 的小网线刚才晃了一下，检查网络后再试试吧～",
-    colab_usage_unavailable: "暂时没查到 Colab 余额，为安全起见还没开机哦，稍后再试一次吧～",
-    colab_release_unconfirmed: "Colab 还在确认释放显卡，控制端会自动继续跟进，别担心～",
-    colab_upload_failed: "向云端机器发送启动文件时卡顿了一下，已安排回收，重新点开机就好～",
-    colab_proxy: "云端通道地址看起来不太对劲，为安全起见已停止连接哦～",
-    worker_bootstrap_failed: "云端小助手刚准备启动时摔了一跤，已帮你回收显卡，可以重新开机试试～",
-    worker_not_running: "ComfyUI 工作台还没准备好呢，等实例进入运行状态再来哦～",
-    worker_busy: "云端小助手这会儿正忙着处理上一个任务呢，等它忙完再试吧～",
-    worker_unavailable: "云端小助手暂时没回应，过几秒刷新一下状态看看哦～",
-    worker_failed: "云端环境准备时遇到了点小状况，已帮你自动释放避免扣费，点开日志可以看英文详情～",
-    worker_health_lost: "云端工作台刚才不小心失联啦，已贴心收尾释放，点开日志可以看英文详情哦～",
-    startup_timeout: "这次云端部署花的时间比平时久了点，已自动回收释放不会多扣费，随时可以重试～",
-    drive_missing: "在 Google Drive 里没找到这个目录哦，确认一下文件夹还在不在吧～",
-    drive_denied: "Google Drive 暂时没有放行权限呢，检查一下授权账号和文件夹权限吧～",
-    drive_unavailable: "Google Drive 刚才有点忙没回话，稍等几秒再试试就好～",
-    drive_not_folder: "选中的这一项好像不是可读文件夹呢，换个目录试试看吧～",
-    drive_read_only: "这个网盘目录目前是只读的，没法写入文件哦，请换成可写目录～",
-    drive_ambiguous: "网盘里找到好几个同名目录啦，直接点选具体文件夹 ID 就不会认错啦～",
-    drive_missing_child: "映射路径里的子目录或必需文件还没找到呢，去网盘确认一下吧～",
-    drive_not_binary: "目标项看起来是快捷方式或在线文档，需要普通的模型或压缩包文件哦～",
-    drive_download_denied: "这个文件在网盘里被禁止下载啦，检查一下权限设置哦～",
-    bundle_digest: "ComfyUI 交付包的 SHA-256 校验值对不上呢，确认一下有没有更新文件吧～",
-    download_mapping_required: "这个模型分类还没绑定可写的网盘目录哦，先去「网盘映射」设置一下吧～",
-    invalid_source: "下载地址或来源参数有点小问题呢，核对一下再提交吧～",
-    validation_error: "填写的内容格式好像有点小偏差，检查一下输入项再试哦～",
-    archive_folder_missing: "还没配置 logs 日志归档目录呢，先去「网盘映射」选一个可写目录吧～",
-    body_too_large: "发送的内容稍微有点太长啦，精简一下再试哦～",
-    invalid_secret: "密钥里不能有空格或特殊不可见字符哦，重新粘贴一下吧～",
-    invalid_folder: "文件夹 ID 格式不太对呢，重新从网盘浏览器里选一下就好～",
-    oauth_invalid_state: "这次授权链接已经过期或失效啦，重新点一下发起授权吧～",
-    archive_missing: "没找到这条归档记录呢，稍后再刷新看看吧～",
-    colab_bootstrap_or_allocate_failed: "开机引导中途遇到一点小波动，已自动核对并释放显卡，可以放心重试哦～",
-    internal_error: "控制端刚才打了个小盹，没能完成这次操作，再点一次试试吧～",
-  };
-
-  function isSoftTunnelWait(text) {
-    const lower = String(text || "").toLowerCase();
-    return lower.includes("public comfyui tunnel")
-      || lower.includes("checking_authenticated_tunnel")
-      || lower.includes("waiting_public_tunnel");
-  }
-
-  function eventTitleZh(ev) {
-    return EVENT_TITLES[ev] || ev || "系统动态";
-  }
-
-  function friendlyErrorZh(code, rawMessage) {
-    const raw = String(rawMessage || "").trim();
-    const normCode = String(code || "").trim().toLowerCase();
-    if (isSoftTunnelWait(raw) || normCode === "checking_authenticated_tunnel" || normCode === "waiting_public_tunnel") {
-      return "小云朵正在为 ComfyUI 铺好安全通道，马上就好啦～";
-    }
-    if (normCode && FRIENDLY_ERROR_BY_CODE[normCode]) {
-      return FRIENDLY_ERROR_BY_CODE[normCode];
-    }
-    if (!raw) return "哎呀，刚才遇到了一点小状况，稍后再试试吧～";
-    const lower = raw.toLowerCase();
-    if (lower.includes("already exists")) return "网盘里已经有同名文件啦，换个名字就不会覆盖旧文件哦～";
-    if (lower.includes("sha-256") || lower.includes("hash mismatch")) return "文件校验码（SHA-256）没对上呢，为保证文件完整已取消，点开日志看英文详情哦～";
-    if (lower.includes("not enough instance disk")) return "云端机器硬盘剩余空间有点紧张啦，装不下全部必选模型呢～";
-    if (lower.includes("required model is not visible")) return "挂载后没看到必选模型文件呢，去网盘确认一下文件名和路径吧～";
-    if (lower.includes("unexpected hardware")) return "Colab 分到的显卡型号和选的不太一致，为避免浪费已自动取消啦～";
-    if (lower.includes("before the workbench was ready")) return "云端机器在部署完成前提前下线啦，已确认释放不会计费，重新开机试试吧～";
-    if (lower.includes("comfyui exited during startup")) return "ComfyUI 启动时遇到了一点依赖或节点小问题，点开日志可以查看具体英文模块名哦～";
-    if (lower.includes("comfyui did not become ready") || lower.includes("startup deadline")) return "ComfyUI 启动耗时有点长，已自动安全回收显卡，随时可以再试试哦～";
-    if (lower.includes("drive mount failed")) return "Google Drive 网盘挂载没能成功呢，点开日志看看英文原因再试吧～";
-    if (lower.includes("token broker") || lower.includes("drive token")) return "云端获取网盘授权令牌时有点卡顿，稍后再试一次吧～";
-    if (lower.includes("cloudflare") || lower.includes("tunnel")) return "公网安全隧道暂时没建好呢，过一小会儿重新开机试试吧～";
-    if (lower.includes("health checks stopped") || lower.includes("runtime process exited")) return "云端运行进程刚才意外中断啦，已帮你收尾释放，点开日志可以看英文详情～";
-    if (lower.includes("compute units") || lower.includes("balance")) return "算力额度不足或暂时查不到余额呢，确认 Colab 付费计算单元后再试吧～";
-    if (lower.includes("did not confirm release") || lower.includes("not confirmed release")) return "Colab 还在确认释放显卡，控制端会继续自动重试，请稍候一下哦～";
-    if (lower.includes("timeout") || lower.includes("timed out") || lower.includes("abort")) return "网络请求稍微超时了一点点（为安全不会自动重试），先刷新一下状态看看哦～";
-    if (lower.includes("connection") || lower.includes("refused") || lower.includes("failed to fetch") || lower.includes("networkerror")) {
-      return "暂时连不上控制端啦，已经帮你留好上次的状态，检查 Tailscale 或网络后点重连就好～";
-    }
-    if (lower.includes("transfer did not complete") || lower.includes("download")) return "模型下载中途被打断了呢，点开日志可以查看英文详情，稍后再试一次吧～";
-    if (/[\u4e00-\u9fff]{2,}/.test(raw)) return raw;
-    return "哎呀，刚才遇到了一点小状况～ 可以去「事件日志」点开对应记录查看完整英文详情哦";
-  }
-
-  const CATEGORY_LABELS = {
-    logs: "日志归档 (logs · 必填可写)",
-    bundle: "ComfyUI 交付包 (bundle)",
-    workflows: "工作流 (workflows · 可写)",
-    input: "输入素材 (input · 可写)",
-    output: "成品输出 (output · 可写)",
-    diffusion_models: "扩散主模型 (diffusion_models)",
-    loras: "LoRA 模型 (loras)",
-    text_encoders: "文本编码器 (text_encoders)",
-    vae: "VAE 解码器 (vae)",
-    upscale_models: "放大模型 (upscale_models)",
-    ultralytics: "Ultralytics 检测器 (ultralytics)",
-    ultralytics_bbox: "BBox 检测器 (ultralytics_bbox)",
-    controlnet: "ControlNet (controlnet)",
-    checkpoints: "Checkpoints (checkpoints)",
-  };
-
-  const GPU_SUBTITLES = {
-    G4: "RTX PRO 6000",
-    H100: "旗舰大显存",
-    A100: "高吞吐算力",
-    L4: "均衡推荐",
-    T4: "轻量验证",
-  };
-
-  const SECTION_TITLES = {
-    dashboard: "算力总览与启动",
-    workbench: "ComfyUI 直连工作台",
-    mappings: "Google Drive 目录映射与预检",
-    downloads: "云端直写网盘模型下载",
-    logs: "控制事件日志与反馈归档",
-    settings: "控制端配对 · 双步授权 · 密钥",
-  };
+  const $ = (id) => document.getElementById(id);
+  const isEn = () => state.lang === "en";
+  const tr = (zh, en) => (isEn() ? en : zh);
+  const msgKey = (k) => (I18N[state.lang] && I18N[state.lang][k]) || I18N.zh[k] || k;
 
   function defaultOrigin() {
     if (window.location.protocol === "http:" || window.location.protocol === "https:") {
@@ -211,40 +426,255 @@
 
   function validateOrigin(raw) {
     const trimmed = String(raw || "").trim().replace(/\/+$/, "");
-    if (!trimmed) throw new Error("请输入控制端服务地址");
+    if (!trimmed) throw new Error(tr("请输入控制端服务地址", "Please enter the server address."));
     let url;
-    try {
-      url = new URL(trimmed);
-    } catch {
-      throw new Error("控制端地址格式无效");
-    }
+    try { url = new URL(trimmed); } catch { throw new Error(tr("服务地址格式无效", "Invalid server URL.")); }
     const validHttp = url.protocol === "http:" && (url.hostname === "127.0.0.1" || url.hostname === "100.126.201.48");
     const validHttps = url.protocol === "https:" && Boolean(url.hostname);
-    if (
-      url.username ||
-      url.password ||
-      url.search ||
-      url.hash ||
-      (url.pathname && url.pathname !== "/") ||
-      !(validHttp || validHttps)
-    ) {
-      throw new Error("仅允许 HTTPS 域名、默认 Tailscale 地址 (100.126.201.48) 或本机回环 (127.0.0.1)");
+    if (url.username || url.password || url.search || url.hash || (url.pathname && url.pathname !== "/") || !(validHttp || validHttps)) {
+      throw new Error(tr("请使用 HTTPS 域名、Tailscale 地址或本机地址", "Use HTTPS, the Tailscale address, or localhost."));
     }
     return url.origin;
   }
 
-  function isValidRelativePath(value) {
-    const trimmed = String(value || "").trim();
-    if (!trimmed) return true;
-    if (trimmed.length > 700 || /[\\:$\r\n\0]/.test(trimmed)) return false;
-    return trimmed.split("/").every((seg) => seg && seg !== "." && seg !== ".." && seg === seg.trim());
+  function activeSession() {
+    const list = state.snapshot.sessions || [];
+    if (state.selectedSessionId) {
+      const found = list.find((s) => s.id === state.selectedSessionId);
+      if (found) return found;
+    }
+    return list[0] || state.snapshot.session || { phase: "idle", progress: 0, idle_minutes: 30, max_runtime_minutes: 240, mounts: [], tasks: {} };
   }
 
-  function isValidModelFilename(value) {
-    const trimmed = String(value || "").trim();
-    if (!FILENAME_REGEX.test(trimmed)) return false;
-    const lower = trimmed.toLowerCase();
-    return WEIGHT_SUFFIXES.some((ext) => lower.endsWith(ext));
+  function isCpuMode(sess) {
+    return String(sess.gpu || "").toUpperCase() === "CPU" || sess.mode === "download_only";
+  }
+
+  function hasAnyActiveSession() {
+    const list = state.snapshot.sessions || [];
+    return list.some((s) => ACTIVE_PHASES.has(s.phase)) || ACTIVE_PHASES.has((state.snapshot.session || {}).phase);
+  }
+
+  function activeCount() {
+    return (state.snapshot.sessions || []).filter((s) => ACTIVE_PHASES.has(s.phase)).length;
+  }
+
+  function canLaunchSession() {
+    const cap = Number(state.capabilities.max_parallel_sessions || 5);
+    return Boolean(state.token) && activeCount() < cap;
+  }
+
+  function phaseLabel(phase) {
+    const map = {
+      idle: ["空闲待命", "Idle"],
+      queued: ["排队准备中", "Queued"],
+      allocating: ["申请实例中", "Allocating"],
+      booting: ["部署环境中", "Setting Up"],
+      running: ["运行中", "Running"],
+      stopping: ["保存并关机中", "Stopping"],
+      release_pending: ["等待释放确认", "Releasing"],
+      stopped: ["已安全释放", "Stopped"],
+      failed: ["启动未完成", "Stopped (Error)"],
+    };
+    const pair = map[phase] || map.idle;
+    return tr(pair[0], pair[1]);
+  }
+
+  function detailLabel(code) {
+    const map = {
+      preflight_recheck: ["正在核对账号与网盘目录", "Checking account and Drive folders"],
+      verifying_account_and_folders: ["正在核对账号与网盘目录", "Checking account and Drive folders"],
+      resolving_drive_folders: ["正在定位网盘目录", "Resolving Drive folders"],
+      requesting_selected_gpu: ["正在向 Colab 申请实例", "Requesting cloud runtime from Colab"],
+      retrying_allocation: ["Colab 暂时繁忙（503），正在自动重试开卡…", "Colab is busy (503). Automatically retrying allocation..."],
+      uploading_worker: ["正在准备云端启动环境", "Preparing cloud runtime"],
+      checking_drive_broker: ["正在建立网盘访问通道", "Connecting Drive access channel"],
+      drive_broker_reachable: ["网盘访问通道已就绪", "Drive access channel ready"],
+      booting: ["云端环境已启动", "Runtime started"],
+      worker_started: ["云端环境已启动", "Runtime started"],
+      checking_gpu_and_tools: ["正在检查硬件并准备工具", "Checking hardware and tools"],
+      mounting_drive: ["正在挂载 Google Drive 目录", "Connecting Google Drive folders"],
+      installing_comfy: ["正在安装 ComfyUI 与依赖", "Installing ComfyUI and dependencies"],
+      restoring_comfyui: ["正在安装 ComfyUI 与依赖", "Installing ComfyUI and dependencies"],
+      caching_required_models: ["正在预热核心模型到本地高速盘", "Caching core models to local SSD"],
+      starting_comfy: ["正在启动 ComfyUI 并自检节点", "Starting ComfyUI and checking nodes"],
+      starting_and_verifying_comfyui: ["正在启动 ComfyUI 并自检节点", "Starting ComfyUI and checking nodes"],
+      checking_authenticated_tunnel: ["正在等待安全访问通道就绪，马上就好～", "Waiting for secure tunnel to go live..."],
+      waiting_public_tunnel: ["正在等待安全访问通道就绪，马上就好～", "Waiting for secure tunnel to go live..."],
+      ready: ["已准备就绪", "Ready to use"],
+      stop_requested: ["正在保存并关机", "Stopping instance"],
+      stop_requested_during_allocation: ["正在取消开卡并释放", "Canceling allocation"],
+      draining_drive_writes: ["正在同步网盘缓存", "Syncing pending Drive writes"],
+      drive_flush_confirmed: ["网盘文件已全部写回", "All Drive writes saved"],
+      drive_flush_unconfirmed: ["已优先释放，请检查最新输出", "Released promptly; check Drive outputs"],
+      release_confirmed: ["实例已安全释放", "Instance released"],
+      release_unconfirmed: ["正在确认释放", "Waiting for release confirmation"],
+      colab_assignment_ended: ["云端会话已结束", "Cloud session ended"],
+      preflight_failed: ["网盘目录检查未通过", "Drive folder check failed"],
+      compute_units_required: ["GPU 模式需要 Colab 算力余额大于 0", "Positive Colab compute units required for GPU mode"],
+      startup_timeout: ["部署超时，已自动释放", "Setup timed out; instance released"],
+      worker_failed: ["云端部署遇到一点问题", "Runtime setup encountered an error"],
+      worker_health_lost: ["云端实例断开，已自动释放", "Runtime connection lost; released automatically"],
+      controller_restarted: ["服务重启，正在回收旧实例", "Controller restarted; cleaning up"],
+      controller_shutdown: ["服务关闭，正在回收实例", "Controller shutting down"],
+    };
+    if (!code) return tr("等待启动", "Ready to launch");
+    const pair = map[code];
+    return pair ? tr(pair[0], pair[1]) : code;
+  }
+
+  function eventTitle(ev) {
+    const map = {
+      session_queued: ["已提交启动任务", "Launch queued"],
+      session_allocating: ["申请云端实例", "Allocating runtime"],
+      session_booting: ["部署运行环境", "Setting up runtime"],
+      session_running: ["实例已就绪", "Instance ready"],
+      session_stopping: ["正在停止实例", "Stopping instance"],
+      session_release_pending: ["等待释放确认", "Releasing instance"],
+      session_stopped: ["实例已安全释放", "Instance released"],
+      session_failed: ["启动未完成", "Launch failed"],
+      download_queued: ["已开始下载模型", "Download started"],
+      download_succeeded: ["模型已保存到网盘", "Download completed"],
+      download_failed: ["模型下载未完成", "Download failed"],
+      feedback: ["已发送反馈", "Feedback sent"],
+      monitor_internal_error: ["后台巡检波动", "Background check notice"],
+    };
+    const pair = map[ev];
+    return pair ? tr(pair[0], pair[1]) : (ev || tr("系统动态", "Activity"));
+  }
+
+  function isSoftTunnelWait(text) {
+    const lower = String(text || "").toLowerCase();
+    return lower.includes("public comfyui tunnel")
+      || lower.includes("checking_authenticated_tunnel")
+      || lower.includes("waiting_public_tunnel")
+      || lower.includes("retrying_allocation");
+  }
+
+  function friendlyError(code, rawMessage) {
+    const raw = String(rawMessage || "").trim();
+    const norm = String(code || "").trim().toLowerCase();
+    if (isSoftTunnelWait(raw) || norm === "checking_authenticated_tunnel" || norm === "waiting_public_tunnel") {
+      return tr("正在等待安全访问通道就绪，马上就好～", "Waiting for secure public tunnel to go live...");
+    }
+    if (norm === "retrying_allocation") {
+      return tr("Colab 暂时繁忙（503），正在自动重试开卡…", "Colab is busy (503). Automatically retrying...");
+    }
+    const byCode = {
+      unauthorized: ["配对令牌不太对哦，请到设置页重新填写～", "Invalid or expired pairing token. Check Settings."],
+      google_auth_required: ["请先在设置页完成 Google Drive 与 Colab 授权～", "Please authorize Google Drive and Colab in Settings first."],
+      mappings_incomplete: ["网盘目录尚未配齐，请先配置可写的 logs 目录～", "Folder mappings are incomplete. Configure a writable logs folder first."],
+      preflight_required: ["上次自检已过期，可直接启动或重新检查～", "Drive check expired. Run Check again or launch directly."],
+      preflight_failed: ["网盘目录或权限有变化，请到网盘目录页检查～", "Drive folder check failed. Verify permissions."],
+      session_active: ["请先停止运行中的实例再修改此配置～", "Stop active instances before changing this setting."],
+      too_many_sessions: ["同时运行的实例数量已达上限～", "Maximum concurrent instances reached."],
+      cpu_mode_no_canvas: ["无卡下载模式（CPU）仅用于高速下载模型，不运行 ComfyUI 画布～", "CPU Download Mode does not run a ComfyUI canvas."],
+      compute_units_required: ["GPU 模式需要 Colab 余额大于 0；下载模型可选「CPU 无卡模式」～", "GPU mode requires positive Colab compute units. You can still use CPU Download Mode."],
+      colab_capacity: ["Colab 该型号显卡当前名额紧张，请稍后再试或换一款～", "This runtime is currently unavailable on Colab. Try again later or pick another tier."],
+      colab_allocation_503: ["已多次自动重试开卡，Colab 暂时仍繁忙，请稍后再试～", "Colab could not allocate the runtime after retries. Please try again shortly."],
+      colab_allocation_http: ["已多次自动重试开卡，Colab 暂时仍繁忙，请稍后再试～", "Colab could not allocate the runtime after retries. Please try again shortly."],
+      colab_allocation_timeout: ["申请实例响应超时，系统会自动核对防止漏释放～", "Allocation timed out. Verifying account status."],
+      colab_allocation_connection: ["连接 Google Colab 网络波动，请重试～", "Network error while contacting Colab. Please retry."],
+      colab_usage_unavailable: ["暂时查不到 Colab 余额，请稍后再试～", "Could not check Colab balance. Please retry."],
+      worker_not_running: ["所选实例尚未运行就绪～", "The selected instance is not running yet."],
+      worker_busy: ["当前实例正在处理上一个下载任务～", "Another download is currently running on this instance."],
+      download_mapping_required: ["请先为该模型分类绑定可写的网盘目录～", "Configure a writable Drive folder for this model category first."],
+      invalid_source: ["模型链接格式有误，请粘贴 Civitai、Hugging Face 或 HTTPS 链接～", raw || "Please check the model link format."],
+      validation_error: ["输入内容格式有误，请检查后再试～", "Please check your inputs and try again."],
+    };
+    if (norm && byCode[norm]) return tr(byCode[norm][0], byCode[norm][1]);
+    if (!raw) return tr("操作未能完成，请点击日志查看详情～", "Request failed. Open Logs for details.");
+    if (isEn()) return raw;
+    const lower = raw.toLowerCase();
+    if (lower.includes("already exists")) return "网盘里已经有同名文件啦，换个文件名就不会覆盖旧模型～";
+    if (lower.includes("sha-256") || lower.includes("hash mismatch")) return "文件校验码不一致，为保证安全已取消～";
+    if (lower.includes("civitai") && lower.includes("401")) return "Civitai 需要有效的 API Key 才能下载此模型～";
+    if (lower.includes("timeout") || lower.includes("timed out") || lower.includes("abort")) return "网络请求超时，请稍后刷新状态确认～";
+    if (lower.includes("connection") || lower.includes("failed to fetch") || lower.includes("networkerror")) return "暂时连不上控制端，请检查网络或 Tailscale 状态～";
+    if (/[\u4e00-\u9fff]{2,}/.test(raw)) return raw;
+    return "操作未能完成，请点击日志记录查看完整详情～";
+  }
+
+  function categoryLabel(kind) {
+    const map = {
+      logs: ["日志归档 (logs · 必填)", "Logs Archive (logs · required)"],
+      bundle: ["ComfyUI 镜像包 (bundle)", "ComfyUI Bundle (bundle)"],
+      workflows: ["工作流 (workflows)", "Workflows (workflows)"],
+      input: ["输入素材 (input)", "Input (input)"],
+      output: ["成品输出 (output)", "Output (output)"],
+      diffusion_models: ["扩散大模型 (diffusion_models)", "Diffusion Models (diffusion_models)"],
+      loras: ["LoRA 模型 (loras)", "LoRAs (loras)"],
+      text_encoders: ["文本编码器 (text_encoders)", "Text Encoders (text_encoders)"],
+      vae: ["VAE 模型 (vae)", "VAE (vae)"],
+      upscale_models: ["放大模型 (upscale_models)", "Upscale Models (upscale_models)"],
+      ultralytics: ["Ultralytics 检测器 (ultralytics)", "Ultralytics Detectors (ultralytics)"],
+      ultralytics_bbox: ["目标检测器 (ultralytics_bbox)", "BBox Detectors (ultralytics_bbox)"],
+      controlnet: ["ControlNet (controlnet)", "ControlNet (controlnet)"],
+      checkpoints: ["Checkpoints (checkpoints)", "Checkpoints (checkpoints)"],
+    };
+    const pair = map[kind];
+    return pair ? tr(pair[0], pair[1]) : kind;
+  }
+
+  function gpuSubtitle(gpu) {
+    const map = {
+      CPU: ["无卡下载", "Downloads"],
+      G4: ["RTX PRO", "RTX PRO"],
+      H100: ["旗舰显存", "Flagship"],
+      A100: ["高算力", "High Perf"],
+      L4: ["均衡推荐", "Balanced"],
+      T4: ["入门轻量", "Entry"],
+    };
+    const pair = map[gpu];
+    return pair ? tr(pair[0], pair[1]) : gpu;
+  }
+
+  function displayGpuLabel(sess) {
+    if (isCpuMode(sess)) return tr("CPU（无卡下载模式）", "CPU (Download Mode)");
+    if (sess.gpu_name) return sess.gpu_name;
+    if (sess.gpu) return isEn() ? `${sess.gpu} (pending)` : `${sess.gpu}（分配中）`;
+    return tr("未启动", "Not started");
+  }
+
+  function inspectDownloadLink(rawInput) {
+    const text = String(rawInput || "").trim();
+    if (!text) return { source: "auto", badge: "", needsCivitaiKey: false, valid: false };
+    if (/^\d{3,}$/.test(text)) {
+      return {
+        source: "civitai",
+        badge: tr(`已识别：Civitai 版本 #${text}`, `Detected: Civitai Version #${text}`),
+        needsCivitaiKey: true,
+        valid: true,
+      };
+    }
+    let url;
+    try { url = new URL(text); } catch {
+      return {
+        source: "auto",
+        badge: tr("请粘贴有效的 https:// 链接（或 Civitai 版本数字 ID）", "Paste a valid https:// link or Civitai version ID"),
+        needsCivitaiKey: false,
+        valid: false,
+      };
+    }
+    if (url.protocol !== "https:") {
+      return { source: "auto", badge: tr("仅支持 https:// 安全链接", "Only https:// links are supported"), needsCivitaiKey: false, valid: false };
+    }
+    const host = url.hostname.toLowerCase();
+    if (["civitai.com", "www.civitai.com", "civitai.red", "www.civitai.red"].includes(host)) {
+      const mDl = url.pathname.match(/\/api\/download\/models\/(\d+)/i);
+      if (mDl) return { source: "civitai", badge: tr(`已识别：Civitai 下载链接 · 版本 #${mDl[1]}`, `Detected: Civitai Download · Version #${mDl[1]}`), needsCivitaiKey: true, valid: true };
+      const vq = url.searchParams.get("modelVersionId");
+      if (vq && /^\d+$/.test(vq)) return { source: "civitai", badge: tr(`已识别：Civitai 模型 · 版本 #${vq}`, `Detected: Civitai Model · Version #${vq}`), needsCivitaiKey: true, valid: true };
+      const mMod = url.pathname.match(/\/models\/(\d+)/i);
+      if (mMod) return { source: "civitai", badge: tr(`已识别：Civitai 模型 #${mMod[1]}（自动选最新版）`, `Detected: Civitai Model #${mMod[1]} (latest version)`), needsCivitaiKey: true, valid: true };
+      return { source: "civitai", badge: tr("请粘贴 Civitai 模型页或下载链接", "Paste a Civitai model page or download URL"), needsCivitaiKey: true, valid: false };
+    }
+    if (host === "huggingface.co" || host === "www.huggingface.co") {
+      const mHf = decodeURIComponent(url.pathname).match(/^\/([^/]+\/[^/]+)\/(?:blob|resolve|raw)\/([^/]+)\/(.+)$/i);
+      if (mHf) return { source: "huggingface", badge: tr(`已识别：Hugging Face · ${mHf[1]}`, `Detected: Hugging Face · ${mHf[1]}`), needsCivitaiKey: false, valid: true };
+      return { source: "huggingface", badge: tr("请粘贴 Hugging Face 具体文件链接（含 /blob/ 或 /resolve/）", "Paste a Hugging Face file URL (/blob/ or /resolve/)"), needsCivitaiKey: false, valid: false };
+    }
+    return { source: "direct", badge: tr(`已识别：HTTPS 直链 (${host})`, `Detected: Direct HTTPS (${host})`), needsCivitaiKey: false, valid: true };
   }
 
   function formatBytes(bytes) {
@@ -266,12 +696,24 @@
     return `${r}s`;
   }
 
-  function detailZh(code) {
-    return DETAIL_LABELS[code] || code || "等待指令";
+  function clampInt(value, min, max, fallback) {
+    const n = Number.parseInt(value, 10);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
   }
 
-  function categoryZh(kind) {
-    return CATEGORY_LABELS[kind] || kind;
+  function isValidRelativePath(value) {
+    const trimmed = String(value || "").trim();
+    if (!trimmed) return true;
+    if (trimmed.length > 700 || /[\\:$\r\n\0]/.test(trimmed)) return false;
+    return trimmed.split("/").every((seg) => seg && seg !== "." && seg !== ".." && seg === seg.trim());
+  }
+
+  function completeModelFilename(value, format) {
+    const name = String(value || "").trim();
+    if (!name || !format) return name;
+    const lower = name.toLowerCase();
+    if (WEIGHT_SUFFIXES.some((ext) => lower.endsWith(ext))) return name;
+    return `${name}.${format}`;
   }
 
   function krea2Preset(rootId) {
@@ -305,81 +747,6 @@
     };
   }
 
-  // ==================== Application State ====================
-
-  const state = {
-    theme: localStorage.getItem("easycolab_theme") === "peach-souffle" ? "peach-souffle" : "obsidian-luxe",
-    section: "dashboard",
-    serverOrigin: localStorage.getItem("easycolab_server_origin") || defaultOrigin(),
-    token: sessionStorage.getItem("easycolab_pairing_token") || "",
-    rememberInSession: true,
-    isConnected: false,
-    isDisconnected: false,
-    connectionError: "",
-    rttMs: null,
-
-    capabilities: {
-      gpu_choices: ["T4", "L4", "G4", "A100", "H100"],
-      model_categories: [
-        "animatediff_models", "audio_encoders", "checkpoints", "classifiers", "clip", "clip_vision",
-        "configs", "controlnet", "diffusion_models", "embeddings", "gligen", "hypernetworks",
-        "ipadapter", "latent_upscale_models", "loras", "model_patches", "photomaker", "pulid",
-        "sam", "sams", "style_models", "text_encoders", "ultralytics", "ultralytics_bbox",
-        "ultralytics_segm", "unet", "upscale_models", "vae", "vae_approx",
-      ],
-      download_sources: ["direct", "huggingface", "civitai"],
-    },
-
-    snapshot: {
-      session: {
-        phase: "idle",
-        progress: 0,
-        idle_minutes: 30,
-        max_runtime_minutes: 240,
-        mounts: [],
-        tasks: {},
-        workbench_available: false,
-      },
-      google: { drive: null, colab: null },
-      usage: { balance: null, units_per_hour: null, active_assignments: 0, stale: false },
-      secrets_configured: { civitai_key: false, huggingface_token: false },
-      mappings: { folders: {}, required_nodes: [], required_models: {} },
-      archive_pending: 0,
-    },
-
-    selectedGpu: "L4",
-    highMemory: false,
-    idleMinutes: 30,
-    maxRuntimeMinutes: 240,
-    preflight: null,
-
-    workbench: null,
-    wbMaskUrl: true,
-    wbMaskPass: true,
-
-    mappingsDraft: { folders: {}, bundle_sha256: "", requirements_sha256: "", required_nodes: [], required_models: {} },
-    mappingsDirty: false,
-
-    driveStack: [{ id: "root", name: "我的云端硬盘" }],
-    driveItems: [],
-    driveNextPage: null,
-    driveError: "",
-
-    downloadSource: "civitai",
-
-    loginFlow: null, // { id, step, driveUrl, colabUrl }
-    events: [],
-    logsClearedBefore: localStorage.getItem("xicolab_logs_cleared_before") || "",
-    eventsLimit: 70,
-    activeRawLogText: "",
-    archiveReceipts: [],
-
-    pollTimer: null,
-    loginPollTimer: null,
-    archivePollTimer: null,
-    toastTimer: null,
-  };
-
   // ==================== API Layer ====================
 
   class ApiError extends Error {
@@ -392,22 +759,12 @@
 
   async function apiFetch(method, path, body) {
     if (!state.token || !TOKEN_REGEX.test(state.token)) {
-      throw new ApiError(0, "not_configured", "请先填写有效的控制端配对令牌");
+      throw new ApiError(0, "not_configured", tr("请先输入配对令牌", "Please enter your pairing token."));
     }
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 70000);
-    const headers = {
-      Accept: "application/json",
-      Authorization: `Bearer ${state.token}`,
-    };
-    const init = {
-      method,
-      headers,
-      credentials: "omit",
-      redirect: "error",
-      cache: "no-store",
-      signal: controller.signal,
-    };
+    const headers = { Accept: "application/json", Authorization: `Bearer ${state.token}` };
+    const init = { method, headers, credentials: "omit", redirect: "error", cache: "no-store", signal: controller.signal };
     if (body !== undefined && body !== null) {
       headers["Content-Type"] = "application/json";
       init.body = JSON.stringify(body);
@@ -415,25 +772,13 @@
     try {
       const resp = await fetch(state.serverOrigin + path, init);
       let data = {};
-      try {
-        data = await resp.json();
-      } catch {
-        data = {};
-      }
-      if (!resp.ok) {
-        throw new ApiError(
-          resp.status,
-          data.code || "http_error",
-          data.message || `控制端返回 HTTP ${resp.status}`,
-        );
-      }
+      try { data = await resp.json(); } catch { data = {}; }
+      if (!resp.ok) throw new ApiError(resp.status, data.code || "http_error", data.message || `HTTP ${resp.status}`);
       return data;
     } catch (err) {
       if (err instanceof ApiError) throw err;
-      if (err && err.name === "AbortError") {
-        throw new Error("请求超时（不自动重试，请先刷新状态确认是否已受理）");
-      }
-      throw new Error(err && err.message ? err.message : "无法连接到控制端服务");
+      if (err && err.name === "AbortError") throw new Error("timeout");
+      throw new Error(err && err.message ? err.message : "connection failed");
     } finally {
       clearTimeout(timeoutId);
     }
@@ -446,15 +791,11 @@
   }
 
   function formatApiError(err) {
-    if (err instanceof ApiError) {
-      return friendlyErrorZh(err.code, err.message);
-    }
-    return friendlyErrorZh(null, err && err.message ? err.message : "");
+    if (err instanceof ApiError) return friendlyError(err.code, err.message);
+    return friendlyError(null, err && err.message ? err.message : "");
   }
 
-  // ==================== Helpers ====================
-
-  const $ = (id) => document.getElementById(id);
+  // ==================== DOM Helpers ====================
 
   function showToast(msg, isError = false) {
     const banner = $("toast-banner");
@@ -483,31 +824,411 @@
   function applyTheme(theme) {
     state.theme = theme === "peach-souffle" ? "peach-souffle" : "obsidian-luxe";
     document.documentElement.dataset.theme = state.theme;
-    localStorage.setItem("easycolab_theme", state.theme);
+    localStorage.setItem("xicolab_theme", state.theme);
     document.querySelectorAll("[data-theme-set]").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.themeSet === state.theme);
     });
     renderTopHeader();
   }
 
+  function applyLanguage(lang) {
+    state.lang = lang === "en" ? "en" : "zh";
+    document.documentElement.lang = isEn() ? "en" : "zh-CN";
+    localStorage.setItem("xicolab_lang", state.lang);
+    document.querySelectorAll("[data-lang-set]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.langSet === state.lang);
+    });
+    document.querySelectorAll("[data-i18n]").forEach((node) => {
+      node.textContent = msgKey(node.dataset.i18n);
+    });
+    document.querySelectorAll("[data-i18n-placeholder]").forEach((node) => {
+      node.setAttribute("placeholder", msgKey(node.dataset.i18nPlaceholder));
+    });
+    if (state.driveStack.length > 0 && state.driveStack[0].id === "root") {
+      state.driveStack[0].name = tr("我的云端硬盘", "My Drive");
+    }
+    renderAll();
+  }
+
   function switchSection(section) {
     state.section = section;
-    document.querySelectorAll(".view-section").forEach((s) => {
-      s.classList.toggle("active", s.id === `view-${section}`);
-    });
-    document.querySelectorAll("[data-nav]").forEach((b) => {
-      b.classList.toggle("active", b.dataset.nav === section);
-    });
+    document.querySelectorAll(".view-section").forEach((s) => s.classList.toggle("active", s.id === `view-${section}`));
+    document.querySelectorAll("[data-nav]").forEach((b) => b.classList.toggle("active", b.dataset.nav === section));
     renderTopHeader();
-
-    if (section === "workbench" && state.snapshot.session.workbench_available && !state.workbench) {
+    const cur = activeSession();
+    if (section === "workbench" && cur.workbench_available && !state.workbench) {
       loadWorkbench();
     } else if (section === "logs" && state.token) {
-      refreshEvents();
+      refreshEvents(true);
     } else if (section === "mappings" && state.token && state.driveItems.length === 0 && state.snapshot.google.drive) {
       browseDrive("root", null, true);
     }
   }
+
+  function selectSession(sessionId) {
+    const list = state.snapshot.sessions || [];
+    if (!list.some((s) => s.id === sessionId)) return;
+    state.selectedSessionId = sessionId;
+    const cur = activeSession();
+    $("running-idle-slider").value = String(clampInt(cur.idle_minutes, 5, 120, 30));
+    syncWorkbenchForActive();
+    renderAll();
+  }
+
+  function syncWorkbenchForActive() {
+    const cur = activeSession();
+    const wbOk = Boolean(cur.workbench_available && cur.phase === "running");
+    if (!wbOk || (state.workbench && cur.workbench_url && state.workbench.url !== cur.workbench_url)) {
+      state.workbench = null;
+      state.wbLoadedUrl = "";
+      const frame = $("wb-canvas-frame");
+      if (frame && frame.src) frame.removeAttribute("src");
+    }
+    if (state.section === "workbench" && wbOk && !state.workbench) {
+      loadWorkbench();
+    }
+  }
+
+  // ==================== Networking Flows ====================
+
+  async function connectAndSync(notify = true) {
+    if (!state.token) return;
+    try {
+      state.rttMs = await measurePingMs();
+      const [caps, snap] = await Promise.all([apiFetch("GET", "/v1/capabilities"), apiFetch("GET", "/v1/state")]);
+      state.capabilities = caps;
+      applySnapshot(snap, false);
+      state.isConnected = true;
+      state.isDisconnected = false;
+      state.connectionError = "";
+      if (!(state.capabilities.gpu_choices || []).includes(state.selectedGpu)) {
+        state.selectedGpu = state.capabilities.gpu_choices.includes("L4") ? "L4" : (state.capabilities.gpu_choices[0] || "L4");
+      }
+      const cur = activeSession();
+      state.idleMinutes = clampInt(cur.idle_minutes, 5, 120, 30);
+      state.maxRuntimeMinutes = clampInt(cur.max_runtime_minutes, 20, 720, 240);
+      $("slider-idle").value = String(state.idleMinutes);
+      $("slider-max-runtime").value = String(state.maxRuntimeMinutes);
+      $("running-idle-slider").value = String(state.idleMinutes);
+      renderAll();
+      refreshEvents(true);
+      if (notify) showToast(tr(`已连接 · ${state.rttMs} ms`, `Connected · ${state.rttMs} ms`));
+      scheduleNextPoll();
+    } catch (err) {
+      handleConnectionError(err, notify);
+    }
+  }
+
+  async function refreshState(silent = false) {
+    if (!state.token) return;
+    try {
+      const prev = activeSession();
+      try { state.rttMs = await measurePingMs(); } catch {}
+      const snap = await apiFetch("GET", "/v1/state");
+      applySnapshot(snap, true, prev);
+      state.isConnected = true;
+      state.isDisconnected = false;
+      state.connectionError = "";
+      renderAll();
+      if (!silent) showToast(tr("状态已刷新", "Status updated."));
+    } catch (err) {
+      handleConnectionError(err, !silent);
+    }
+  }
+
+  function applySnapshot(snap, notifyReady, prevActive = null) {
+    const normalized = {
+      ...snap,
+      sessions: Array.isArray(snap.sessions) ? snap.sessions : (snap.session && snap.session.id ? [snap.session] : []),
+    };
+    state.snapshot = normalized;
+    if (!state.selectedSessionId || !normalized.sessions.some((s) => s.id === state.selectedSessionId)) {
+      state.selectedSessionId = (normalized.sessions[0] && normalized.sessions[0].id) || (normalized.session && normalized.session.id) || null;
+    }
+    if (!state.mappingsDirty) {
+      state.mappingsDraft = cloneMappings(normalized.mappings);
+      syncMappingInputsFromDraft();
+    }
+    syncWorkbenchForActive();
+    const cur = activeSession();
+    if (notifyReady && prevActive && prevActive.id === cur.id && prevActive.phase !== "running" && cur.phase === "running") {
+      showToast(isCpuMode(cur)
+        ? tr("无卡下载模式已就绪，可以开始下载模型啦～", "CPU Download Mode is ready!")
+        : tr("ComfyUI 画布已就绪，可以开始创作啦～", "ComfyUI Canvas is ready!"));
+    }
+  }
+
+  function handleConnectionError(err, notify) {
+    const msg = formatApiError(err);
+    state.isDisconnected = true;
+    state.connectionError = msg;
+    renderAll();
+    if (notify) showToast(msg, true);
+  }
+
+  function scheduleNextPoll() {
+    clearTimeout(state.pollTimer);
+    if (!state.token) return;
+    const anyRunningDl = (state.snapshot.sessions || []).some((s) => Object.values(s.tasks || {}).some((t) => t.state === "running"));
+    const delayMs = hasAnyActiveSession() || anyRunningDl ? 3500 : 15000;
+    state.pollTimer = setTimeout(async () => {
+      if (!state.token) return;
+      try {
+        const prev = activeSession();
+        const snap = await apiFetch("GET", "/v1/state");
+        applySnapshot(snap, true, prev);
+        state.isConnected = true;
+        state.isDisconnected = false;
+        state.connectionError = "";
+        renderAll();
+      } catch (err) {
+        handleConnectionError(err, false);
+      } finally {
+        scheduleNextPoll();
+      }
+    }, delayMs);
+  }
+
+  async function refreshUsage() {
+    try {
+      state.snapshot.usage = await apiFetch("GET", "/v1/usage");
+      renderAll();
+      showToast(tr("余额已刷新", "Balance refreshed."));
+    } catch (err) {
+      showToast(formatApiError(err), true);
+    }
+  }
+
+  async function refreshEvents(silent = false) {
+    if (!state.token) return;
+    try {
+      const data = await apiFetch("GET", `/v1/events?limit=${state.eventsLimit}`);
+      state.events = Array.isArray(data.items) ? data.items : [];
+      renderEvents();
+      if (!silent) showToast(tr("日志已刷新", "Logs updated."));
+    } catch (err) {
+      if (!silent) showToast(formatApiError(err), true);
+    }
+  }
+
+  async function runPreflight() {
+    if (state.mappingsDirty) {
+      showToast(tr("请先保存目录配置", "Save folder mappings first."), true);
+      return;
+    }
+    try {
+      state.preflight = await apiFetch("POST", "/v1/preflight");
+      renderAll();
+      if (state.preflight.ok) showToast(tr("网盘目录检查通过！", "Drive check passed!"));
+      else showToast(tr(`发现 ${Object.keys(state.preflight.errors || {}).length} 处目录问题`, `Found ${Object.keys(state.preflight.errors || {}).length} issue(s).`), true);
+    } catch (err) {
+      showToast(formatApiError(err), true);
+    }
+  }
+
+  async function startSession() {
+    if (!canLaunchSession()) {
+      showToast(tr("同时运行的实例数量已达上限", "Max concurrent instances reached."), true);
+      return;
+    }
+    try {
+      const payload = {
+        gpu: state.selectedGpu,
+        high_memory: state.highMemory,
+        idle_minutes: state.idleMinutes,
+        max_runtime_minutes: state.maxRuntimeMinutes,
+      };
+      if (isPreflightValid()) payload.preflight_id = state.preflight.id;
+      const created = await apiFetch("POST", "/v1/session/start", payload);
+      state.snapshot.sessions = [created, ...(state.snapshot.sessions || []).filter((s) => s.id !== created.id)];
+      state.snapshot.session = created;
+      state.selectedSessionId = created.id;
+      state.preflight = null;
+      renderAll();
+      showToast(state.selectedGpu === "CPU"
+        ? tr("正在启动无卡下载实例（CPU）…", "Launching CPU Download Mode...")
+        : tr(`正在启动 ${state.selectedGpu} 实例…`, `Launching ${state.selectedGpu} instance...`));
+      scheduleNextPoll();
+    } catch (err) {
+      showToast(formatApiError(err), true);
+      await refreshState(true);
+    }
+  }
+
+  async function stopSession(sessionId = null) {
+    const sid = sessionId || activeSession().id;
+    if (!sid) return;
+    try {
+      const updated = await apiFetch("POST", `/v1/sessions/${encodeURIComponent(sid)}/stop`);
+      state.snapshot.sessions = (state.snapshot.sessions || []).map((s) => (s.id === updated.id ? updated : s));
+      state.snapshot.session = updated;
+      if (sid === activeSession().id) {
+        state.workbench = null;
+        state.wbLoadedUrl = "";
+        exitCanvasFullscreen();
+      }
+      renderAll();
+      showToast(tr("正在停止并释放实例…", "Stopping and releasing instance..."));
+      scheduleNextPoll();
+    } catch (err) {
+      showToast(formatApiError(err), true);
+      await refreshState(true);
+    }
+  }
+
+  async function dismissSession(sessionId) {
+    try {
+      await apiFetch("DELETE", `/v1/sessions/${encodeURIComponent(sessionId)}`);
+      state.snapshot.sessions = (state.snapshot.sessions || []).filter((s) => s.id !== sessionId);
+      if (state.selectedSessionId === sessionId) {
+        state.selectedSessionId = (state.snapshot.sessions[0] && state.snapshot.sessions[0].id) || null;
+      }
+      renderAll();
+    } catch (err) {
+      showToast(formatApiError(err), true);
+    }
+  }
+
+  async function applyRunningIdle() {
+    const cur = activeSession();
+    if (!cur.id || cur.phase !== "running") return;
+    const minutes = clampInt($("running-idle-slider").value, 5, 120, 30);
+    try {
+      const updated = await apiFetch("PUT", `/v1/sessions/${encodeURIComponent(cur.id)}/idle`, { minutes });
+      state.snapshot.sessions = (state.snapshot.sessions || []).map((s) => (s.id === updated.id ? updated : s));
+      renderAll();
+      showToast(tr(`空闲自动关机已更新为 ${updated.idle_minutes} 分钟`, `Auto-stop updated to ${updated.idle_minutes} min.`));
+    } catch (err) {
+      showToast(formatApiError(err), true);
+    }
+  }
+
+  async function loadWorkbench() {
+    const cur = activeSession();
+    if (!cur.id || !cur.workbench_available || cur.phase !== "running") return;
+    try {
+      const wb = await apiFetch("GET", `/v1/sessions/${encodeURIComponent(cur.id)}/workbench`);
+      const parsed = new URL(wb.url);
+      if (parsed.protocol !== "https:" || !/^[a-z0-9-]+\.trycloudflare\.com$/.test(parsed.hostname)) {
+        throw new Error("Invalid workbench URL");
+      }
+      state.workbench = wb;
+      renderWorkbench();
+    } catch (err) {
+      showToast(formatApiError(err), true);
+    }
+  }
+
+  function enterCanvasFullscreen() {
+    const wrap = $("wb-canvas-wrap");
+    if (!wrap) return;
+    state.wbFullscreen = true;
+    wrap.classList.add("canvas-fullscreen-mode");
+    $("btn-wb-exit-fullscreen").classList.remove("hidden");
+    if (wrap.requestFullscreen) {
+      wrap.requestFullscreen().catch(() => {});
+    }
+  }
+
+  function exitCanvasFullscreen() {
+    const wrap = $("wb-canvas-wrap");
+    state.wbFullscreen = false;
+    if (wrap) wrap.classList.remove("canvas-fullscreen-mode");
+    const exitBtn = $("btn-wb-exit-fullscreen");
+    if (exitBtn) exitBtn.classList.add("hidden");
+    if (document.fullscreenElement && document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    }
+  }
+
+  // ==================== Simplified 1-Paste Download ====================
+
+  async function submitDownload() {
+    const cur = activeSession();
+    if (!cur.id || cur.phase !== "running") {
+      showToast(tr("请先启动一台运行中的实例（推荐 CPU 无卡模式）", "Start an instance first (CPU mode recommended)."), true);
+      return;
+    }
+    if (Object.values(cur.tasks || {}).some((t) => t.state === "running")) {
+      showToast(tr("当前实例正在下载中，完成后可提交下一个", "A download is already running on this instance."), true);
+      return;
+    }
+    const rawUrl = $("dl-url-input").value.trim();
+    const parsed = inspectDownloadLink(rawUrl);
+    if (!parsed.valid) {
+      showToast(parsed.badge || tr("请先粘贴模型链接", "Please paste a model link."), true);
+      return;
+    }
+    const target = $("dl-target").value.trim();
+    if (!target) {
+      showToast(tr("请选择保存分类", "Select a category."), true);
+      return;
+    }
+    const fmt = $("dl-format").value.trim();
+    const filename = completeModelFilename($("dl-filename").value, fmt);
+    if (filename && !FILENAME_REGEX.test(filename)) {
+      showToast(tr("自定义文件名格式不正确", "Invalid custom filename."), true);
+      return;
+    }
+    const sha256 = $("dl-sha256").value.trim();
+    if (sha256 && !SHA256_REGEX.test(sha256)) {
+      showToast(tr("SHA-256 须为 64 位十六进制字符", "SHA-256 must be 64 hex characters."), true);
+      return;
+    }
+    const fileIdRaw = $("dl-file-id").value.trim();
+    const payload = { source: "auto", target, url: rawUrl };
+    if (filename) payload.filename = filename;
+    if (fmt) payload.file_format = fmt;
+    if (sha256) payload.sha256 = sha256.toLowerCase();
+    if (fileIdRaw) {
+      const fid = Number.parseInt(fileIdRaw, 10);
+      if (!Number.isInteger(fid) || fid <= 0) {
+        showToast(tr("Civitai 文件 ID 须为正整数", "File ID must be a positive number."), true);
+        return;
+      }
+      payload.file_id = fid;
+    }
+    try {
+      await apiFetch("POST", `/v1/sessions/${encodeURIComponent(cur.id)}/downloads`, payload);
+      $("dl-url-input").value = "";
+      $("dl-filename").value = "";
+      $("dl-file-id").value = "";
+      $("dl-sha256").value = "";
+      updateDownloadLinkPreview();
+      showToast(tr("下载任务已开始，云端正在直写网盘…", "Download started! Streaming straight to Drive..."));
+      await refreshState(true);
+    } catch (err) {
+      showToast(formatApiError(err), true);
+      await refreshState(true);
+    }
+  }
+
+  function updateDownloadLinkPreview() {
+    const raw = $("dl-url-input").value;
+    const parsed = inspectDownloadLink(raw);
+    const badge = $("dl-detected-badge");
+    if (parsed.badge) {
+      badge.textContent = parsed.badge;
+      badge.className = `notice-banner ${parsed.valid ? "notice-success" : "notice-warning"}`;
+    } else {
+      badge.className = "notice-banner hidden";
+    }
+    const needKey = parsed.needsCivitaiKey && !state.snapshot.secrets_configured.civitai_key;
+    $("dl-quick-civitai-wrap").classList.toggle("hidden", !needKey);
+
+    const cur = activeSession();
+    const isRunning = cur.phase === "running";
+    const hasRunning = Object.values(cur.tasks || {}).some((t) => t.state === "running");
+    const btn = $("btn-submit-download");
+    btn.disabled = !isRunning || hasRunning || !parsed.valid;
+    btn.textContent = hasRunning
+      ? tr("当前实例正在下载中…", "Download in progress...")
+      : isRunning
+        ? tr(`一键下载到网盘 (${cur.gpu || "实例"})`, `Download to Drive (${cur.gpu || "Instance"})`)
+        : tr("请先启动一台实例（推荐 CPU 无卡模式）", "Start an instance first (CPU mode recommended)");
+  }
+
+  // ==================== Mappings, Drive, OAuth, Secrets, Feedback ====================
 
   function cloneMappings(src) {
     const folders = {};
@@ -539,31 +1260,24 @@
   function writableModelTargets() {
     const modelSet = new Set(state.capabilities.model_categories || []);
     if (state.preflight && state.preflight.folders) {
-      const fromPf = Object.entries(state.preflight.folders)
-        .filter(([k, info]) => modelSet.has(k) && info.writable)
-        .map(([k]) => k)
-        .sort();
+      const fromPf = Object.entries(state.preflight.folders).filter(([k, info]) => modelSet.has(k) && info.writable).map(([k]) => k).sort();
       if (fromPf.length) return fromPf;
     }
-    const mounts = (state.snapshot.session.mounts || []).filter((k) => modelSet.has(k)).sort();
+    const mounts = (activeSession().mounts || []).filter((k) => modelSet.has(k)).sort();
     if (mounts.length) return mounts;
-    const mapped = Object.keys((state.snapshot.mappings && state.snapshot.mappings.folders) || {})
-      .filter((k) => modelSet.has(k))
-      .sort();
+    const mapped = Object.keys((state.snapshot.mappings && state.snapshot.mappings.folders) || {}).filter((k) => modelSet.has(k)).sort();
     if (mapped.length) return mapped;
     return [...modelSet].sort();
   }
 
   function buildMappingsPayload() {
     const folders = {};
-    Object.keys(state.mappingsDraft.folders)
-      .sort()
-      .forEach((k) => {
-        const b = state.mappingsDraft.folders[k];
-        const entry = { folder_id: b.folder_id.trim() };
-        if (b.relative && b.relative.trim()) entry.relative = b.relative.trim();
-        folders[k] = entry;
-      });
+    Object.keys(state.mappingsDraft.folders).sort().forEach((k) => {
+      const b = state.mappingsDraft.folders[k];
+      const entry = { folder_id: b.folder_id.trim() };
+      if (b.relative && b.relative.trim()) entry.relative = b.relative.trim();
+      folders[k] = entry;
+    });
     const payload = {
       folders,
       required_nodes: state.mappingsDraft.required_nodes.map((s) => s.trim()).filter(Boolean),
@@ -573,267 +1287,85 @@
       const cleaned = arr.map((x) => x.trim()).filter(Boolean);
       if (cleaned.length) payload.required_models[k] = cleaned;
     });
-    if (state.mappingsDraft.bundle_sha256.trim()) {
-      payload.bundle_sha256 = state.mappingsDraft.bundle_sha256.trim().toLowerCase();
-    }
-    if (state.mappingsDraft.requirements_sha256.trim()) {
-      payload.requirements_sha256 = state.mappingsDraft.requirements_sha256.trim().toLowerCase();
-    }
+    if (state.mappingsDraft.bundle_sha256.trim()) payload.bundle_sha256 = state.mappingsDraft.bundle_sha256.trim().toLowerCase();
+    if (state.mappingsDraft.requirements_sha256.trim()) payload.requirements_sha256 = state.mappingsDraft.requirements_sha256.trim().toLowerCase();
     return payload;
   }
 
   function validateMappingsDraft() {
     const folders = state.mappingsDraft.folders;
-    if (!folders.logs) return "请至少配置可写的 logs 日志归档目录";
+    if (!folders.logs) return tr("请先配置可写的 logs 日志目录", "Configure a writable logs folder first.");
     for (const [kind, b] of Object.entries(folders)) {
-      if (!FOLDER_ID_REGEX.test((b.folder_id || "").trim())) {
-        return `分类「${kind}」的文件夹 ID 无效（需 8–160 位字母/数字/_/-）`;
-      }
-      if (!isValidRelativePath(b.relative)) {
-        return `分类「${kind}」的相对路径不合法（禁止绝对路径和 ..）`;
-      }
+      if (!FOLDER_ID_REGEX.test((b.folder_id || "").trim())) return tr(`分类「${kind}」的文件夹 ID 无效`, `Invalid folder ID for '${kind}'.`);
+      if (!isValidRelativePath(b.relative)) return tr(`分类「${kind}」的子目录路径无效`, `Invalid subfolder path for '${kind}'.`);
     }
-    if (folders.bundle) {
-      if (!SHA256_REGEX.test(state.mappingsDraft.bundle_sha256.trim()) ||
-          !SHA256_REGEX.test(state.mappingsDraft.requirements_sha256.trim())) {
-        return "配置 bundle 时必须提供 64 位 bundle_sha256 与 requirements_sha256";
-      }
+    if (folders.bundle && (!SHA256_REGEX.test(state.mappingsDraft.bundle_sha256.trim()) || !SHA256_REGEX.test(state.mappingsDraft.requirements_sha256.trim()))) {
+      return tr("配置镜像包时需填写 64 位 SHA-256 校验值", "Bundle mapping requires 64-char SHA-256 checksums.");
     }
     return null;
   }
 
-  // ==================== Networking Flows ====================
-
-  async function connectAndSync(notify = true) {
-    if (!state.token) return;
-    try {
-      state.rttMs = await measurePingMs();
-      const [caps, snap] = await Promise.all([
-        apiFetch("GET", "/v1/capabilities"),
-        apiFetch("GET", "/v1/state"),
-      ]);
-      state.capabilities = caps;
-      applySnapshot(snap, false);
-      state.isConnected = true;
-      state.isDisconnected = false;
-      state.connectionError = "";
-      if (!state.capabilities.gpu_choices.includes(state.selectedGpu)) {
-        state.selectedGpu = state.capabilities.gpu_choices.includes("L4")
-          ? "L4"
-          : state.capabilities.gpu_choices[0] || "L4";
-      }
-      state.idleMinutes = clampInt(snap.session.idle_minutes, 5, 120, 30);
-      state.maxRuntimeMinutes = clampInt(snap.session.max_runtime_minutes, 20, 720, 240);
-      $("slider-idle").value = String(state.idleMinutes);
-      $("slider-max-runtime").value = String(state.maxRuntimeMinutes);
-      $("running-idle-slider").value = String(state.idleMinutes);
-      renderAll();
-      refreshEvents(true);
-      if (notify) showToast(`已连接控制端 · 控制机往返 ${state.rttMs} ms`);
-      scheduleNextPoll();
-    } catch (err) {
-      handleConnectionError(err, notify);
-    }
+  function syncDraftFromMappingInputs() {
+    state.mappingsDraft.bundle_sha256 = $("input-bundle-sha").value.trim();
+    state.mappingsDraft.requirements_sha256 = $("input-req-sha").value.trim();
+    state.mappingsDraft.required_nodes = $("input-req-nodes").value.split(/[,，\n]/).map((s) => s.trim()).filter(Boolean);
+    const reqModels = {};
+    $("input-req-models").value.split(/\r?\n/).forEach((line) => {
+      const idx = line.indexOf(":");
+      if (idx <= 0) return;
+      const cat = line.slice(0, idx).trim();
+      const file = line.slice(idx + 1).trim();
+      if (!cat || !file) return;
+      if (!reqModels[cat]) reqModels[cat] = [];
+      if (!reqModels[cat].includes(file)) reqModels[cat].push(file);
+    });
+    state.mappingsDraft.required_models = reqModels;
   }
 
-  async function refreshState(silent = false) {
-    if (!state.token) return;
-    try {
-      const prevPhase = state.snapshot.session.phase;
-      try {
-        state.rttMs = await measurePingMs();
-      } catch {
-        // ping is best-effort during refresh
-      }
-      const snap = await apiFetch("GET", "/v1/state");
-      applySnapshot(snap, prevPhase !== "running" && snap.session.phase === "running");
-      state.isConnected = true;
-      state.isDisconnected = false;
-      state.connectionError = "";
-      renderAll();
-      if (!silent) showToast("已同步控制端最新状态");
-    } catch (err) {
-      handleConnectionError(err, !silent);
-    }
+  function syncMappingInputsFromDraft() {
+    $("input-bundle-sha").value = state.mappingsDraft.bundle_sha256 || "";
+    $("input-req-sha").value = state.mappingsDraft.requirements_sha256 || "";
+    $("input-req-nodes").value = (state.mappingsDraft.required_nodes || []).join(", ");
+    const lines = [];
+    Object.keys(state.mappingsDraft.required_models || {}).sort().forEach((k) => {
+      (state.mappingsDraft.required_models[k] || []).forEach((f) => lines.push(`${k}:${f}`));
+    });
+    $("input-req-models").value = lines.join("\n");
   }
 
-  function applySnapshot(snap, becameRunning) {
-    state.snapshot = snap;
-    if (!state.mappingsDirty) {
-      state.mappingsDraft = cloneMappings(snap.mappings);
-      syncMappingInputsFromDraft();
-    }
-    const wbOk = Boolean(snap.session && snap.session.workbench_available && snap.session.phase === "running");
-    if (!wbOk || (state.workbench && snap.session.workbench_url && state.workbench.url !== snap.session.workbench_url)) {
-      state.workbench = null;
-    }
-    if (becameRunning) {
-      showToast("ComfyUI 工作台已就绪，可切换至「ComfyUI 工作台」获取入口");
-    }
-  }
-
-  function handleConnectionError(err, notify) {
-    const msg = formatApiError(err);
-    state.isDisconnected = true;
-    state.connectionError = msg;
-    renderAll();
-    if (notify) showToast(msg, true);
-  }
-
-  function scheduleNextPoll() {
-    clearTimeout(state.pollTimer);
-    if (!state.token) return;
-    const sess = state.snapshot.session || {};
-    const hasRunningDl = Object.values(sess.tasks || {}).some((t) => t.state === "running");
-    const delayMs = ACTIVE_PHASES.has(sess.phase) || hasRunningDl ? 3500 : 15000;
-    state.pollTimer = setTimeout(async () => {
-      if (!state.token) return;
-      try {
-        const prevPhase = state.snapshot.session.phase;
-        const snap = await apiFetch("GET", "/v1/state");
-        applySnapshot(snap, prevPhase !== "running" && snap.session.phase === "running");
-        state.isConnected = true;
-        state.isDisconnected = false;
-        state.connectionError = "";
-        renderAll();
-      } catch (err) {
-        // Preserve previous values and mark disconnected
-        handleConnectionError(err, false);
-      } finally {
-        scheduleNextPoll();
-      }
-    }, delayMs);
-  }
-
-  async function refreshUsage() {
-    try {
-      const usage = await apiFetch("GET", "/v1/usage");
-      state.snapshot.usage = usage;
-      renderAll();
-      showToast(usage.stale ? "余额为缓存旧值（查询暂不可用）" : "已刷新账号计算单元余额");
-    } catch (err) {
-      showToast(formatApiError(err), true);
-    }
-  }
-
-  async function refreshEvents(silent = false) {
-    if (!state.token) return;
-    try {
-      const data = await apiFetch("GET", `/v1/events?limit=${state.eventsLimit}`);
-      state.events = Array.isArray(data.items) ? data.items : [];
-      renderEvents();
-      if (!silent) showToast("事件日志已刷新");
-    } catch (err) {
-      if (!silent) showToast(formatApiError(err), true);
-    }
-  }
-
-  async function runPreflight() {
-    if (state.mappingsDirty) {
-      showToast("你有未保存的映射更改，请先点击「保存映射」再预检", true);
+  async function saveMappings() {
+    if (hasAnyActiveSession()) {
+      showToast(tr("请先停止运行中的实例再修改目录", "Stop active instances before editing folders."), true);
       return;
     }
+    syncDraftFromMappingInputs();
+    const err = validateMappingsDraft();
+    if (err) { showToast(err, true); return; }
     try {
-      state.preflight = await apiFetch("POST", "/v1/preflight");
-      renderAll();
-      if (state.preflight.ok) {
-        showToast("预检通过！有效期 10 分钟，现在可以开机");
-      } else {
-        const errCount = Object.keys(state.preflight.errors || {}).length;
-        showToast(`预检发现 ${errCount} 项问题，请检查目录权限或文件`, true);
-      }
-    } catch (err) {
-      showToast(formatApiError(err), true);
-    }
-  }
-
-  async function startSession() {
-    const sess = state.snapshot.session;
-    if (ACTIVE_PHASES.has(sess.phase)) {
-      showToast("当前还有实例正在释放中呢，稍等确认释放后再开机哦～", true);
-      return;
-    }
-    // Never auto-retry start; on failure pull /v1/state to confirm whether accepted
-    try {
-      const payload = {
-        gpu: state.selectedGpu,
-        high_memory: state.highMemory,
-        idle_minutes: state.idleMinutes,
-        max_runtime_minutes: state.maxRuntimeMinutes,
-      };
-      if (isPreflightValid()) {
-        payload.preflight_id = state.preflight.id;
-      }
-      const started = await apiFetch("POST", "/v1/session/start", payload);
-      state.snapshot.session = started;
+      const saved = await apiFetch("PUT", "/v1/mappings", buildMappingsPayload());
+      state.snapshot.mappings = saved;
+      state.mappingsDraft = cloneMappings(saved);
+      state.mappingsDirty = false;
       state.preflight = null;
+      syncMappingInputsFromDraft();
       renderAll();
-      showToast("开机请求已受理啦，正在云端火速为你准备 ComfyUI～");
-      scheduleNextPoll();
-    } catch (err) {
-      showToast(`${formatApiError(err)}（已帮你同步最新状态）`, true);
-      await refreshState(true);
+      showToast(tr("目录配置已保存", "Folder mappings saved."));
+    } catch (e) {
+      showToast(formatApiError(e), true);
     }
   }
 
-  async function stopSession() {
-    try {
-      const stopped = await apiFetch("POST", "/v1/session/stop");
-      state.snapshot.session = stopped;
-      state.workbench = null;
-      renderAll();
-      showToast("已发起停机，请等待 release_confirmed 确认释放");
-      scheduleNextPoll();
-    } catch (err) {
-      showToast(formatApiError(err), true);
-      await refreshState(true);
-    }
-  }
-
-  async function applyRunningIdle() {
-    const minutes = clampInt($("running-idle-slider").value, 5, 120, 30);
-    try {
-      const updated = await apiFetch("PUT", "/v1/session/idle", { minutes });
-      state.snapshot.session = updated;
-      renderAll();
-      showToast(`运行中闲置关机已更新为 ${updated.idle_minutes} 分钟`);
-    } catch (err) {
-      showToast(formatApiError(err), true);
-    }
-  }
-
-  async function loadWorkbench() {
-    if (state.snapshot.session.phase !== "running") return;
-    try {
-      const wb = await apiFetch("GET", "/v1/workbench");
-      const parsed = new URL(wb.url);
-      if (parsed.protocol !== "https:" || !/^[a-z0-9-]+\.trycloudflare\.com$/.test(parsed.hostname)) {
-        throw new Error("工作台地址格式异常");
-      }
-      state.workbench = { url: wb.url, username: wb.username, password: wb.password };
-      state.wbMaskUrl = true;
-      state.wbMaskPass = true;
-      renderWorkbench();
-    } catch (err) {
-      showToast(formatApiError(err), true);
-    }
-  }
-
-  // ==================== Drive Browser & Mappings ====================
-
-  async function browseDrive(parentId, pushName = null, reset = false, page = null) {
+  async function browseDrive(parentId = "root", pushName = null, resetStack = false, page = null) {
     if (!state.token) return;
     try {
       state.driveError = "";
-      const query = `/v1/drive/folders?parent=${encodeURIComponent(parentId)}${page ? `&page=${encodeURIComponent(page)}` : ""}`;
-      const res = await apiFetch("GET", query);
-      if (reset) {
-        state.driveStack = [{ id: "root", name: "我的云端硬盘" }];
-      } else if (pushName) {
-        state.driveStack.push({ id: parentId, name: pushName });
-      }
-      state.driveItems = page ? state.driveItems.concat(res.items || []) : (res.items || []);
-      state.driveNextPage = res.next_page || null;
+      const qs = `?parent=${encodeURIComponent(parentId)}${page ? `&page=${encodeURIComponent(page)}` : ""}`;
+      const data = await apiFetch("GET", `/v1/drive/folders${qs}`);
+      if (resetStack) state.driveStack = [{ id: "root", name: tr("我的云端硬盘", "My Drive") }];
+      else if (pushName) state.driveStack.push({ id: parentId, name: pushName });
+      const items = Array.isArray(data.items) ? data.items : [];
+      state.driveItems = page ? [...state.driveItems, ...items] : items;
+      state.driveNextPage = data.next_page || null;
       renderDriveBrowser();
     } catch (err) {
       state.driveError = formatApiError(err);
@@ -841,122 +1373,15 @@
     }
   }
 
-  async function saveMappings() {
-    if (ACTIVE_PHASES.has(state.snapshot.session.phase)) {
-      showToast("当前有活动实例，不可修改映射", true);
-      return;
-    }
-    syncDraftFromMappingInputs();
-    const errMsg = validateMappingsDraft();
-    if (errMsg) {
-      showToast(errMsg, true);
-      return;
-    }
-    try {
-      const saved = await apiFetch("PUT", "/v1/mappings", buildMappingsPayload());
-      state.snapshot.mappings = saved;
-      state.mappingsDraft = cloneMappings(saved);
-      state.mappingsDirty = false;
-      state.preflight = null; // Saving invalidates previous preflight ID
-      syncMappingInputsFromDraft();
-      renderAll();
-      showToast("映射已保存，旧预检编号已失效，请重新执行预检");
-    } catch (err) {
-      showToast(formatApiError(err), true);
-    }
-  }
-
-  // ==================== Downloads ====================
-
-  async function submitDownload() {
-    if (state.snapshot.session.phase !== "running") {
-      showToast("请先启动 ComfyUI 实例再发起模型下载", true);
-      return;
-    }
-    const runningTask = Object.values(state.snapshot.session.tasks || {}).some((t) => t.state === "running");
-    if (runningTask) {
-      showToast("单实例同时仅运行一个下载任务，请等待当前任务完成", true);
-      return;
-    }
-    const target = $("dl-target").value.trim();
-    const rawName = $("dl-filename").value.trim();
-    const fileFormat = ($("dl-format") ? $("dl-format").value.trim() : "");
-    const sha256 = $("dl-sha256").value.trim();
-    if (!target) { showToast("请选择目标模型分类哦～", true); return; }
-    let filename = rawName;
-    if (filename && fileFormat && !WEIGHT_SUFFIXES.some((ext) => filename.toLowerCase().endsWith(ext))) {
-      filename = `${filename}.${fileFormat}`;
-    }
-    if (filename && !FILENAME_REGEX.test(filename)) {
-      showToast("文件名里不能包含路径斜杠或特殊非法字符哦，也可以留空自动沿用原名～", true);
-      return;
-    }
-    if (!state.capabilities.download_filename_defaults && !isValidModelFilename(filename)) {
-      showToast("文件名不合法或后缀不受支持（须为 .safetensors/.gguf/.pt/.pth/.ckpt/.bin/.onnx/.sft）", true);
-      return;
-    }
-    if (sha256 && !SHA256_REGEX.test(sha256)) {
-      showToast("可选 SHA-256 须为 64 位十六进制哦～", true);
-      return;
-    }
-
-    const payload = { source: state.downloadSource, target };
-    if (filename) payload.filename = filename;
-    if (state.capabilities.download_filename_defaults && fileFormat) payload.file_format = fileFormat;
-    if (sha256) payload.sha256 = sha256.toLowerCase();
-
-    if (state.downloadSource === "direct") {
-      const url = $("dl-direct-url").value.trim();
-      if (!url.startsWith("https://")) { showToast("直链仅允许公网 HTTPS 地址", true); return; }
-      payload.url = url;
-    } else if (state.downloadSource === "huggingface") {
-      const repoId = $("dl-repo-id").value.trim();
-      const repoFile = $("dl-repo-file").value.trim();
-      const revision = $("dl-revision").value.trim() || "main";
-      if (!HF_REPO_REGEX.test(repoId) || !repoFile) {
-        showToast("请填写 owner/model 仓库名和仓库内文件路径", true);
-        return;
-      }
-      payload.repo_id = repoId;
-      payload.repo_file = repoFile;
-      payload.revision = revision;
-    } else {
-      const vid = Number($("dl-version-id").value);
-      const fidRaw = $("dl-file-id").value.trim();
-      if (!Number.isInteger(vid) || vid <= 0) {
-        showToast("请填写有效的 Civitai 模型版本编号 (version_id)", true);
-        return;
-      }
-      payload.version_id = vid;
-      if (fidRaw) {
-        const fid = Number(fidRaw);
-        if (!Number.isInteger(fid) || fid <= 0) { showToast("file_id 必须为正整数", true); return; }
-        payload.file_id = fid;
-      }
-    }
-
-    // Never auto-retry download
-    try {
-      const res = await apiFetch("POST", "/v1/downloads", payload);
-      showToast(`下载任务已受理 (${String(res.id || "").slice(0, 8)}…)，Colab 正直写网盘`);
-      await refreshState(true);
-    } catch (err) {
-      showToast(formatApiError(err), true);
-      await refreshState(true);
-    }
-  }
-
-  // ==================== Google 2-Step OAuth & Secrets ====================
-
-  async function beginGoogleOAuth() {
-    if (ACTIVE_PHASES.has(state.snapshot.session.phase)) {
-      showToast("当前有活动实例，禁止切换 Google 账号", true);
+  async function beginOAuth() {
+    if (hasAnyActiveSession()) {
+      showToast(tr("请先停止运行中的实例再切换账号", "Stop active instances before changing Google account."), true);
       return;
     }
     try {
       const res = await apiFetch("POST", "/v1/google/login");
       state.loginFlow = { id: res.id, step: res.step || "drive", driveUrl: res.url, colabUrl: null };
-      renderOAuth();
+      renderSettings();
       if (res.url) window.open(res.url, "_blank", "noopener,noreferrer");
       startLoginPolling();
     } catch (err) {
@@ -967,51 +1392,32 @@
   function startLoginPolling() {
     clearInterval(state.loginPollTimer);
     state.loginPollTimer = setInterval(async () => {
-      if (!state.loginFlow || state.loginFlow.step !== "drive") {
-        clearInterval(state.loginPollTimer);
-        return;
-      }
-      try {
-        const prog = await apiFetch("GET", `/v1/google/login/${encodeURIComponent(state.loginFlow.id)}`);
-        state.loginFlow.step = prog.step;
-        state.loginFlow.colabUrl = prog.step === "colab" ? prog.url : null;
-        renderOAuth();
-        if (prog.step === "colab") {
-          clearInterval(state.loginPollTimer);
-          showToast("Drive 授权完成！请打开第 2 步 Colab 授权页并粘贴一次性授权码");
-        } else if (prog.step === "failed") {
-          clearInterval(state.loginPollTimer);
-          showToast("Drive 授权未完成，请重新发起", true);
-        }
-      } catch {
-        clearInterval(state.loginPollTimer);
-      }
-    }, 2200);
+      if (!state.loginFlow || state.loginFlow.step !== "drive") { clearInterval(state.loginPollTimer); return; }
+      await pollOAuthOnce(true);
+    }, 2400);
   }
 
-  async function pollGoogleOAuthOnce() {
+  async function pollOAuthOnce(silent = false) {
     if (!state.loginFlow) return;
     try {
-      const prog = await apiFetch("GET", `/v1/google/login/${encodeURIComponent(state.loginFlow.id)}`);
-      state.loginFlow.step = prog.step;
-      state.loginFlow.colabUrl = prog.step === "colab" ? prog.url : null;
-      renderOAuth();
-      if (prog.step === "colab") {
+      const res = await apiFetch("GET", `/v1/google/login/${encodeURIComponent(state.loginFlow.id)}`);
+      state.loginFlow.step = res.step || "drive";
+      if (res.step === "colab") {
+        state.loginFlow.colabUrl = res.url || null;
         clearInterval(state.loginPollTimer);
-        showToast("已进入第 2 步：请打开 Colab 授权页面并粘贴一次性代码");
+        showToast(tr("Drive 授权完成，请继续第 2 步 Colab 授权", "Drive authorized! Continue with Step 2 (Colab)."));
       }
+      renderSettings();
     } catch (err) {
-      showToast(formatApiError(err), true);
+      clearInterval(state.loginPollTimer);
+      if (!silent) showToast(formatApiError(err), true);
     }
   }
 
-  async function completeGoogleOAuth() {
+  async function completeOAuth() {
     if (!state.loginFlow) return;
     const code = $("input-oauth-code").value.trim();
-    if (code.length < 8) {
-      showToast("请粘贴 Google 页面返回的完整一次性授权码", true);
-      return;
-    }
+    if (code.length < 8) { showToast(tr("请粘贴授权码", "Please paste the authorization code."), true); return; }
     try {
       const accounts = await apiFetch("POST", `/v1/google/login/${encodeURIComponent(state.loginFlow.id)}/complete`, { code });
       clearInterval(state.loginPollTimer);
@@ -1020,49 +1426,40 @@
       state.snapshot.google = accounts;
       $("input-oauth-code").value = "";
       renderAll();
-      showToast("Google Drive 与 Colab 双步授权已完成");
-      await refreshState(true);
+      showToast(tr("Google 双步授权已完成", "Google authorization completed."));
+      refreshState(true);
     } catch (err) {
       showToast(formatApiError(err), true);
     }
   }
 
-  async function updateSecret(field, valueOrNull) {
-    if (typeof valueOrNull === "string" && !/^[\x21-\x7e]+$/.test(valueOrNull)) {
-      showToast("密钥只能包含不含空格的可见 ASCII 字符", true);
-      return;
+  async function saveSecrets(patch) {
+    for (const [k, v] of Object.entries(patch)) {
+      if (v !== null && (typeof v !== "string" || !/^[\x21-\x7e]+$/.test(v))) {
+        showToast(tr(`${k} 不能包含空格或非法字符`, `${k} cannot contain spaces.`), true);
+        return;
+      }
     }
     try {
-      const status = await apiFetch("PUT", "/v1/secrets", { [field]: valueOrNull });
-      state.snapshot.secrets_configured = status;
+      state.snapshot.secrets_configured = await apiFetch("PUT", "/v1/secrets", patch);
       renderAll();
-      showToast(valueOrNull === null ? "密钥已清除" : "下载密钥已保存");
+      showToast(tr("密钥已更新", "Credentials updated."));
     } catch (err) {
       showToast(formatApiError(err), true);
     }
   }
-
-  // ==================== Feedback & Archive Delivery ====================
 
   async function submitFeedback() {
     const text = $("fb-text").value.trim();
     const category = $("fb-category").value.trim() || "general";
-    if (!text) { showToast("请输入反馈内容", true); return; }
-    if (!SLUG_REGEX.test(category)) { showToast("反馈分类无效", true); return; }
-
+    if (!text) { showToast(tr("请输入反馈内容", "Please enter your message."), true); return; }
+    if (!SLUG_REGEX.test(category)) return;
     try {
       const res = await apiFetch("POST", "/v1/feedback", { text, category });
-      state.archiveReceipts.unshift({
-        id: res.id,
-        state: res.state || "queued_for_drive",
-        saved_at: null,
-        category,
-        preview: text.slice(0, 64),
-      });
-      state.archiveReceipts = state.archiveReceipts.slice(0, 20);
+      state.archiveReceipts.unshift({ id: res.id, state: res.state || "queued_for_drive", saved_at: null, category, preview: text.slice(0, 60) });
       $("fb-text").value = "";
-      renderArchiveReceipts();
-      showToast("已写入本机归档队列（尚未确认写入网盘），正在追踪送达…");
+      renderReceipts();
+      showToast(tr("反馈已发送", "Feedback sent."));
       startArchivePolling();
     } catch (err) {
       showToast(formatApiError(err), true);
@@ -1075,801 +1472,604 @@
     state.archivePollTimer = setInterval(async () => {
       rounds += 1;
       const pending = state.archiveReceipts.filter((r) => r.state !== "saved_to_drive");
-      if (!pending.length || !state.token || rounds > 25) {
-        clearInterval(state.archivePollTimer);
-        return;
-      }
-      for (const item of pending) {
+      if (!pending.length || rounds > 25 || !state.token) { clearInterval(state.archivePollTimer); return; }
+      for (const rec of pending) {
         try {
-          const res = await apiFetch("GET", `/v1/archives/${encodeURIComponent(item.id)}`);
-          item.state = res.state || item.state;
-          item.saved_at = res.saved_at || null;
-        } catch {
-          // keep polling
-        }
+          const res = await apiFetch("GET", `/v1/archives/${encodeURIComponent(rec.id)}`);
+          rec.state = res.state || rec.state;
+          rec.saved_at = res.saved_at || null;
+        } catch {}
       }
-      renderArchiveReceipts();
+      renderReceipts();
     }, 4000);
   }
 
-  // ==================== Rendering ====================
+  // ==================== Renderers ====================
 
   function renderAll() {
     renderTopHeader();
+    renderSessionSwitcher();
     renderDashboard();
     renderWorkbench();
     renderMappings();
-    renderDriveBrowser();
     renderDownloads();
     renderEvents();
-    renderArchiveReceipts();
+    renderReceipts();
     renderSettings();
-    renderOAuth();
   }
 
   function renderTopHeader() {
-    const sess = state.snapshot.session || {};
-    const phaseText = PHASE_LABELS[sess.phase] || "空闲待命";
-    const gpuText = sess.gpu_name || (sess.gpu ? `${sess.gpu}（待确认）` : "未分配");
-    const themeLabel = state.theme === "obsidian-luxe" ? "星曜曜石 · 高级感磨砂" : "蜜桃舒芙蕾 · 柔雾可爱感";
-
-    $("page-title").textContent = SECTION_TITLES[state.section] || "EasyColab";
-    $("page-subtitle").textContent = `${phaseText} · ${gpuText} · ${themeLabel}`;
+    const cur = activeSession();
+    const titleKey = {
+      dashboard: "navDashboard", workbench: "navWorkbench", mappings: "navMappings",
+      downloads: "navDownloads", logs: "navLogs", settings: "navSettings",
+    }[state.section] || "navDashboard";
+    $("page-title").textContent = msgKey(titleKey);
+    $("page-subtitle").textContent = `${phaseLabel(cur.phase)} · ${displayGpuLabel(cur)}`;
 
     const badge = $("conn-badge");
     const badgeText = $("conn-badge-text");
     badge.className = "glass-badge";
     if (state.isDisconnected) {
       badge.classList.add("badge-warning");
-      badgeText.textContent = "控制端失联";
+      badgeText.textContent = tr("离线", "Offline");
     } else if (state.isConnected) {
       badge.classList.add("badge-success");
-      badgeText.textContent = state.rttMs !== null ? `在线 · ${state.rttMs} ms` : "在线";
+      badgeText.textContent = state.rttMs !== null ? tr(`在线 · ${state.rttMs} ms`, `Online · ${state.rttMs} ms`) : tr("在线", "Online");
     } else {
       badge.classList.add("badge-muted");
-      badgeText.textContent = "未配对";
+      badgeText.textContent = tr("未连接", "Disconnected");
     }
-
-    $("offline-banner").classList.toggle("hidden", !state.isDisconnected);
-    $("offline-banner-text").textContent = state.connectionError || "控制端失联，界面已保留上次状态快照。";
 
     const bal = state.snapshot.usage && state.snapshot.usage.balance;
     $("sidebar-balance").textContent = typeof bal === "number" ? `${bal.toFixed(2)} CU` : "—";
-    $("sidebar-rtt").textContent = state.rttMs !== null ? `${state.rttMs} ms` : "未测速";
-    $("nav-workbench-dot").classList.toggle("hidden", !(sess.phase === "running" && sess.workbench_available));
+    $("sidebar-rtt").textContent = state.rttMs !== null ? `${state.rttMs} ms` : "—";
+    $("nav-workbench-dot").classList.toggle("hidden", !(cur.workbench_available && cur.phase === "running"));
+
+    $("offline-banner").classList.toggle("hidden", !state.isDisconnected);
+    $("offline-banner-text").textContent = state.connectionError || tr("暂时无法连接到控制端", "Unable to reach controller.");
+  }
+
+  function renderSessionSwitcher() {
+    const bar = $("session-switcher-bar");
+    const listEl = $("session-chips-list");
+    const sessions = state.snapshot.sessions || [];
+    bar.classList.toggle("hidden", sessions.length === 0);
+    clearEl(listEl);
+    const activeId = activeSession().id;
+    sessions.forEach((s) => {
+      const selected = s.id === activeId;
+      const chip = el("div", { class: `session-chip${selected ? " active" : ""}` });
+      const tag = isCpuMode(s) ? "CPU" : (s.gpu || "GPU");
+      const title = (s.phase === "booting" || s.phase === "allocating") ? `${tag} · ${s.progress || 0}%` : `${tag} · ${phaseLabel(s.phase)}`;
+      chip.append(el("span", { class: `session-chip-dot${ACTIVE_PHASES.has(s.phase) ? " live" : ""}` }), el("span", {}, title));
+      chip.addEventListener("click", () => selectSession(s.id));
+      if (!ACTIVE_PHASES.has(s.phase) && s.id) {
+        const closeBtn = el("button", { class: "session-chip-close", type: "button" }, "×");
+        closeBtn.addEventListener("click", (e) => { e.stopPropagation(); dismissSession(s.id); });
+        chip.append(closeBtn);
+      }
+      listEl.append(chip);
+    });
+    $("btn-switcher-new").disabled = !canLaunchSession();
   }
 
   function renderDashboard() {
-    const sess = state.snapshot.session || {};
-    const phase = sess.phase || "idle";
-    const isActive = ACTIVE_PHASES.has(phase);
-    const isRunning = phase === "running";
-    const isReleasePending = phase === "release_pending";
+    const cur = activeSession();
+    const phase = cur.phase || "idle";
+    const active = ACTIVE_PHASES.has(phase);
+    const running = phase === "running";
+    const cpuOnly = isCpuMode(cur);
 
     $("unpaired-callout").classList.toggle("hidden", Boolean(state.token));
-    $("session-detail-text").textContent = detailZh(sess.detail);
+    $("session-detail-text").textContent = detailLabel(cur.detail);
+    $("session-phase-text").textContent = phaseLabel(phase);
 
     const pBadge = $("session-phase-badge");
     pBadge.className = "glass-badge";
     if (phase === "running" || phase === "stopped") pBadge.classList.add("badge-success");
-    else if (phase === "failed") pBadge.classList.add("badge-danger");
+    else if (phase === "queued" || phase === "allocating" || phase === "booting") pBadge.classList.add("badge-info");
     else if (phase === "stopping" || phase === "release_pending") pBadge.classList.add("badge-warning");
-    else if (isActive) pBadge.classList.add("badge-info");
+    else if (phase === "failed") pBadge.classList.add("badge-danger");
     else pBadge.classList.add("badge-muted");
-    $("session-phase-text").textContent = PHASE_LABELS[phase] || phase;
 
-    $("metric-gpu").textContent = sess.gpu_name || (sess.gpu ? `${sess.gpu}（待确认）` : "未分配");
-    $("metric-queue").textContent = isRunning ? `运行 ${sess.queue_running || 0} · 排队 ${sess.queue_pending || 0}` : "—";
-    $("metric-idle").textContent = isRunning
-      ? `${formatDuration(sess.idle_seconds || 0)} / ${sess.idle_minutes || 30}m`
-      : `阈值 ${sess.idle_minutes || 30}m`;
-    $("metric-max-runtime").textContent = `${sess.max_runtime_minutes || 240} 分钟`;
+    $("metric-gpu").textContent = displayGpuLabel(cur);
+    if (running) {
+      if (cpuOnly) {
+        const dlCount = Object.values(cur.tasks || {}).filter((t) => t.state === "running").length;
+        $("metric-queue").textContent = tr(`下载中 ${dlCount}`, `Downloading ${dlCount}`);
+      } else {
+        $("metric-queue").textContent = tr(`运行 ${cur.queue_running || 0} · 排队 ${cur.queue_pending || 0}`, `Run ${cur.queue_running || 0} · Queued ${cur.queue_pending || 0}`);
+      }
+      $("metric-idle").textContent = `${formatDuration(cur.idle_seconds || 0)} / ${cur.idle_minutes || 30}m`;
+    } else {
+      $("metric-queue").textContent = "—";
+      $("metric-idle").textContent = `${cur.idle_minutes || 30}m`;
+    }
+    $("metric-max-runtime").textContent = `${cur.max_runtime_minutes || 240} ${tr("分钟", "min")}`;
 
-    const pct = clampInt(sess.progress, 0, 100, 0);
-    const showProg = isActive || (pct > 0 && pct < 100);
+    const showProg = active && !running;
     $("deploy-progress-wrap").classList.toggle("hidden", !showProg);
-    $("deploy-progress-pct").textContent = `${pct}%`;
-    $("deploy-progress-bar").value = pct;
-
-    // Notices (flush / release / error)
-    const notices = $("session-notices");
-    clearEl(notices);
-    if (sess.flush === "confirmed") {
-      notices.appendChild(el("div", { class: "notice-banner notice-success" }, "网盘写回已确认（flush: confirmed），输出缓存已落盘。"));
-    } else if (sess.flush === "unconfirmed") {
-      notices.appendChild(el("div", { class: "notice-banner notice-warning" }, "网盘写回未确认（flush: unconfirmed）：已优先释放避免计费，请核对作品是否已上云。"));
-    }
-    if (isReleasePending) {
-      notices.appendChild(el("div", { class: "notice-banner notice-warning" }, "Colab 尚未确认释放该实例，控制端正在自动重试回收；确认前禁用重复开机。"));
-    }
-    if (sess.release_confirmed && (phase === "stopped" || phase === "failed")) {
-      notices.appendChild(el("div", { class: "notice-banner notice-success" }, "Colab 已确认释放该实例（release_confirmed: true）。"));
-    }
-    const isSoftTunnel = phase === "booting" && (
-      sess.detail === "waiting_public_tunnel"
-      || sess.detail === "checking_authenticated_tunnel"
-      || isSoftTunnelWait(sess.error)
-    );
-    if (isSoftTunnel) {
-      notices.appendChild(el("div", { class: "notice-banner notice-info" }, "小云朵正在为 ComfyUI 铺好安全通道，马上就好啦～"));
-    } else if (sess.error) {
-      notices.appendChild(el("div", { class: "notice-banner notice-warning" }, friendlyErrorZh(sess.detail, sess.error)));
+    if (showProg) {
+      const pct = clampInt(cur.progress, 0, 100, 0);
+      $("deploy-progress-pct").textContent = `${pct}%`;
+      $("deploy-progress-bar").value = pct;
     }
 
-    // Mounts
-    const mounts = Array.isArray(sess.mounts) ? sess.mounts : [];
+    const noticesEl = $("session-notices");
+    clearEl(noticesEl);
+    if (phase === "allocating" && cur.detail === "retrying_allocation") {
+      noticesEl.append(el("div", { class: "notice-banner notice-info" }, tr(`Colab 暂时繁忙（503），正在自动第 ${cur.retry_attempt || 1} 次重试开卡…`, `Colab is busy (503). Auto-retry #${cur.retry_attempt || 1} in progress...`)));
+    }
+    if (phase === "booting" && (cur.detail === "waiting_public_tunnel" || cur.detail === "checking_authenticated_tunnel" || isSoftTunnelWait(cur.error))) {
+      noticesEl.append(el("div", { class: "notice-banner notice-info" }, tr("正在等待安全访问通道就绪，马上就好～", "Waiting for secure public tunnel to go live...")));
+    }
+    if (cur.flush === "confirmed") {
+      noticesEl.append(el("div", { class: "notice-banner notice-success" }, tr("网盘文件已全部写回。", "All Drive writes synced.")));
+    } else if (cur.flush === "unconfirmed") {
+      noticesEl.append(el("div", { class: "notice-banner notice-warning" }, tr("已优先释放避免计费，请检查网盘最新文件。", "Released promptly; please check your Drive files.")));
+    }
+    if (phase === "release_pending") {
+      noticesEl.append(el("div", { class: "notice-banner notice-warning" }, tr("正在等待 Colab 确认释放…", "Waiting for Colab release confirmation...")));
+    }
+    if (cur.release_confirmed && (phase === "stopped" || phase === "failed")) {
+      noticesEl.append(el("div", { class: "notice-banner notice-success" }, tr("实例已确认释放。", "Instance release confirmed.")));
+    }
+    if (cur.error && !isSoftTunnelWait(cur.error)) {
+      noticesEl.append(el("div", { class: "notice-banner notice-warning" }, friendlyError(cur.detail, cur.error)));
+    }
+
+    const mounts = cur.mounts || [];
     $("session-mounts-wrap").classList.toggle("hidden", mounts.length === 0);
     const mountsList = $("session-mounts-list");
     clearEl(mountsList);
-    mounts.forEach((m) => mountsList.appendChild(el("span", { class: "glass-badge badge-info" }, m)));
+    mounts.forEach((m) => mountsList.append(el("span", { class: "glass-badge badge-info" }, m)));
 
-    $("btn-open-workbench-hero").classList.toggle("hidden", !(isRunning && sess.workbench_available));
-    $("btn-stop-session").classList.toggle("hidden", !isActive || isReleasePending);
-    $("btn-stop-session").disabled = phase === "stopping";
-    $("running-idle-panel").classList.toggle("hidden", !isRunning);
+    $("btn-open-workbench-hero").classList.toggle("hidden", !(running && cur.workbench_available));
+    $("btn-go-downloads-hero").classList.toggle("hidden", !(running && cpuOnly));
+    $("btn-stop-session").classList.toggle("hidden", !active);
+    $("btn-stop-session").disabled = phase === "stopping" || phase === "release_pending";
 
-    // GPU selector cards
+    $("running-idle-panel").classList.toggle("hidden", !running);
+    $("running-idle-val").textContent = $("running-idle-slider").value;
+
+    // Multi-card Launch Panel
     const gpuContainer = $("gpu-cards");
     clearEl(gpuContainer);
-    (state.capabilities.gpu_choices || []).forEach((gpu) => {
-      const btn = el("button", {
-        type: "button",
-        class: `gpu-card${state.selectedGpu === gpu ? " selected" : ""}`,
-      });
-      btn.disabled = isActive || !state.token;
-      btn.appendChild(el("strong", {}, gpu));
-      btn.appendChild(el("span", {}, GPU_SUBTITLES[gpu] || "目标规格"));
-      btn.addEventListener("click", () => {
-        state.selectedGpu = gpu;
-        renderDashboard();
-      });
-      gpuContainer.appendChild(btn);
+    const canStart = canLaunchSession();
+    (state.capabilities.gpu_choices || ["CPU", "T4", "L4", "G4", "A100", "H100"]).forEach((gpu) => {
+      const btn = el("button", { class: `gpu-card${state.selectedGpu === gpu ? " selected" : ""}`, type: "button" });
+      btn.disabled = !canStart;
+      btn.append(el("strong", {}, gpu), el("span", {}, gpuSubtitle(gpu)));
+      btn.addEventListener("click", () => { state.selectedGpu = gpu; renderDashboard(); });
+      gpuContainer.append(btn);
     });
-
-    $("chk-high-memory").checked = state.highMemory;
-    $("chk-high-memory").disabled = isActive;
-    $("slider-idle").disabled = isActive;
-    $("slider-max-runtime").disabled = isActive;
-    $("label-idle-val").textContent = `${state.idleMinutes} 分钟`;
-    $("label-max-runtime-val").textContent = `${state.maxRuntimeMinutes} 分钟`;
-
-    $("release-pending-launch-guard").classList.toggle("hidden", !isReleasePending);
-    $("launch-actions-row").classList.toggle("hidden", isReleasePending);
-
-    const startBtn = $("btn-start-session");
-    startBtn.disabled = !state.token || isActive;
-    startBtn.textContent = `启动 ${state.selectedGpu} 实例`;
+    $("selected-gpu-hint").textContent = state.selectedGpu === "CPU"
+      ? tr("无卡模式：仅用极低算力启动下载服务，快速把模型写入 Google Drive（不启动 ComfyUI 画布）。", "CPU Download Mode: Minimal compute cost, fast startup for downloading models to Drive (no ComfyUI canvas).")
+      : tr("GPU 模式：自动部署 ComfyUI、预热核心模型，遇到 503 自动重试开卡。", "GPU Mode: Deploys ComfyUI with local model caching and automatic 503 retry.");
+    $("label-idle-val").textContent = `${state.idleMinutes} ${tr("分钟", "min")}`;
+    $("label-max-runtime-val").textContent = `${state.maxRuntimeMinutes} ${tr("分钟", "min")}`;
     $("btn-dashboard-preflight").disabled = !state.token;
+    const startBtn = $("btn-start-session");
+    startBtn.disabled = !canStart;
+    startBtn.textContent = state.selectedGpu === "CPU"
+      ? tr("启动无卡下载模式 (CPU)", "Launch CPU Download Mode")
+      : tr(`启动 ${state.selectedGpu} 实例`, `Launch ${state.selectedGpu}`);
 
-    // Billing Usage
+    // Usage
     const u = state.snapshot.usage || {};
     $("usage-balance").textContent = typeof u.balance === "number" ? `${u.balance.toFixed(2)} CU` : "—";
     $("usage-burn").textContent = typeof u.units_per_hour === "number" ? `${u.units_per_hour.toFixed(2)} CU/h` : "—";
-    $("usage-active-count").textContent = `活跃分配：${u.active_assignments ?? 0} 个`;
+    $("usage-active-count").textContent = tr(`活跃实例：${u.active_assignments || 0}`, `Active: ${u.active_assignments || 0}`);
     $("usage-stale-notice").classList.toggle("hidden", !u.stale);
+    $("dash-drive-email").textContent = (state.snapshot.google && state.snapshot.google.drive) || tr("未授权", "Not linked");
+    $("dash-colab-email").textContent = (state.snapshot.google && state.snapshot.google.colab) || tr("未授权", "Not linked");
 
-    const g = state.snapshot.google || {};
-    $("dash-drive-email").textContent = g.drive || "未授权";
-    $("dash-colab-email").textContent = g.colab || "未授权";
-
-    // Preflight summary
-    const mapCount = Object.keys((state.snapshot.mappings && state.snapshot.mappings.folders) || {}).length;
-    $("dash-mappings-count").textContent = `已配置 ${mapCount} 个目录分类`;
+    // Preflight Summary
+    const folderCount = Object.keys((state.snapshot.mappings && state.snapshot.mappings.folders) || {}).length;
+    $("dash-mappings-count").textContent = tr(`已配置 ${folderCount} 个目录`, `${folderCount} folders configured`);
     const pfBox = $("dash-preflight-status");
+    const rem = preflightRemainingSeconds();
     if (!state.preflight) {
-      pfBox.className = "preflight-box muted-text";
-      pfBox.textContent = "网盘预检现已改为自愿可选～配好目录映射后可以直接点开机，也可以随时点「网盘预检（可选）」做一次体检哦。";
-    } else if (state.preflight.ok && preflightRemainingSeconds() > 0) {
-      pfBox.className = "notice-banner notice-success";
-      pfBox.textContent = `预检通过啦 · 已解析 ${Object.keys(state.preflight.folders || {}).length} 个目录 · 剩余 ${formatDuration(preflightRemainingSeconds())}`;
+      pfBox.textContent = tr("配好目录后可直接启动，也可以按需点击「网盘自检」。", "Ready to launch once folders are configured, or run an optional Drive Check.");
+    } else if (state.preflight.ok && rem > 0) {
+      pfBox.textContent = tr(`目录检查通过 · 有效 ${formatDuration(rem)}`, `Drive check passed · valid ${formatDuration(rem)}`);
     } else if (state.preflight.ok) {
-      pfBox.className = "notice-banner notice-info";
-      pfBox.textContent = "上次预检已经超过 10 分钟啦，可以直接开机，也可以按需重新做一次预检哦～";
+      pfBox.textContent = tr("上次自检已过期，可直接启动或重新检查。", "Previous check expired. Launch directly or check again.");
     } else {
-      const errs = Object.entries(state.preflight.errors || {});
-      pfBox.className = "notice-banner notice-warning";
-      pfBox.textContent = `预检发现了 ${errs.length} 处小问题：${errs.map(([k, v]) => `${k}: ${friendlyErrorZh(null, v)}`).join("；")}`;
+      pfBox.textContent = tr(`发现 ${Object.keys(state.preflight.errors || {}).length} 处目录问题，请前往网盘目录页查看。`, `Found ${Object.keys(state.preflight.errors || {}).length} folder issue(s). Check Drive Folders.`);
     }
 
-    const pend = state.snapshot.archive_pending || 0;
-    $("dash-archive-pending").textContent = pend > 0 ? `待同步网盘归档：${pend} 条` : "归档队列已清空";
+    const pending = state.snapshot.archive_pending || 0;
+    $("dash-archive-pending").textContent = pending > 0 ? tr(`待同步：${pending}`, `Syncing: ${pending}`) : tr("已全部同步", "All synced");
   }
 
   function renderWorkbench() {
-    const sess = state.snapshot.session || {};
-    const ready = sess.phase === "running" && Boolean(sess.workbench_available);
+    const cur = activeSession();
+    const ready = cur.phase === "running" && cur.workbench_available;
     $("workbench-empty").classList.toggle("hidden", ready);
     $("workbench-ready").classList.toggle("hidden", !ready);
 
     if (!ready) {
-      $("workbench-empty-desc").textContent =
-        `当前阶段：${PHASE_LABELS[sess.phase] || "空闲待命"} · ${detailZh(sess.detail)}。工作台仅在实例进入 running 状态后通过独立 HTTPS 隧道直连加载，不经过控制机转发。`;
+      $("workbench-empty-desc").textContent = isCpuMode(cur)
+        ? tr("当前选中的是 CPU 无卡下载实例（无 ComfyUI 画布）。请切换到 GPU 实例或在实例页启动 GPU。", "The selected instance is in CPU Download Mode. Switch to or launch a GPU instance to use Canvas.")
+        : msgKey("canvasNotReadySub");
       return;
     }
 
-    $("wb-gpu-text").textContent = sess.gpu_name || sess.gpu || "运行中";
-    $("wb-queue-run").textContent = String(sess.queue_running || 0);
-    $("wb-queue-pend").textContent = String(sess.queue_pending || 0);
-    $("wb-idle-sec").textContent = formatDuration(sess.idle_seconds || 0);
-    $("wb-health").textContent = sess.health || "ok";
-
+    $("wb-gpu-text").textContent = displayGpuLabel(cur);
     const wb = state.workbench;
-    $("wb-url-display").textContent = !wb
-      ? "正在获取入口…"
-      : state.wbMaskUrl ? "https://••••••.trycloudflare.com" : wb.url;
-    $("btn-wb-toggle-url").textContent = state.wbMaskUrl ? "显示地址" : "隐藏地址";
-    $("wb-user-display").textContent = wb ? wb.username : "easycolab";
-    $("wb-pass-display").textContent = !wb
-      ? "—"
-      : state.wbMaskPass ? "••••••••••••••••••••••••" : wb.password;
-    $("btn-wb-toggle-pass").textContent = state.wbMaskPass ? "显示" : "隐藏";
-    $("btn-wb-open-tab").disabled = !wb;
+    if (wb) {
+      $("wb-url-display").textContent = state.wbMaskUrl ? "https://••••••.trycloudflare.com" : wb.url;
+      $("btn-wb-toggle-url").textContent = state.wbMaskUrl ? msgKey("showUrl") : msgKey("hideUrl");
+      $("wb-user-display").textContent = wb.username || "xicolab";
+      $("wb-pass-display").textContent = state.wbMaskPass ? "••••••••••••" : (wb.password || "");
+      $("btn-wb-toggle-pass").textContent = state.wbMaskPass ? msgKey("showPass") : msgKey("hidePass");
+      const frame = $("wb-canvas-frame");
+      if (frame && state.wbLoadedUrl !== wb.url) {
+        state.wbLoadedUrl = wb.url;
+        frame.src = wb.url;
+      }
+    }
   }
 
   function renderMappings() {
-    const locked = ACTIVE_PHASES.has(state.snapshot.session.phase);
+    const locked = hasAnyActiveSession();
     $("mappings-locked-banner").classList.toggle("hidden", !locked);
-    ["input-krea-root", "btn-apply-krea", "select-map-category", "input-map-folder-id",
-      "input-map-relative", "btn-add-mapping", "btn-save-mappings", "input-bundle-sha",
-      "input-req-sha", "input-req-nodes", "input-req-models"].forEach((id) => {
-      $(id).disabled = locked;
-    });
+    ["input-krea-root", "btn-apply-krea", "select-map-category", "input-map-folder-id", "input-map-relative",
+      "btn-add-mapping", "btn-save-mappings", "input-bundle-sha", "input-req-sha", "input-req-nodes", "input-req-models",
+    ].forEach((id) => { const n = $(id); if (n) n.disabled = locked; });
 
-    // Populate category dropdown
     const catSelect = $("select-map-category");
-    const prevVal = catSelect.value || "loras";
-    const allCats = ["logs", "bundle", "workflows", "input", "output", ...(state.capabilities.model_categories || [])];
-    if (catSelect.options.length !== allCats.length) {
-      clearEl(catSelect);
-      allCats.forEach((c) => catSelect.appendChild(el("option", { value: c }, categoryZh(c))));
-      catSelect.value = allCats.includes(prevVal) ? prevVal : "loras";
-    }
+    const prevCat = catSelect.value || "loras";
+    const cats = ["logs", "bundle", "workflows", "input", "output", ...(state.capabilities.model_categories || [])];
+    clearEl(catSelect);
+    cats.forEach((c) => catSelect.append(el("option", { value: c }, categoryLabel(c))));
+    catSelect.value = cats.includes(prevCat) ? prevCat : "loras";
 
-    const entries = Object.entries(state.mappingsDraft.folders).sort(([a], [b]) => a.localeCompare(b));
-    $("mappings-count-badge").textContent = String(entries.length);
+    const folders = state.mappingsDraft.folders || {};
+    const keys = Object.keys(folders).sort();
+    $("mappings-count-badge").textContent = String(keys.length);
     $("btn-reset-mappings").classList.toggle("hidden", !state.mappingsDirty);
-    $("btn-save-mappings").textContent = state.mappingsDirty ? "保存映射 *" : "保存映射";
     $("btn-run-preflight").disabled = !state.token || state.mappingsDirty;
 
     const listEl = $("mappings-list");
     clearEl(listEl);
-    if (!entries.length) {
-      listEl.appendChild(el("p", { class: "muted-text" }, "暂未配置目录映射。请添加分类或套用上方 Krea 2 一键模板。"));
+    if (!keys.length) {
+      listEl.append(el("p", { class: "muted-text" }, tr("暂未配置目录，请套用模板或新增分类。", "No folders mapped yet. Apply a preset or add one.")));
     } else {
-      entries.forEach(([kind, b]) => {
-        const pfErr = state.preflight && state.preflight.errors && state.preflight.errors[kind];
-        const pfOk = state.preflight && state.preflight.folders && state.preflight.folders[kind];
-        const row = el("div", {
-          class: `list-row${pfErr ? " list-row-error" : pfOk ? " list-row-ok" : ""}`,
-        });
+      keys.forEach((k) => {
+        const b = folders[k];
+        const pfOk = state.preflight && state.preflight.folders && state.preflight.folders[k];
+        const pfErr = state.preflight && state.preflight.errors && state.preflight.errors[k];
+        const row = el("div", { class: `list-row${pfErr ? " list-row-error" : pfOk ? " list-row-ok" : ""}` });
         const main = el("div", { class: "list-row-main" });
-        const titleRow = el("div", { class: "inline-controls" });
-        titleRow.appendChild(el("div", { class: "list-row-title" }, categoryZh(kind)));
-        if (WRITABLE_KINDS.has(kind)) {
-          titleRow.appendChild(el("span", { class: "glass-badge badge-info" }, "需可写"));
-        }
-        const subText = b.relative ? `ID: ${b.folder_id}  /  ${b.relative}` : `ID: ${b.folder_id}`;
-        main.appendChild(titleRow);
-        main.appendChild(el("div", { class: "list-row-sub mono-text" }, subText));
-        if (pfErr) {
-          main.appendChild(el("div", { class: "list-row-sub text-warning" }, friendlyErrorZh(null, pfErr)));
-        } else if (pfOk) {
-          main.appendChild(
-            el("div", { class: "list-row-sub text-success" },
-              `已核验：${pfOk.name} (${pfOk.writable ? "可写" : "只读"})`),
-          );
-        }
-        row.appendChild(main);
-
-        if (!locked) {
-          const actions = el("div", { class: "list-row-actions" });
-          const editBtn = el("button", { type: "button", class: "btn btn-secondary btn-sm" }, "编辑");
-          editBtn.addEventListener("click", () => {
-            $("select-map-category").value = kind;
-            $("input-map-folder-id").value = b.folder_id;
-            $("input-map-relative").value = b.relative || "";
-          });
-          const rmBtn = el("button", { type: "button", class: "btn btn-danger btn-sm" }, "移除");
-          rmBtn.addEventListener("click", () => {
-            delete state.mappingsDraft.folders[kind];
-            state.mappingsDirty = true;
-            renderMappings();
-          });
-          actions.appendChild(editBtn);
-          actions.appendChild(rmBtn);
-          row.appendChild(actions);
-        }
-        listEl.appendChild(row);
+        main.append(el("div", { class: "list-row-title" }, categoryLabel(k)));
+        main.append(el("div", { class: "list-row-sub mono-text" }, `ID: ${b.folder_id}${b.relative ? ` / ${b.relative}` : ""}`));
+        if (pfErr) main.append(el("div", { class: "list-row-sub text-warning" }, friendlyError(null, pfErr)));
+        else if (pfOk) main.append(el("div", { class: "list-row-sub text-success" }, `${pfOk.name} (${pfOk.writable ? tr("可写", "Writable") : tr("只读", "Read-only")})`));
+        const actions = el("div", { class: "list-row-actions" });
+        const rm = el("button", { class: "btn btn-danger btn-sm", type: "button" }, tr("移除", "Remove"));
+        rm.disabled = locked;
+        rm.addEventListener("click", () => { delete state.mappingsDraft.folders[k]; state.mappingsDirty = true; renderMappings(); });
+        actions.append(rm);
+        row.append(main, actions);
+        listEl.append(row);
       });
     }
-
-    // Preflight detailed report
-    const report = $("preflight-report-body");
-    clearEl(report);
-    if (!state.preflight) {
-      report.appendChild(el("p", { class: "muted-text" }, "保存映射后点击「执行开机前预检」，核验通过将获得 10 分钟有效的开机预检编号。"));
-    } else {
-      const rem = preflightRemainingSeconds();
-      if (state.preflight.ok) {
-        report.appendChild(
-          el("div", { class: `notice-banner ${rem > 0 ? "notice-success" : "notice-warning"}` },
-            rem > 0
-              ? `全部核验通过 · 预检号 ${state.preflight.id.slice(0, 8)}… · 剩余 ${formatDuration(rem)}`
-              : "预检已超过 10 分钟有效期，请重新预检"),
-        );
-      } else {
-        const errs = Object.entries(state.preflight.errors || {});
-        report.appendChild(el("div", { class: "notice-banner notice-danger" }, `发现 ${errs.length} 项未通过，当前无法开机（id 为 null）。`));
-        errs.forEach(([k, msg]) => {
-          report.appendChild(el("div", { class: "preflight-err-line text-warning" }, `• [${k}] ${friendlyErrorZh(null, msg)}`));
-        });
-      }
-      Object.entries(state.preflight.folders || {}).forEach(([k, f]) => {
-        const line = el("div", { class: "row-between" });
-        line.appendChild(el("span", {}, `${k} → ${f.name}`));
-        line.appendChild(el("span", {
-          class: `glass-badge ${f.writable ? "badge-success" : "badge-muted"}`,
-        }, f.writable ? "可写" : "只读"));
-        report.appendChild(line);
-      });
-    }
+    renderDriveBrowser();
+    renderPreflightReport();
   }
 
   function renderDriveBrowser() {
     const crumbs = $("drive-breadcrumbs");
     clearEl(crumbs);
     state.driveStack.forEach((c, idx) => {
-      const b = el("button", {
-        type: "button",
-        class: `crumb-btn${idx === state.driveStack.length - 1 ? " active" : ""}`,
-      }, c.name);
-      b.addEventListener("click", () => {
-        state.driveStack = state.driveStack.slice(0, idx + 1);
-        browseDrive(c.id, null, false);
-      });
-      crumbs.appendChild(b);
+      const btn = el("button", { class: `crumb-btn${idx === state.driveStack.length - 1 ? " active" : ""}`, type: "button" }, c.name);
+      btn.addEventListener("click", () => { state.driveStack = state.driveStack.slice(0, idx + 1); browseDrive(c.id, null, false); });
+      crumbs.append(btn);
     });
-
     const cur = state.driveStack[state.driveStack.length - 1];
-    const showUseCur = Boolean(cur && cur.id !== "root");
-    $("drive-use-current-wrap").classList.toggle("hidden", !showUseCur);
-    if (showUseCur) {
-      $("btn-drive-use-current").textContent = `选用当前目录「${cur.name}」`;
-    }
-
+    $("drive-use-current-wrap").classList.toggle("hidden", !cur || cur.id === "root");
     $("drive-error-box").classList.toggle("hidden", !state.driveError);
     $("drive-error-box").textContent = state.driveError;
 
     const list = $("drive-folder-list");
     clearEl(list);
     if (!state.driveItems.length) {
-      const msg = !state.snapshot.google.drive
-        ? "请先在「连接 · 授权 · 密钥」完成 Google Drive 授权后再浏览目录。"
-        : "此目录下无子文件夹，或点击右上角「刷新」加载。";
-      list.appendChild(el("p", { class: "muted-text" }, msg));
+      list.append(el("p", { class: "muted-text" }, state.snapshot.google.drive ? tr("此目录下没有子文件夹。", "No subfolders here.") : tr("请先在设置页授权 Google Drive。", "Authorize Google Drive in Settings first.")));
     } else {
-      state.driveItems.forEach((item) => {
+      state.driveItems.forEach((it) => {
         const row = el("div", { class: "list-row" });
         const main = el("div", { class: "list-row-main" });
-        main.appendChild(el("div", { class: "list-row-title" }, item.name));
-        main.appendChild(el("div", { class: "list-row-sub mono-text" }, `${item.writable ? "可写" : "只读"} · ${item.id}`));
+        main.append(el("div", { class: "list-row-title" }, it.name), el("div", { class: "list-row-sub" }, it.writable ? tr("可写", "Writable") : tr("只读", "Read-only")));
         const actions = el("div", { class: "list-row-actions" });
-        const openBtn = el("button", { type: "button", class: "btn btn-secondary btn-sm" }, "进入");
-        openBtn.addEventListener("click", () => browseDrive(item.id, item.name, false));
-        const pickBtn = el("button", { type: "button", class: "btn btn-primary btn-sm" }, "选用 ID");
-        pickBtn.addEventListener("click", () => pickDriveFolderId(item.id, item.name));
-        actions.appendChild(openBtn);
-        actions.appendChild(pickBtn);
-        row.appendChild(main);
-        row.appendChild(actions);
-        list.appendChild(row);
+        const openBtn = el("button", { class: "btn btn-secondary btn-sm", type: "button" }, tr("打开", "Open"));
+        openBtn.addEventListener("click", () => browseDrive(it.id, it.name, false));
+        const pickBtn = el("button", { class: "btn btn-primary btn-sm", type: "button" }, tr("选择", "Select"));
+        pickBtn.addEventListener("click", () => {
+          $("input-map-folder-id").value = it.id;
+          $("input-map-relative").value = "";
+          if (!$("input-krea-root").value.trim()) $("input-krea-root").value = it.id;
+          showToast(tr("已选中文件夹", "Folder selected."));
+        });
+        actions.append(openBtn, pickBtn);
+        row.append(main, actions);
+        list.append(row);
       });
     }
     $("btn-drive-more").classList.toggle("hidden", !state.driveNextPage);
   }
 
-  function pickDriveFolderId(folderId, name) {
-    $("input-map-folder-id").value = folderId;
-    if (!$("input-krea-root").value.trim()) {
-      $("input-krea-root").value = folderId;
+  function renderPreflightReport() {
+    const body = $("preflight-report-body");
+    clearEl(body);
+    if (!state.preflight) {
+      body.append(el("p", { class: "muted-text" }, tr("点击「检查目录」可验证各目录权限是否正常。", "Click Check Folders to verify permissions.")));
+      return;
     }
-    showToast(`已选用目录「${name}」ID，可直接点击「添加 / 更新」或「套用模板」`);
+    const rem = preflightRemainingSeconds();
+    if (state.preflight.ok) {
+      body.append(el("div", { class: `notice-banner ${rem > 0 ? "notice-success" : "notice-warning"}` },
+        rem > 0 ? tr(`目录检查通过 · 剩余 ${formatDuration(rem)}`, `All checks passed · valid ${formatDuration(rem)}`)
+          : tr("上次检查已过期，可直接启动或重新检查。", "Previous check expired.")));
+    } else {
+      body.append(el("div", { class: "notice-banner notice-danger" }, tr(`发现 ${Object.keys(state.preflight.errors || {}).length} 处问题`, `Found ${Object.keys(state.preflight.errors || {}).length} issue(s)`)));
+      Object.entries(state.preflight.errors || {}).forEach(([k, v]) => {
+        body.append(el("div", { class: "preflight-err-line" }, `• [${k}] ${friendlyError(null, v)}`));
+      });
+    }
   }
 
   function renderDownloads() {
-    const sess = state.snapshot.session || {};
-    const isRunning = sess.phase === "running";
-    const tasks = Object.values(sess.tasks || {}).reverse();
-    const hasRunning = tasks.some((t) => t.state === "running");
+    const cur = activeSession();
+    const running = cur.phase === "running";
+    $("downloads-not-running-banner").classList.toggle("hidden", running);
+    $("dl-active-instance").textContent = displayGpuLabel(cur);
 
-    $("downloads-not-running-banner").classList.toggle("hidden", isRunning);
-    const submitBtn = $("btn-submit-download");
-    submitBtn.disabled = !isRunning || hasRunning;
-    submitBtn.textContent = !isRunning
-      ? "需先启动实例"
-      : hasRunning
-        ? "已有下载运行中（单实例限 1 个）"
-        : "提交至云端直写下载";
-
-    // Target select
-    const targetSel = $("dl-target");
+    const targetSelect = $("dl-target");
     const targets = writableModelTargets();
-    const prev = targetSel.value || "loras";
-    clearEl(targetSel);
-    targets.forEach((t) => targetSel.appendChild(el("option", { value: t }, categoryZh(t))));
-    if (targets.includes(prev)) targetSel.value = prev;
-    else if (targets.includes("loras")) targetSel.value = "loras";
+    const prevTarget = targetSelect.value || "loras";
+    clearEl(targetSelect);
+    targets.forEach((c) => targetSelect.append(el("option", { value: c }, categoryLabel(c))));
+    targetSelect.value = targets.includes(prevTarget) ? prevTarget : (targets.includes("loras") ? "loras" : (targets[0] || ""));
 
-    // Secrets readiness
     const sec = state.snapshot.secrets_configured || {};
-    $("dl-civitai-badge").className = `glass-badge ${sec.civitai_key ? "badge-success" : "badge-muted"}`;
-    $("dl-civitai-badge").textContent = `Civitai 密钥：${sec.civitai_key ? "已配置" : "未配置"}`;
-    $("dl-hf-badge").className = `glass-badge ${sec.huggingface_token ? "badge-success" : "badge-muted"}`;
-    $("dl-hf-badge").textContent = `HF Token：${sec.huggingface_token ? "已配置" : "未配置"}`;
+    const civ = $("dl-civitai-badge");
+    civ.className = `glass-badge ${sec.civitai_key ? "badge-success" : "badge-muted"}`;
+    civ.textContent = sec.civitai_key ? tr("Civitai：已保存", "Civitai: Ready") : tr("Civitai：未配置", "Civitai: Not set");
+    const hf = $("dl-hf-badge");
+    hf.className = `glass-badge ${sec.huggingface_token ? "badge-success" : "badge-muted"}`;
+    hf.textContent = sec.huggingface_token ? tr("Hugging Face：已保存", "Hugging Face: Ready") : tr("Hugging Face：未配置", "Hugging Face: Not set");
 
+    updateDownloadLinkPreview();
+
+    const tasks = Object.values(cur.tasks || {}).reverse();
     $("dl-tasks-count").textContent = String(tasks.length);
     const list = $("dl-tasks-list");
     clearEl(list);
     if (!tasks.length) {
-      list.appendChild(el("p", { class: "muted-text" }, "当前实例尚无模型下载记录。"));
-    } else {
-      tasks.forEach((t) => {
-        const card = el("div", { class: "glass-subtile" });
-        const head = el("div", { class: "row-between" });
-        head.appendChild(el("strong", { class: "mono-text" }, t.filename || `任务 #${String(t.id || "").slice(0, 10)}`));
-        const stClass = t.state === "succeeded" ? "badge-success" : t.state === "failed" ? "badge-warning" : "badge-info";
-        const stText = t.state === "succeeded" ? "已完成并回读核验" : t.state === "failed" ? "未完成" : "下载写入中";
-        head.appendChild(el("span", { class: `glass-badge ${stClass}` }, stText));
-        card.appendChild(head);
-
-        const bytesText = t.total_bytes > 0
-          ? `已传输：${formatBytes(t.bytes)} / ${formatBytes(t.total_bytes)}`
-          : `已传输：${formatBytes(t.bytes)}`;
-        card.appendChild(el("div", { class: "list-row-sub" }, bytesText));
-
-        if (t.state === "running" && t.total_bytes > 0) {
-          const pct = Math.min(100, Math.max(0, (t.bytes / t.total_bytes) * 100));
-          card.appendChild(el("progress", { class: "glass-progress mt-8", value: pct.toFixed(1), max: "100" }));
-        }
-        if (t.sha256) {
-          card.appendChild(el("div", { class: "list-row-sub mono-text text-success" }, `SHA-256: ${t.sha256}`));
-        }
-        if (t.error) {
-          card.appendChild(el("div", { class: "list-row-sub text-warning" }, friendlyErrorZh(null, t.error)));
-        }
-        list.appendChild(card);
-      });
+      list.append(el("p", { class: "muted-text" }, tr("当前实例暂无下载任务。", "No downloads on this instance yet.")));
+      return;
     }
-  }
-
-  function visibleEvents() {
-    const cutoff = state.logsClearedBefore;
-    const list = cutoff
-      ? state.events.filter((ev) => String(ev.at || "") > cutoff)
-      : state.events;
-    return [...list].reverse();
+    tasks.forEach((t) => {
+      const card = el("div", { class: "glass-subtile" });
+      const top = el("div", { class: "row-between" });
+      const badgeCls = t.state === "succeeded" ? "badge-success" : t.state === "failed" ? "badge-danger" : "badge-info";
+      const badgeTxt = t.state === "succeeded" ? tr("已完成", "Completed") : t.state === "failed" ? tr("未完成", "Failed") : tr("下载中", "Downloading");
+      top.append(el("strong", { class: "truncate-text" }, t.filename || `#${String(t.id || "").slice(0, 10)}`), el("span", { class: `glass-badge ${badgeCls}` }, badgeTxt));
+      card.append(top);
+      const bytesTxt = t.total_bytes > 0 ? `${formatBytes(t.bytes)} / ${formatBytes(t.total_bytes)}` : formatBytes(t.bytes);
+      card.append(el("div", { class: "list-row-sub" }, bytesTxt));
+      if (t.state === "running") {
+        const pct = t.total_bytes > 0 ? Math.min(100, Math.round((t.bytes / t.total_bytes) * 100)) : 0;
+        const bar = el("progress", { class: "glass-progress mt-8", max: "100", value: String(pct) });
+        card.append(bar);
+      }
+      if (t.sha256) card.append(el("div", { class: "list-row-sub text-success mono-text" }, `SHA-256: ${t.sha256}`));
+      if (t.error) card.append(el("div", { class: "list-row-sub text-warning" }, friendlyError(null, t.error)));
+      list.append(card);
+    });
   }
 
   function openRawLogModal(ev) {
-    const raw = JSON.stringify(ev, null, 2);
-    state.activeRawLogText = raw;
-    $("raw-log-title").textContent = `${eventTitleZh(ev.event)} (${ev.event || "event"})`;
-    $("raw-log-subtitle").textContent = `${String(ev.at || "").replace("T", " ").replace("+00:00", "")} · 原始英文日志`;
-    $("raw-log-pre").textContent = raw;
+    const pretty = JSON.stringify(ev, null, 2);
+    state.activeRawLogText = pretty;
+    $("raw-log-title").textContent = `${eventTitle(ev.event)} (${ev.event || "event"})`;
+    $("raw-log-subtitle").textContent = String(ev.at || "").replace("T", " ").replace("+00:00", "");
+    $("raw-log-pre").textContent = pretty;
     $("raw-log-modal").classList.remove("hidden");
   }
 
   function renderEvents() {
-    const rev = visibleEvents();
-    $("events-total-count").textContent = String(rev.length);
-    $("logs-archive-badge").textContent = `待同步 ${state.snapshot.archive_pending || 0}`;
-    if ($("btn-restore-logs-local")) {
-      $("btn-restore-logs-local").classList.toggle("hidden", !state.logsClearedBefore);
-    }
+    const cutoff = state.logsClearedBefore || "";
+    const visible = cutoff ? state.events.filter((ev) => String(ev.at || "") > cutoff) : state.events;
+    $("events-total-count").textContent = String(visible.length);
+    $("btn-restore-logs-local").classList.toggle("hidden", !cutoff);
 
-    // Dashboard mini events (latest 5)
     const mini = $("dash-events-list");
     clearEl(mini);
-    const top5 = rev.slice(0, 5);
-    if (!top5.length) {
-      mini.appendChild(el("p", { class: "muted-text" }, "暂无事件记录"));
+    const recent = [...visible].reverse().slice(0, 5);
+    if (!recent.length) {
+      mini.append(el("p", { class: "muted-text" }, tr("暂无动态记录", "No activity yet.")));
     } else {
-      top5.forEach((ev) => mini.appendChild(buildEventRow(ev, true)));
+      recent.forEach((ev) => {
+        const row = el("div", { class: "list-row list-row-clickable" });
+        const main = el("div", { class: "list-row-main" });
+        main.append(el("div", { class: "list-row-title" }, `${eventTitle(ev.event)}${ev.detail ? ` · ${detailLabel(ev.detail)}` : ""}`));
+        const timeShort = String(ev.at || "").replace("T", " ").replace("+00:00", "").slice(11, 19);
+        row.append(main, el("span", { class: "muted-label mono-text" }, timeShort));
+        row.addEventListener("click", () => openRawLogModal(ev));
+        mini.append(row);
+      });
     }
 
-    // Full events timeline
     const full = $("events-full-list");
     clearEl(full);
-    if (!rev.length) {
-      const emptyMsg = state.logsClearedBefore
-        ? "当前本机日志已清空啦～ 点击上方「恢复显示」可找回历史记录。"
-        : "暂无事件日志。";
-      full.appendChild(el("p", { class: "muted-text" }, emptyMsg));
-    } else {
-      rev.forEach((ev) => full.appendChild(buildEventRow(ev, false)));
+    const list = [...visible].reverse().slice(0, 120);
+    if (!list.length) {
+      full.append(el("p", { class: "muted-text" }, tr("当前没有可显示的日志。", "No logs to display.")));
+      return;
     }
+    list.forEach((ev) => {
+      const soft = isSoftTunnelWait(ev.error) || isSoftTunnelWait(ev.detail);
+      const hasErr = Boolean(ev.error && !soft);
+      const row = el("div", { class: `list-row list-row-clickable${hasErr ? " list-row-soft-warn" : soft ? " list-row-soft-info" : ""}` });
+      const main = el("div", { class: "list-row-main" });
+      const top = el("div", { class: "row-between" });
+      top.append(el("strong", {}, eventTitle(ev.event)), el("span", { class: "muted-label mono-text" }, String(ev.at || "").replace("T", " ").replace("+00:00", "")));
+      main.append(top);
+      const meta = [ev.detail ? detailLabel(ev.detail) : null, ev.gpu, ev.progress != null ? `${ev.progress}%` : null].filter(Boolean).join(" · ");
+      if (meta) main.append(el("div", { class: "list-row-sub" }, meta));
+      if (soft) main.append(el("div", { class: "list-row-sub text-info" }, detailLabel(ev.detail || "waiting_public_tunnel")));
+      if (hasErr) main.append(el("div", { class: "list-row-sub text-warning" }, friendlyError(ev.detail, ev.error)));
+      main.append(el("div", { class: "muted-label" }, tr("点击查看完整日志 ↗", "Click for full details ↗")));
+      row.append(main);
+      row.addEventListener("click", () => openRawLogModal(ev));
+      full.append(row);
+    });
   }
 
-  function buildEventRow(ev, compact) {
-    const soft = isSoftTunnelWait(ev.error) || isSoftTunnelWait(ev.detail);
-    const hasErr = Boolean(ev.error) && !soft;
-    const rowClass = `list-row list-row-clickable${hasErr ? " list-row-soft-warn" : soft ? " list-row-soft-info" : ""}`;
-    const row = el("div", { class: rowClass });
-    row.addEventListener("click", () => openRawLogModal(ev));
-    const main = el("div", { class: "list-row-main" });
-    const head = el("div", { class: "row-between" });
-    head.appendChild(el("strong", { class: hasErr ? "text-warning" : "" }, eventTitleZh(ev.event)));
-    const ts = String(ev.at || "").replace("T", " ").replace("+00:00", "");
-    head.appendChild(el("span", { class: "muted-label mono-text" }, compact ? ts.slice(-8) : ts));
-    main.appendChild(head);
+  function renderReceipts() {
+    const pending = state.snapshot.archive_pending || 0;
+    const badge = $("logs-archive-badge");
+    badge.textContent = pending > 0 ? tr(`待同步 ${pending}`, `Syncing ${pending}`) : tr("已同步", "Synced");
+    badge.className = `glass-badge ${pending > 0 ? "badge-warning" : "badge-success"}`;
 
-    const meta = [
-      ev.detail ? detailZh(ev.detail) : null,
-      ev.gpu ? `GPU: ${ev.gpu}` : null,
-      typeof ev.progress === "number" ? `步骤 ${ev.progress}%` : null,
-      ev.flush ? `写回: ${ev.flush === "confirmed" ? "已确认" : "未确认"}` : null,
-      ev.reason ? `原因: ${detailZh(ev.reason)}` : null,
-    ].filter(Boolean).join(" · ");
-    if (meta) main.appendChild(el("div", { class: "list-row-sub" }, meta));
-    if (ev.task) {
-      const t = ev.task;
-      const stZh = t.state === "succeeded" ? "已完成" : t.state === "failed" ? "未完成" : "下载中";
-      const tLine = `下载: ${stZh}${t.sha256 ? ` · SHA256: ${t.sha256.slice(0, 12)}…` : ""}${t.error ? ` · ${friendlyErrorZh(null, t.error)}` : ""}`;
-      main.appendChild(el("div", { class: "list-row-sub text-accent2" }, tLine));
-    }
-    if (soft) {
-      main.appendChild(el("div", { class: "list-row-sub text-info" }, "小云朵正在为 ComfyUI 铺好安全通道，马上就好啦～"));
-    } else if (hasErr) {
-      main.appendChild(el("div", { class: "list-row-sub text-warning" }, friendlyErrorZh(ev.detail, ev.error)));
-    }
-    if (!compact) {
-      main.appendChild(el("div", { class: "muted-label" }, "点击查看英文完整日志 ↗"));
-    }
-    row.appendChild(main);
-    return row;
-  }
-
-  function renderArchiveReceipts() {
     const list = $("archive-receipts-list");
     clearEl(list);
     if (!state.archiveReceipts.length) {
-      list.appendChild(el("p", { class: "muted-text" }, "尚未提交反馈。"));
+      list.append(el("p", { class: "muted-text" }, tr("暂无发送记录", "No feedback sent yet.")));
       return;
     }
-    state.archiveReceipts.forEach((rec) => {
-      const saved = rec.state === "saved_to_drive";
-      const row = el("div", { class: `list-row${saved ? " list-row-ok" : ""}` });
+    state.archiveReceipts.forEach((r) => {
+      const row = el("div", { class: "list-row" });
       const main = el("div", { class: "list-row-main" });
-      main.appendChild(el("div", { class: "list-row-title" }, `[${rec.category}] ${rec.preview}`));
-      main.appendChild(
-        el("div", {
-          class: `list-row-sub ${saved ? "text-success" : "text-warning"}`,
-        }, saved
-          ? `已归档至 Google Drive · ${rec.saved_at || ""}`
-          : "已写入本机队列 (queued_for_drive)，尚未确认写入网盘"),
-      );
-      row.appendChild(main);
-      if (!saved) {
-        const btn = el("button", { type: "button", class: "btn btn-secondary btn-sm" }, "查状态");
-        btn.addEventListener("click", async () => {
-          try {
-            const res = await apiFetch("GET", `/v1/archives/${encodeURIComponent(rec.id)}`);
-            rec.state = res.state || rec.state;
-            rec.saved_at = res.saved_at || null;
-            renderArchiveReceipts();
-          } catch (err) {
-            showToast(formatApiError(err), true);
-          }
-        });
-        row.appendChild(btn);
-      }
-      list.appendChild(row);
+      main.append(el("div", { class: "list-row-title" }, `[${r.category}] ${r.preview || r.id.slice(0, 10)}`));
+      main.append(el("div", { class: `list-row-sub ${r.state === "saved_to_drive" ? "text-success" : "text-warning"}` },
+        r.state === "saved_to_drive" ? tr(`已同步至网盘 · ${r.saved_at || ""}`, `Saved to Drive · ${r.saved_at || ""}`) : tr("等待同步网盘…", "Queued for Drive sync...")));
+      row.append(main);
+      list.append(row);
     });
   }
 
   function renderSettings() {
-    if (!$("input-server-url").matches(":focus")) {
-      $("input-server-url").value = state.serverOrigin;
-    }
-    $("chk-session-storage").checked = state.rememberInSession;
+    $("input-server-url").value = state.serverOrigin;
     $("btn-clear-token").classList.toggle("hidden", !state.token);
     $("conn-error-box").classList.toggle("hidden", !state.connectionError);
     $("conn-error-box").textContent = state.connectionError;
-    $("settings-rtt-hint").textContent = state.rttMs !== null
-      ? `最近测得控制机往返时延：${state.rttMs} ms（单调计时器测得，非 Colab 显卡延迟）。`
-      : "时延由浏览器单调计时器（performance.now）测得，表示到控制机的往返时延（非 Colab 显卡延迟）。";
+
+    $("oauth-drive-email").textContent = (state.snapshot.google && state.snapshot.google.drive) || tr("未授权", "Not linked");
+    $("oauth-colab-email").textContent = (state.snapshot.google && state.snapshot.google.colab) || tr("未授权", "Not linked");
+
+    const locked = hasAnyActiveSession();
+    $("oauth-active-lock").classList.toggle("hidden", !locked);
+    $("btn-begin-oauth").disabled = !state.token || locked;
+    $("oauth-start-wrap").classList.toggle("hidden", Boolean(state.loginFlow));
+    $("oauth-flow-panel").classList.toggle("hidden", !state.loginFlow);
+    if (state.loginFlow) {
+      $("oauth-step-desc").textContent = state.loginFlow.step === "colab"
+        ? tr("第 2 步：打开 Colab 授权页面并粘贴授权码。", "Step 2: Open Colab auth page and paste code below.")
+        : tr("第 1 步：请在浏览器完成 Google Drive 授权…", "Step 1: Complete Google Drive authorization in browser...");
+      $("oauth-code-wrap").classList.toggle("hidden", state.loginFlow.step !== "colab");
+    }
 
     const sec = state.snapshot.secrets_configured || {};
-    $("sec-civitai-status").className = `glass-badge ${sec.civitai_key ? "badge-success" : "badge-muted"}`;
-    $("sec-civitai-status").textContent = sec.civitai_key ? "已配置" : "未配置";
-    $("btn-clear-civitai").disabled = !state.token || !sec.civitai_key;
-
-    $("sec-hf-status").className = `glass-badge ${sec.huggingface_token ? "badge-success" : "badge-muted"}`;
-    $("sec-hf-status").textContent = sec.huggingface_token ? "已配置" : "未配置";
-    $("btn-clear-hf").disabled = !state.token || !sec.huggingface_token;
-  }
-
-  function renderOAuth() {
-    const g = state.snapshot.google || {};
-    const active = ACTIVE_PHASES.has(state.snapshot.session.phase);
-    $("oauth-drive-email").textContent = g.drive || "未授权";
-    $("oauth-colab-email").textContent = g.colab || "未授权";
-    $("oauth-active-lock").classList.toggle("hidden", !active);
-    $("btn-begin-oauth").disabled = !state.token || active;
-
-    const flow = state.loginFlow;
-    $("oauth-start-wrap").classList.toggle("hidden", Boolean(flow));
-    $("oauth-flow-panel").classList.toggle("hidden", !flow);
-    if (flow) {
-      $("oauth-step-desc").textContent =
-        flow.step === "drive"
-          ? "第 1 步：请在新标签页完成 Google Drive 授权（自动轮询进度中）…"
-          : flow.step === "colab"
-            ? "第 2 步：请打开 Colab 授权页面，复制 Google 显示的一次性授权码并粘贴提交。"
-            : "授权未完成或已过期，请取消后重新发起。";
-      $("oauth-code-wrap").classList.toggle("hidden", flow.step !== "colab");
-    }
-  }
-
-  function syncMappingInputsFromDraft() {
-    $("input-bundle-sha").value = state.mappingsDraft.bundle_sha256 || "";
-    $("input-req-sha").value = state.mappingsDraft.requirements_sha256 || "";
-    $("input-req-nodes").value = (state.mappingsDraft.required_nodes || []).join(", ");
-    const lines = [];
-    Object.entries(state.mappingsDraft.required_models || {})
-      .sort(([a], [b]) => a.localeCompare(b))
-      .forEach(([k, files]) => files.forEach((f) => lines.push(`${k}:${f}`)));
-    $("input-req-models").value = lines.join("\n");
-  }
-
-  function syncDraftFromMappingInputs() {
-    state.mappingsDraft.bundle_sha256 = $("input-bundle-sha").value.trim();
-    state.mappingsDraft.requirements_sha256 = $("input-req-sha").value.trim();
-    state.mappingsDraft.required_nodes = $("input-req-nodes").value
-      .split(/[,，\n]/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const reqModels = {};
-    $("input-req-models").value
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean)
-      .forEach((line) => {
-        const idx = line.indexOf(":");
-        if (idx <= 0 || idx >= line.length - 1) return;
-        const cat = line.slice(0, idx).trim();
-        const file = line.slice(idx + 1).trim();
-        if (!reqModels[cat]) reqModels[cat] = [];
-        if (!reqModels[cat].includes(file)) reqModels[cat].push(file);
-      });
-    state.mappingsDraft.required_models = reqModels;
-  }
-
-  function clampInt(val, min, max, fallback) {
-    const n = parseInt(val, 10);
-    if (Number.isNaN(n)) return fallback;
-    return Math.min(max, Math.max(min, n));
-  }
-
-  async function copyToClipboard(text, label) {
-    try {
-      await navigator.clipboard.writeText(text);
-      showToast(`已复制${label}`);
-    } catch {
-      showToast(`复制失败，请手动选中复制${label}`, true);
-    }
+    const cStatus = $("sec-civitai-status");
+    cStatus.textContent = sec.civitai_key ? tr("已保存", "Saved") : tr("未配置", "Not set");
+    cStatus.className = `glass-badge ${sec.civitai_key ? "badge-success" : "badge-muted"}`;
+    const hStatus = $("sec-hf-status");
+    hStatus.textContent = sec.huggingface_token ? tr("已保存", "Saved") : tr("未配置", "Not set");
+    hStatus.className = `glass-badge ${sec.huggingface_token ? "badge-success" : "badge-muted"}`;
   }
 
   // ==================== Event Bindings ====================
 
   function bindEvents() {
-    // Navigation & jump shortcuts
-    document.querySelectorAll("[data-nav]").forEach((btn) => {
-      btn.addEventListener("click", () => switchSection(btn.dataset.nav));
-    });
-    document.querySelectorAll("[data-jump]").forEach((btn) => {
-      btn.addEventListener("click", () => switchSection(btn.dataset.jump));
-    });
-
-    // Dual-theme switches
-    document.querySelectorAll("[data-theme-set]").forEach((btn) => {
-      btn.addEventListener("click", () => applyTheme(btn.dataset.themeSet));
-    });
+    document.querySelectorAll("[data-nav]").forEach((btn) => btn.addEventListener("click", () => switchSection(btn.dataset.nav)));
+    document.querySelectorAll("[data-jump]").forEach((btn) => btn.addEventListener("click", () => switchSection(btn.dataset.jump)));
+    document.querySelectorAll("[data-theme-set]").forEach((btn) => btn.addEventListener("click", () => applyTheme(btn.dataset.themeSet)));
+    document.querySelectorAll("[data-lang-set]").forEach((btn) => btn.addEventListener("click", () => applyLanguage(btn.dataset.langSet)));
 
     $("toast-banner").addEventListener("click", () => $("toast-banner").classList.add("hidden"));
     $("top-refresh-btn").addEventListener("click", () => refreshState(false));
     $("offline-retry-btn").addEventListener("click", () => refreshState(false));
-    $("btn-refresh-hero").addEventListener("click", () => refreshState(false));
-    $("btn-wb-refresh-state").addEventListener("click", () => refreshState(false));
-    $("btn-refresh-usage").addEventListener("click", () => refreshUsage());
+    $("btn-switcher-new").addEventListener("click", () => {
+      switchSection("dashboard");
+      $("launch-card").scrollIntoView({ behavior: "smooth" });
+    });
 
-    // Launch controls
-    $("chk-high-memory").addEventListener("change", (e) => { state.highMemory = e.target.checked; });
-    $("slider-idle").addEventListener("input", (e) => {
-      state.idleMinutes = clampInt(e.target.value, 5, 120, 30);
-      $("label-idle-val").textContent = `${state.idleMinutes} 分钟`;
-    });
-    $("slider-max-runtime").addEventListener("input", (e) => {
-      state.maxRuntimeMinutes = clampInt(e.target.value, 20, 720, 240);
-      $("label-max-runtime-val").textContent = `${state.maxRuntimeMinutes} 分钟`;
-    });
-    $("running-idle-slider").addEventListener("input", (e) => {
-      $("running-idle-val").textContent = String(clampInt(e.target.value, 5, 120, 30));
-    });
+    // Dashboard
+    $("btn-refresh-hero").addEventListener("click", () => refreshState(false));
+    $("btn-open-workbench-hero").addEventListener("click", () => { loadWorkbench(); switchSection("workbench"); });
+    $("btn-go-downloads-hero").addEventListener("click", () => switchSection("downloads"));
+    $("btn-stop-session").addEventListener("click", openStopModal);
+    $("running-idle-slider").addEventListener("input", () => { $("running-idle-val").textContent = $("running-idle-slider").value; });
     $("btn-apply-running-idle").addEventListener("click", applyRunningIdle);
+    $("chk-high-memory").addEventListener("change", (e) => { state.highMemory = Boolean(e.target.checked); });
+    $("slider-idle").addEventListener("input", (e) => { state.idleMinutes = clampInt(e.target.value, 5, 120, 30); $("label-idle-val").textContent = `${state.idleMinutes} ${tr("分钟", "min")}`; });
+    $("slider-max-runtime").addEventListener("input", (e) => { state.maxRuntimeMinutes = clampInt(e.target.value, 20, 720, 240); $("label-max-runtime-val").textContent = `${state.maxRuntimeMinutes} ${tr("分钟", "min")}`; });
     $("btn-dashboard-preflight").addEventListener("click", runPreflight);
     $("btn-start-session").addEventListener("click", startSession);
+    $("btn-refresh-usage").addEventListener("click", refreshUsage);
 
-    // Stop confirmation modal
-    const openStopModal = () => {
-      const busy = Boolean(state.snapshot.session && state.snapshot.session.busy);
-      $("stop-modal-body").textContent = busy
-        ? "检测到工作台队列或模型下载正在运行。停机将尽量等待 Google Drive 缓存写回并释放显卡，请等待 release_confirmed 确认。"
-        : "停机将关闭 ComfyUI、尽量等待 Google Drive 缓存写回并通知 Colab 释放显卡以停止计费。";
-      $("stop-modal").classList.remove("hidden");
-    };
-    $("btn-stop-session").addEventListener("click", openStopModal);
-    $("btn-wb-stop").addEventListener("click", openStopModal);
+    // Stop modal
     $("stop-modal-cancel").addEventListener("click", () => $("stop-modal").classList.add("hidden"));
-    $("stop-modal-confirm").addEventListener("click", () => {
-      $("stop-modal").classList.add("hidden");
-      stopSession();
-    });
+    $("stop-modal-confirm").addEventListener("click", () => { $("stop-modal").classList.add("hidden"); stopSession(); });
 
-    // Workbench
-    $("btn-open-workbench-hero").addEventListener("click", () => {
-      switchSection("workbench");
+    // Workbench / Canvas
+    $("btn-wb-refresh-state").addEventListener("click", () => refreshState(false));
+    $("btn-wb-toggle-url").addEventListener("click", () => { state.wbMaskUrl = !state.wbMaskUrl; renderWorkbench(); });
+    $("btn-wb-toggle-pass").addEventListener("click", () => { state.wbMaskPass = !state.wbMaskPass; renderWorkbench(); });
+    $("btn-wb-copy-pass").addEventListener("click", async () => {
+      if (!state.workbench) return;
+      try {
+        await navigator.clipboard.writeText(state.workbench.password || "");
+        showToast(tr(`已复制密码（账号：${state.workbench.username || "xicolab"}）`, `Password copied (user: ${state.workbench.username || "xicolab"})`));
+      } catch {
+        showToast(tr("请先点击「显示密码」手动复制", "Click Show to copy password manually."), true);
+      }
     });
-    $("btn-wb-toggle-url").addEventListener("click", () => {
-      state.wbMaskUrl = !state.wbMaskUrl;
-      renderWorkbench();
+    $("btn-wb-reload-frame").addEventListener("click", () => {
+      const f = $("wb-canvas-frame");
+      if (state.workbench && f) f.src = state.workbench.url;
+      else loadWorkbench();
     });
-    $("btn-wb-toggle-pass").addEventListener("click", () => {
-      state.wbMaskPass = !state.wbMaskPass;
-      renderWorkbench();
+    $("btn-wb-fullscreen").addEventListener("click", enterCanvasFullscreen);
+    $("btn-wb-exit-fullscreen").addEventListener("click", exitCanvasFullscreen);
+    document.addEventListener("fullscreenchange", () => {
+      if (!document.fullscreenElement && state.wbFullscreen) exitCanvasFullscreen();
     });
-    $("btn-wb-copy-user").addEventListener("click", () => {
-      if (state.workbench) copyToClipboard(state.workbench.username, "工作台用户名");
-    });
-    $("btn-wb-copy-pass").addEventListener("click", () => {
-      if (state.workbench) copyToClipboard(state.workbench.password, "工作台密码");
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && state.wbFullscreen) exitCanvasFullscreen();
     });
     $("btn-wb-open-tab").addEventListener("click", () => {
-      if (!state.workbench) return;
-      // Password is NEVER placed in URL; browser shows native HTTP Basic Auth prompt
-      window.open(state.workbench.url, "_blank", "noopener,noreferrer");
+      if (state.workbench) window.open(state.workbench.url, "_blank", "noopener,noreferrer");
     });
-    $("btn-wb-reload-creds").addEventListener("click", loadWorkbench);
+    $("btn-wb-stop").addEventListener("click", openStopModal);
 
-    // Mappings & Drive browser
+    // Mappings
     $("btn-apply-krea").addEventListener("click", () => {
       const rootId = $("input-krea-root").value.trim();
-      if (!FOLDER_ID_REGEX.test(rootId)) {
-        showToast("请输入或从右侧网盘点选有效的 8–160 位 Folder ID", true);
-        return;
-      }
+      if (!FOLDER_ID_REGEX.test(rootId)) { showToast(tr("请先选择或填写有效的根目录 ID", "Enter or pick a valid root folder ID."), true); return; }
       state.mappingsDraft = krea2Preset(rootId);
       state.mappingsDirty = true;
       syncMappingInputsFromDraft();
       renderMappings();
-      showToast("已套用 Krea 2 推荐映射模板，点击「保存映射」后执行预检");
+      showToast(tr("已套用目录模板，请点击保存", "Preset applied. Click Save Mappings to confirm."));
     });
     $("btn-add-mapping").addEventListener("click", () => {
       const cat = $("select-map-category").value;
       const fid = $("input-map-folder-id").value.trim();
       const rel = $("input-map-relative").value.trim();
-      if (!FOLDER_ID_REGEX.test(fid)) { showToast("folder_id 须为 8–160 位字母/数字/_/-", true); return; }
-      if (!isValidRelativePath(rel)) { showToast("相对路径禁止绝对路径前缀、.. 或非法符号", true); return; }
+      if (!cat || !FOLDER_ID_REGEX.test(fid)) { showToast(tr("请选择分类并填写有效的文件夹 ID", "Select a category and valid folder ID."), true); return; }
+      if (!isValidRelativePath(rel)) { showToast(tr("子目录路径无效", "Invalid subfolder path."), true); return; }
       state.mappingsDraft.folders[cat] = { folder_id: fid, relative: rel };
       state.mappingsDirty = true;
       renderMappings();
     });
     ["input-bundle-sha", "input-req-sha", "input-req-nodes", "input-req-models"].forEach((id) => {
-      $(id).addEventListener("input", () => {
-        syncDraftFromMappingInputs();
-        state.mappingsDirty = true;
-        renderMappings();
-      });
+      $(id).addEventListener("input", () => { state.mappingsDirty = true; syncDraftFromMappingInputs(); });
     });
     $("btn-reset-mappings").addEventListener("click", () => {
       state.mappingsDraft = cloneMappings(state.snapshot.mappings);
@@ -1879,94 +2079,81 @@
     });
     $("btn-save-mappings").addEventListener("click", saveMappings);
     $("btn-run-preflight").addEventListener("click", runPreflight);
-
     $("btn-drive-refresh").addEventListener("click", () => {
-      const cur = state.driveStack[state.driveStack.length - 1];
-      browseDrive(cur ? cur.id : "root", null, !cur || cur.id === "root");
+      const cur = state.driveStack[state.driveStack.length - 1] || { id: "root" };
+      browseDrive(cur.id, null, cur.id === "root");
     });
     $("btn-drive-use-current").addEventListener("click", () => {
       const cur = state.driveStack[state.driveStack.length - 1];
-      if (cur && cur.id !== "root") pickDriveFolderId(cur.id, cur.name);
+      if (!cur || cur.id === "root") return;
+      $("input-map-folder-id").value = cur.id;
+      $("input-map-relative").value = "";
+      if (!$("input-krea-root").value.trim()) $("input-krea-root").value = cur.id;
+      showToast(tr("已选中当前目录", "Current folder selected."));
     });
     $("btn-drive-more").addEventListener("click", () => {
-      const cur = state.driveStack[state.driveStack.length - 1];
-      if (state.driveNextPage) browseDrive(cur ? cur.id : "root", null, false, state.driveNextPage);
+      const cur = state.driveStack[state.driveStack.length - 1] || { id: "root" };
+      if (state.driveNextPage) browseDrive(cur.id, null, false, state.driveNextPage);
     });
 
     // Downloads
-    document.querySelectorAll("[data-dl-source]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.downloadSource = btn.dataset.dlSource;
-        document.querySelectorAll("[data-dl-source]").forEach((b) => {
-          b.classList.toggle("active", b.dataset.dlSource === state.downloadSource);
-        });
-        $("dl-fields-civitai").classList.toggle("hidden", state.downloadSource !== "civitai");
-        $("dl-fields-huggingface").classList.toggle("hidden", state.downloadSource !== "huggingface");
-        $("dl-fields-direct").classList.toggle("hidden", state.downloadSource !== "direct");
-      });
+    $("dl-url-input").addEventListener("input", updateDownloadLinkPreview);
+    $("btn-dl-quick-civitai-save").addEventListener("click", async () => {
+      const val = $("dl-quick-civitai-input").value.trim();
+      $("dl-quick-civitai-input").value = "";
+      if (val) await saveSecrets({ civitai_key: val });
     });
     $("btn-submit-download").addEventListener("click", submitDownload);
 
-    // Events & Feedback
-    $("select-events-limit").addEventListener("change", (e) => {
-      state.eventsLimit = clampInt(e.target.value, 1, 250, 70);
-      refreshEvents(false);
-    });
+    // Logs & Feedback
+    $("select-events-limit").addEventListener("change", (e) => { state.eventsLimit = clampInt(e.target.value, 1, 250, 70); refreshEvents(false); });
     $("btn-refresh-events").addEventListener("click", () => refreshEvents(false));
     $("btn-clear-logs-local").addEventListener("click", () => {
-      const latestAt = state.events.reduce((acc, ev) => (String(ev.at || "") > acc ? String(ev.at || "") : acc), "");
-      state.logsClearedBefore = latestAt || new Date().toISOString();
+      const newest = state.events.reduce((m, ev) => (String(ev.at || "") > m ? String(ev.at || "") : m), "");
+      state.logsClearedBefore = newest || new Date().toISOString();
       localStorage.setItem("xicolab_logs_cleared_before", state.logsClearedBefore);
       renderEvents();
-      showToast("已清理本机显示的日志啦（仅影响当前浏览器，不影响云端归档哦～）");
+      showToast(tr("已清理本机显示的日志", "Logs cleared on this device."));
     });
     $("btn-restore-logs-local").addEventListener("click", () => {
       state.logsClearedBefore = "";
       localStorage.removeItem("xicolab_logs_cleared_before");
       renderEvents();
-      showToast("已恢复显示本机日志列表～");
+      showToast(tr("已恢复显示日志", "Logs restored."));
     });
     $("raw-log-close").addEventListener("click", () => $("raw-log-modal").classList.add("hidden"));
-    $("raw-log-modal").addEventListener("click", (e) => {
-      if (e.target === $("raw-log-modal")) $("raw-log-modal").classList.add("hidden");
-    });
-    $("raw-log-copy").addEventListener("click", () => {
-      if (state.activeRawLogText) copyToClipboard(state.activeRawLogText, "英文完整日志");
+    $("raw-log-modal").addEventListener("click", (e) => { if (e.target === $("raw-log-modal")) $("raw-log-modal").classList.add("hidden"); });
+    $("raw-log-copy").addEventListener("click", async () => {
+      if (!state.activeRawLogText) return;
+      try { await navigator.clipboard.writeText(state.activeRawLogText); showToast(tr("已复制日志", "Log copied.")); } catch {}
     });
     $("btn-submit-feedback").addEventListener("click", submitFeedback);
 
-    // Settings: Pairing, Ping, OAuth, Secrets
+    // Settings
     $("btn-toggle-token-vis").addEventListener("click", () => {
       const inp = $("input-pairing-token");
       const show = inp.type === "password";
       inp.type = show ? "text" : "password";
-      $("btn-toggle-token-vis").textContent = show ? "隐藏" : "显示";
+      $("btn-toggle-token-vis").textContent = show ? msgKey("hide") : msgKey("show");
     });
     $("chk-session-storage").addEventListener("change", (e) => {
-      state.rememberInSession = e.target.checked;
-      if (state.rememberInSession && state.token) {
-        sessionStorage.setItem("easycolab_pairing_token", state.token);
-      } else {
-        sessionStorage.removeItem("easycolab_pairing_token");
-      }
+      state.rememberInSession = Boolean(e.target.checked);
+      if (!state.rememberInSession) sessionStorage.removeItem("xicolab_pairing_token");
+      else if (state.token) sessionStorage.setItem("xicolab_pairing_token", state.token);
     });
     $("btn-save-connect").addEventListener("click", () => {
       try {
         const origin = validateOrigin($("input-server-url").value);
-        const rawTok = $("input-pairing-token").value.trim();
-        const effectiveTok = rawTok || state.token;
-        if (!TOKEN_REGEX.test(effectiveTok)) {
-          throw new Error("配对令牌须为 32–128 位字母、数字、下划线或短横线");
+        const inputToken = $("input-pairing-token").value.trim();
+        const effectiveToken = inputToken || state.token;
+        if (!TOKEN_REGEX.test(effectiveToken)) {
+          throw new Error(tr("配对令牌须为 32–128 位字母、数字、下划线或短横线", "Token must be 32–128 URL-safe characters."));
         }
         state.serverOrigin = origin;
-        state.token = effectiveTok;
-        localStorage.setItem("easycolab_server_origin", origin);
-        if (state.rememberInSession) {
-          sessionStorage.setItem("easycolab_pairing_token", effectiveTok);
-        } else {
-          sessionStorage.removeItem("easycolab_pairing_token");
-        }
+        state.token = effectiveToken;
         $("input-pairing-token").value = "";
+        localStorage.setItem("xicolab_server_origin", origin);
+        if (state.rememberInSession) sessionStorage.setItem("xicolab_pairing_token", effectiveToken);
         state.connectionError = "";
         connectAndSync(true);
       } catch (err) {
@@ -1980,9 +2167,8 @@
         state.rttMs = await measurePingMs();
         state.isConnected = true;
         state.isDisconnected = false;
-        state.connectionError = "";
-        renderAll();
-        showToast(`控制机往返时延 ${state.rttMs} ms`);
+        renderTopHeader();
+        showToast(tr(`连接正常 · ${state.rttMs} ms`, `Connected · ${state.rttMs} ms`));
       } catch (err) {
         handleConnectionError(err, true);
       }
@@ -1994,56 +2180,46 @@
       state.isDisconnected = false;
       state.rttMs = null;
       state.workbench = null;
-      sessionStorage.removeItem("easycolab_pairing_token");
+      sessionStorage.removeItem("xicolab_pairing_token");
       renderAll();
-      showToast("已清除当前会话的配对令牌");
+      showToast(tr("已清除本地配对令牌", "Pairing token cleared."));
     });
-
-    $("btn-begin-oauth").addEventListener("click", beginGoogleOAuth);
+    $("btn-begin-oauth").addEventListener("click", beginOAuth);
     $("btn-oauth-open-url").addEventListener("click", () => {
       if (!state.loginFlow) return;
-      const url = state.loginFlow.step === "colab" ? state.loginFlow.colabUrl : state.loginFlow.driveUrl;
-      if (url) window.open(url, "_blank", "noopener,noreferrer");
+      const u = state.loginFlow.step === "colab" ? state.loginFlow.colabUrl : state.loginFlow.driveUrl;
+      if (u) window.open(u, "_blank", "noopener,noreferrer");
     });
-    $("btn-oauth-poll").addEventListener("click", pollGoogleOAuthOnce);
-    $("btn-oauth-complete").addEventListener("click", completeGoogleOAuth);
-    $("btn-oauth-cancel").addEventListener("click", () => {
-      clearInterval(state.loginPollTimer);
-      state.loginFlow = null;
-      renderOAuth();
-    });
+    $("btn-oauth-poll").addEventListener("click", () => pollOAuthOnce(false));
+    $("btn-oauth-cancel").addEventListener("click", () => { clearInterval(state.loginPollTimer); state.loginFlow = null; renderSettings(); });
+    $("btn-oauth-complete").addEventListener("click", completeOAuth);
 
     $("btn-save-civitai").addEventListener("click", () => {
       const val = $("input-civitai-key").value.trim();
-      if (!val) return;
       $("input-civitai-key").value = "";
-      updateSecret("civitai_key", val);
+      if (val) saveSecrets({ civitai_key: val });
     });
-    $("btn-clear-civitai").addEventListener("click", () => updateSecret("civitai_key", null));
+    $("btn-clear-civitai").addEventListener("click", () => saveSecrets({ civitai_key: null }));
     $("btn-save-hf").addEventListener("click", () => {
       const val = $("input-hf-token").value.trim();
-      if (!val) return;
       $("input-hf-token").value = "";
-      updateSecret("huggingface_token", val);
+      if (val) saveSecrets({ huggingface_token: val });
     });
-    $("btn-clear-hf").addEventListener("click", () => updateSecret("huggingface_token", null));
+    $("btn-clear-hf").addEventListener("click", () => saveSecrets({ huggingface_token: null }));
+  }
 
-    // 1s ticker to keep preflight 10-minute countdown accurate
-    setInterval(() => {
-      if (state.preflight && state.preflight.ok) {
-        renderDashboard();
-        renderMappings();
-      }
-    }, 1000);
+  function openStopModal() {
+    const cur = activeSession();
+    $("stop-modal-body").textContent = cur.busy
+      ? tr("当前实例还有任务或下载正在运行，确认停止并释放吗？", "Tasks or downloads are running on this instance. Stop and release it anyway?")
+      : tr("将保存网盘缓存并释放当前云端实例。", "Pending Drive writes will be flushed before releasing this instance.");
+    $("stop-modal").classList.remove("hidden");
   }
 
   // ==================== Bootstrap ====================
 
-  applyTheme(state.theme);
   bindEvents();
-  syncMappingInputsFromDraft();
-  renderAll();
-  if (state.token) {
-    connectAndSync(false);
-  }
+  applyTheme(state.theme);
+  applyLanguage(state.lang);
+  if (state.token) connectAndSync(false);
 })();

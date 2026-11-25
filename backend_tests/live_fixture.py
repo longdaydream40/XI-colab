@@ -1,4 +1,4 @@
-"""Isolated two-client smoke fixture; no Google, Colab or Drive network calls."""
+"""Isolated multi-client smoke & screenshot fixture; no Google, Colab or Drive network calls."""
 
 import sys
 import time

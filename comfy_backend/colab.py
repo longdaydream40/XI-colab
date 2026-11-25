@@ -18,6 +18,7 @@ from colab_cli.client import (
     Client,
     ColabRequestError,
     Prod,
+    Shape,
     TooManyAssignmentsError,
     Variant,
     resolve_assign_shape,
@@ -31,19 +32,13 @@ from .schema import Problem
 class TimedSession(requests.Session):
     def request(self, method, url, **kwargs):
         allocating = method == "POST" and urlsplit(url).path == "/tun/m/assign"
-        # Colab can take several minutes to provision a GPU. A short read timeout
-        # interrupts a valid allocation while ordinary account requests stay bounded.
         kwargs.setdefault("timeout", (7, 210 if allocating else 30))
         kwargs.setdefault("allow_redirects", False)
         return super().request(method, url, **kwargs)
 
 
 class ColabKeepalive:
-    """Maintains an official Colab Runtime Proxy WebSocket & tunnel keep-alive strictly while a session is active.
-
-    Prevents Colab's ~20-minute headless orphan-runtime reaper from terminating a busy GPU job,
-    and tears down immediately when the session stops, idles out, or hits max_runtime.
-    """
+    """Maintains an official Colab Runtime Proxy WebSocket & tunnel keep-alive strictly while a session is active."""
 
     def __init__(self, colab):
         self._colab = colab
@@ -155,7 +150,7 @@ class ColabKeepalive:
             f"X-Colab-Runtime-Proxy-Token: {token}",
             f"Authorization: Bearer {token}",
             "X-Colab-Client-Agent: vscode",
-            "User-Agent: EasyColab/2.0",
+            "User-Agent: XIcolab/1.2",
         ]
         return websocket.create_connection(
             ws_url,
@@ -196,7 +191,7 @@ class ColabKeepalive:
             "channel": "shell",
             "header": {
                 "msg_id": msg_id,
-                "username": "easycolab",
+                "username": "xicolab",
                 "session": self._session_id,
                 "date": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
                 "msg_type": "execute_request",
@@ -205,7 +200,7 @@ class ColabKeepalive:
             "parent_header": {},
             "metadata": {},
             "content": {
-                "code": "_easycolab_hb = 1",
+                "code": "_xicolab_hb = 1",
                 "silent": False,
                 "store_history": False,
                 "user_expressions": {},
@@ -215,7 +210,7 @@ class ColabKeepalive:
         }
         try:
             ws.settimeout(10.0)
-            ws.ping("easycolab")
+            ws.ping("xicolab")
             ws.send(json.dumps(msg))
             return self._drain_frames(ws, wait_s=2.0, stop_msg_id=msg_id)
         except Exception:
@@ -301,16 +296,37 @@ class ColabKeepalive:
             self._close_ws_locked()
 
 
+def _assign_params(gpu, high_memory):
+    if gpu == "CPU":
+        return Variant.DEFAULT, Accelerator.NONE, (Shape.HIGH_RAM if high_memory else None)
+    acc = Accelerator(gpu)
+    return Variant.GPU, acc, resolve_assign_shape(acc, high_mem=high_memory)
+
+
 class Colab:
     def __init__(self, google):
         self.google = google
-        self._keepalive = ColabKeepalive(self)
+        self._ka_lock = threading.Lock()
+        self._keepalives: dict[str, ColabKeepalive] = {}
 
-    def keepalive_touch(self, assignment):
-        self._keepalive.touch(assignment)
+    def keepalive_touch(self, assignment, session_id="default"):
+        with self._ka_lock:
+            ka = self._keepalives.get(session_id)
+            if ka is None:
+                ka = ColabKeepalive(self)
+                self._keepalives[session_id] = ka
+        ka.touch(assignment)
 
-    def keepalive_stop(self):
-        self._keepalive.stop()
+    def keepalive_stop(self, session_id=None):
+        with self._ka_lock:
+            if session_id is None:
+                targets = list(self._keepalives.values())
+                self._keepalives.clear()
+            else:
+                ka = self._keepalives.pop(session_id, None)
+                targets = [ka] if ka else []
+        for ka in targets:
+            ka.stop()
 
     def _client(self):
         token, _ = self.google.access("colab")
@@ -328,22 +344,24 @@ class Colab:
         }
 
     def allocate(self, session_id, gpu, high_memory):
+        variant, accelerator, shape = _assign_params(gpu, high_memory)
         try:
             return self._client().assign(
                 UUID(session_id),
-                variant=Variant.GPU,
-                accelerator=Accelerator(gpu),
-                shape=resolve_assign_shape(Accelerator(gpu), high_mem=high_memory),
+                variant=variant,
+                accelerator=accelerator,
+                shape=shape,
             )
         except TooManyAssignmentsError:
             raise Problem(
                 "colab_capacity",
-                "Colab declined the selected GPU; check account quota and active instances.",
+                "Colab declined the selected runtime; check account quota and active instances.",
             ) from None
         except ColabRequestError as error:
             status = error.response.status_code
+            code = "colab_allocation_503" if status in (502, 503, 504) else "colab_allocation_http"
             raise Problem(
-                "colab_allocation_http", f"Google returned HTTP {status} while allocating {gpu}.", 502
+                code, f"Google returned HTTP {status} while allocating {gpu}.", status if status >= 500 else 502
             ) from None
         except requests.Timeout:
             raise Problem(
@@ -355,10 +373,8 @@ class Colab:
             ) from None
 
     def reconcile(self, session_id, gpu, high_memory):
-        acc = Accelerator(gpu)
-        result = self._client()._get_assignment(
-            UUID(session_id), Variant.GPU, acc, resolve_assign_shape(acc, high_mem=high_memory)
-        )
+        variant, accelerator, shape = _assign_params(gpu, high_memory)
+        result = self._client()._get_assignment(UUID(session_id), variant, accelerator, shape)
         return result.endpoint if isinstance(result, Assignment) else None
 
     def lookup(self, endpoint):
@@ -454,7 +470,7 @@ class Colab:
                 try:
                     self.upload(
                         assignment,
-                        f"easycolab-{nonce}-worker.py",
+                        f"xicolab-{nonce}-worker.py",
                         files["worker.py"],
                         session=session,
                     )
@@ -467,7 +483,7 @@ class Colab:
             with ThreadPoolExecutor(max_workers=len(remaining)) as executor:
                 futures = [
                     executor.submit(
-                        self.upload, assignment, f"easycolab-{nonce}-{name}", content, session
+                        self.upload, assignment, f"xicolab-{nonce}-{name}", content, session
                     )
                     for name, content in remaining
                 ]
@@ -476,11 +492,11 @@ class Colab:
         names = tuple(files)
         launch = f"""import os, shutil, subprocess, sys
 from pathlib import Path
-root = Path('/content/easycolab-{nonce}')
+root = Path('/content/xicolab-{nonce}')
 root.mkdir(mode=0o700, exist_ok=False)
 for name in {names!r}:
     target = root / name
-    shutil.move('/content/easycolab-{nonce}-' + name, target)
+    shutil.move('/content/xicolab-{nonce}-' + name, target)
     target.chmod(0o600)
 with (root / 'startup.log').open('wb') as log:
     subprocess.Popen([sys.executable, str(root / 'worker.py')], cwd=root, start_new_session=True,
@@ -493,8 +509,8 @@ with (root / 'startup.log').open('wb') as log:
             out = runtime.execute_code(launch, timeout=45)
             if any(row.get("output_type") == "error" for row in out):
                 raise Problem(
-                    "worker_bootstrap_failed", "Colab kernel could not start the ComfyUI worker.", 502
+                    "worker_bootstrap_failed", "Colab kernel could not start the worker.", 502
                 )
         finally:
             runtime.stop()
-        self.keepalive_touch(assignment)
+        self.keepalive_touch(assignment, startup["session_id"])

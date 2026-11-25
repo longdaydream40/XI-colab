@@ -61,46 +61,59 @@ class StubColab:
         self.requests = []
         self.released = []
         self.boot = None
+        self.boots = {}
         self.status = None
+        self.statuses = {}
         self.lose_response = False
         self.allocated = False
+        self.endpoints = {}
+        self.fail_503_times = 0
 
     def usage(self):
         return {
             "balance": self.balance,
             "units_per_hour": 1.5,
-            "active_assignments": 1,
+            "active_assignments": len(self.endpoints) or (1 if self.allocated else 0),
             "source": "colab_account",
         }
 
     def allocate(self, session_id, gpu, high_memory):
         self.requests.append((session_id, gpu, high_memory))
+        if self.fail_503_times > 0:
+            self.fail_503_times -= 1
+            raise Problem("colab_allocation_503", f"Google returned HTTP 503 while allocating {gpu}.", 503)
         self.allocated = True
         if self.lose_response:
             raise TimeoutError
-        return SimpleNamespace(endpoint="owned")
+        ep = "owned" if not self.endpoints else f"owned-{len(self.endpoints) + 1}"
+        self.endpoints[ep] = True
+        return SimpleNamespace(endpoint=ep)
 
     def bootstrap(self, assignment, config):
-        assert assignment.endpoint == "owned"
+        assert assignment.endpoint in self.endpoints
         self.boot = config
+        self.boots[config["session_id"]] = config
 
     def lookup(self, endpoint):
-        assert endpoint == "owned"
-        return SimpleNamespace(endpoint=endpoint) if self.allocated else None
+        if endpoint == "owned" and not self.allocated:
+            return None
+        return SimpleNamespace(endpoint=endpoint) if self.endpoints.get(endpoint) else None
 
     def remote_json(self, assignment, filename):
-        assert assignment.endpoint == "owned"
-        assert filename.startswith("easycolab-")
-        return self.status
+        assert assignment.endpoint in self.endpoints
+        assert filename.startswith("xicolab-")
+        return self.statuses.get(assignment.endpoint, self.status)
 
     def release(self, endpoint):
-        assert endpoint == "owned"
-        self.allocated = False
+        self.endpoints.pop(endpoint, None)
+        if endpoint == "owned":
+            self.allocated = False
         self.released.append(endpoint)
 
     def reconcile(self, session_id, gpu, high_memory):
-        assert (session_id, gpu, high_memory) == self.requests[-1]
-        return "owned" if self.allocated else None
+        if self.requests and (session_id, gpu, high_memory) == self.requests[-1]:
+            return "owned" if self.allocated else None
+        return None
 
 
 class StubBroker:
@@ -132,8 +145,10 @@ def test_control_plane_full_lifecycle(setup, monkeypatch):
     ctl, api = setup
     assert api.get("/v1/ping").json()["ok"]
     caps = api.get("/v1/capabilities").json()
-    assert caps["gpu_choices"] == ["T4", "L4", "G4", "A100", "H100"]
+    assert caps["gpu_choices"] == ["CPU", "T4", "L4", "G4", "A100", "H100"]
     assert caps["download_filename_defaults"] is True
+    assert caps["cpu_download_mode"] is True
+    assert caps["max_parallel_sessions"] >= 2
     assert api.put("/v1/mappings", json=BINDINGS).status_code == 200
     preflight = api.post("/v1/preflight").json()
     request = {"gpu": "L4", "preflight_id": preflight["id"]}
@@ -160,7 +175,7 @@ def test_control_plane_full_lifecycle(setup, monkeypatch):
     workbench = api.get("/v1/workbench").json()
     assert workbench == {
         "url": ctl.colab.status["url"],
-        "username": "easycolab",
+        "username": "xicolab",
         "password": ctl.colab.boot["password"],
     }
     assert api.put("/v1/secrets", json={"civitai_key": "fake-test-only-key"}).json()["civitai_key"]
@@ -194,7 +209,7 @@ def test_control_plane_full_lifecycle(setup, monkeypatch):
     assert ctl.colab.released == ["owned"]
     assert api.get("/v1/state").json()["session"]["release_confirmed"] is True
     assert api.get("/v1/workbench").status_code == 409
-    assert ctl.store.get("lease.json") is None
+    assert not ctl.store.get("leases.json")
     while ctl.store.get("outbox.json"):
         ctl.flush_archives()
     assert api.get("/v1/archives/" + feedback["id"]).json()["state"] == "saved_to_drive"
@@ -259,8 +274,96 @@ def test_runtime_disappearing_during_boot_is_failed_and_released(setup):
     ctl.tick()
     assert ctl.public()["phase"] == "failed"
     assert ctl.public()["release_confirmed"] is True
-    assert "before the workbench was ready" in ctl.public()["error"]
-    assert ctl.store.get("lease.json") is None
+    assert "before it became ready" in ctl.public()["error"]
+    assert not ctl.store.get("leases.json")
+
+
+def test_allocation_503_auto_retries_and_succeeds(setup):
+    ctl, api = setup
+    ctl.alloc_retry_delays = (0.01, 0.01, 0.01)
+    ctl.colab.fail_503_times = 2
+    api.put("/v1/mappings", json=BINDINGS).raise_for_status()
+    resp = api.post("/v1/session/start", json={"gpu": "L4"})
+    assert resp.status_code == 202
+    wait_for_launch(ctl)
+    assert len(ctl.colab.requests) == 3
+    assert ctl.public()["phase"] == "booting"
+    assert ctl.public()["retry_attempt"] == 2
+    assert not ctl.public().get("error")
+
+
+def test_cpu_download_mode_and_multi_card_parallel_sessions(setup, monkeypatch):
+    ctl, api = setup
+    ctl.colab.balance = 0
+    api.put("/v1/mappings", json=BINDINGS).raise_for_status()
+    # CPU download mode starts even with 0 balance
+    r_cpu = api.post("/v1/session/start", json={"gpu": "CPU"})
+    assert r_cpu.status_code == 202
+    cpu_id = r_cpu.json()["id"]
+    wait_for_launch(ctl)
+    # Start a second GPU card simultaneously once balance > 0
+    ctl.colab.balance = 10
+    r_gpu = api.post("/v1/session/start", json={"gpu": "L4"})
+    assert r_gpu.status_code == 202
+    gpu_id = r_gpu.json()["id"]
+    wait_for_launch(ctl)
+    ctl.colab.statuses["owned"] = dict(
+        updated_at=time.time(),
+        state="running",
+        detail="ready",
+        progress=100,
+        mode="download_only",
+        gpu_name="CPU",
+        url="https://cpu-dl.trycloudflare.com",
+        tasks={},
+        mounts=["loras", "logs"],
+    )
+    ctl.colab.statuses["owned-2"] = dict(
+        updated_at=time.time(),
+        state="running",
+        detail="ready",
+        progress=100,
+        mode="comfyui",
+        gpu_name="NVIDIA L4",
+        url="https://gpu-run.trycloudflare.com",
+        tasks={},
+        mounts=["loras", "logs"],
+    )
+    ctl.tick()
+    state = api.get("/v1/state").json()
+    assert len(state["sessions"]) == 2
+    by_id = {s["id"]: s for s in state["sessions"]}
+    assert by_id[cpu_id]["mode"] == "download_only"
+    assert by_id[cpu_id]["workbench_available"] is False
+    assert by_id[gpu_id]["workbench_available"] is True
+    # CPU card rejects workbench canvas, GPU card allows it
+    assert api.get(f"/v1/sessions/{cpu_id}/workbench").status_code == 409
+    assert api.get(f"/v1/sessions/{gpu_id}/workbench").json()["url"] == "https://gpu-run.trycloudflare.com"
+    # Auto-download without session_id prefers CPU download card; smart Civitai URL accepted
+    sent = []
+    monkeypatch.setattr(
+        ctl,
+        "_worker_call",
+        lambda cur, cmd, spec: sent.append((cur["id"], cmd, spec)) or {"id": spec.get("id", "ok")},
+    )
+    dl = api.post(
+        "/v1/downloads",
+        json={"source": "auto", "target": "loras", "url": "https://civitai.com/models/98765?modelVersionId=54321"},
+    )
+    assert dl.status_code == 202
+    assert dl.json()["session_id"] == cpu_id
+    assert sent[-1][0] == cpu_id and sent[-1][2]["source"] == "civitai" and sent[-1][2]["version_id"] == 54321
+    # Stopping CPU card leaves GPU card running
+    api.post(f"/v1/sessions/{cpu_id}/stop").raise_for_status()
+    ctl.colab.statuses["owned"] = {"state": "drained", "flush": "confirmed"}
+    ctl.tick()
+    by_id = {s["id"]: s for s in api.get("/v1/state").json()["sessions"]}
+    assert by_id[cpu_id]["phase"] == "stopped" and by_id[cpu_id]["release_confirmed"] is True
+    assert by_id[gpu_id]["phase"] == "running"
+    # Dismissing finished CPU card removes it while active GPU card cannot be dismissed
+    assert api.delete(f"/v1/sessions/{gpu_id}").status_code == 409
+    assert api.delete(f"/v1/sessions/{cpu_id}").status_code == 200
+    assert len(api.get("/v1/state").json()["sessions"]) == 1
 
 
 def test_optional_download_filename_defaults():
@@ -359,7 +462,7 @@ def test_broker_refresh_lease_revoke_and_no_admin_paths(setup):
         == "invalid_grant"
     )
     data = {"grant_type": "refresh_token", "refresh_token": "runtime-test-lease"}
-    r = app.post("/token", data=data, auth=("easycolab-worker", "broker"))
+    r = app.post("/token", data=data, auth=("xicolab-worker", "broker"))
     assert r.json() == {"access_token": "short-drive-token", "token_type": "Bearer", "expires_in": 3500}
     assert r.headers["cache-control"] == "no-store"
     ctl.store.remove("lease.json")

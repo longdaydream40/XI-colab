@@ -24,7 +24,7 @@ done
 "$DOTNET" build clients/windows/smoke/Smoke.csproj --artifacts-path "$work/dotnet" --nologo >/dev/null
 "$DOTNET" "$work/dotnet/bin/Smoke/debug/Smoke.dll" "$url"
 javac -cp "$JSON_JAR" -d "$work/java" \
-  clients/android/src/main/java/xi/easycolab/EasyColabClient.java clients/android/Smoke.java
+  clients/android/src/main/java/xi/xicolab/XIcolabClient.java clients/android/Smoke.java
 java -cp "$work/java:$JSON_JAR" Smoke "$url"
 .venv/bin/python - "$url" <<'PYCODE'
 import sys
