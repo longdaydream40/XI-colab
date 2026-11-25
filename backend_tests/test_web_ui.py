@@ -1,0 +1,45 @@
+from fastapi.testclient import TestClient
+from test_api import TOKEN, Accounts, StubBroker, StubColab, StubDrive
+
+from comfy_backend.api import create_api
+from comfy_backend.broker import broker_app
+from comfy_backend.controller import Controller
+from comfy_backend.store import Store
+
+
+def test_web_ui_served_same_origin_with_strict_security_headers(tmp_path):
+    ctl = Controller(Store(tmp_path / "state"), Accounts(), StubDrive(), StubColab(), StubBroker())
+    api = TestClient(create_api(ctl, TOKEN))
+
+    index = api.get("/")
+    assert index.status_code == 200
+    assert index.headers["content-type"].startswith("text/html")
+    assert "default-src 'self'" in index.headers["content-security-policy"]
+    assert "unsafe-inline" not in index.headers["content-security-policy"]
+    assert "frame-ancestors 'none'" in index.headers["content-security-policy"]
+    assert index.headers["x-frame-options"] == "DENY"
+    assert index.headers["cache-control"] == "no-store"
+    assert "access-control-allow-origin" not in index.headers
+    assert "/web/styles.css" in index.text and "/web/app.js" in index.text
+    assert "http://100.126.201.48:8765" in index.text
+
+    css = api.get("/web/styles.css")
+    assert css.status_code == 200
+    assert css.headers["content-type"].startswith("text/css")
+    assert "obsidian-luxe" in css.text and "peach-souffle" in css.text
+
+    js = api.get("/web/app.js")
+    assert js.status_code == 200
+    assert "javascript" in js.headers["content-type"]
+    assert "/v1/state" in js.text and "/v1/workbench" in js.text
+
+    # Disallow arbitrary files or path traversal
+    assert api.get("/web/index.html").status_code == 404
+    assert api.get("/web/nonexistent.js").status_code == 404
+    assert api.get("/web/..%2Fapi.py").status_code == 404
+
+    # Static shell never weakens /v1/* auth or exposes broker routes
+    assert api.get("/v1/state").status_code == 401
+    broker = TestClient(broker_app(ctl.store, ctl.google))
+    assert broker.get("/").status_code == 404
+    assert broker.get("/web/app.js").status_code == 404

@@ -1,11 +1,12 @@
 import hmac
 import re
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Query
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import Field, SecretStr
 
@@ -22,6 +23,20 @@ from .schema import (
     Strict,
 )
 from .store import stamp
+
+WEB_DIR = Path(__file__).resolve().parent.parent / "clients" / "web"
+WEB_ASSETS = {
+    "styles.css": "text/css; charset=utf-8",
+    "app.js": "application/javascript; charset=utf-8",
+}
+WEB_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; "
+        "connect-src 'self' https: http://100.126.201.48:* http://127.0.0.1:*; "
+        "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    ),
+    "X-Frame-Options": "DENY",
+}
 
 
 class LoginComplete(Strict):
@@ -127,6 +142,21 @@ def create_api(controller, api_key):
             {"code": "internal_error", "message": "The controller did not complete the request."},
             status_code=500,
         )
+
+    @api.get("/", include_in_schema=False)
+    def web_index():
+        target = WEB_DIR / "index.html"
+        if not target.is_file():
+            raise Problem("web_ui_missing", "Web UI bundle is not installed.", 404)
+        return FileResponse(target, media_type="text/html; charset=utf-8", headers=WEB_HEADERS)
+
+    @api.get("/web/{asset}", include_in_schema=False)
+    def web_asset(asset: str):
+        media_type = WEB_ASSETS.get(asset)
+        target = WEB_DIR / asset if media_type else None
+        if not media_type or not target or not target.is_file():
+            raise Problem("not_found", "Web asset was not found.", 404)
+        return FileResponse(target, media_type=media_type, headers=WEB_HEADERS)
 
     @api.get("/v1/ping", dependencies=auth)
     def ping():

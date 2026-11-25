@@ -1,0 +1,847 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="obsidian-luxe">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>EasyColab · ComfyUI 网页控制台</title>
+  <link rel="stylesheet" href="/web/styles.css" />
+</head>
+<body>
+  <!-- Animated Frosted-Glass Ambient Orbs (foreground content is never blurred) -->
+  <div class="ambient-backdrop" aria-hidden="true">
+    <div class="ambient-orb orb-1"></div>
+    <div class="ambient-orb orb-2"></div>
+    <div class="ambient-orb orb-3"></div>
+  </div>
+
+  <!-- Toast Banner -->
+  <div id="toast-banner" class="toast-banner hidden" role="status" aria-live="polite">
+    <span class="toast-dot"></span>
+    <span id="toast-text"></span>
+  </div>
+
+  <!-- Confirmation Modal -->
+  <div id="stop-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="stop-modal-title">
+    <div class="glass-card glass-elevated modal-card">
+      <h3 id="stop-modal-title" class="section-title">确认停止并释放云端实例？</h3>
+      <p id="stop-modal-body" class="section-subtitle"></p>
+      <div class="modal-actions">
+        <button id="stop-modal-cancel" class="btn btn-secondary" type="button">取消</button>
+        <button id="stop-modal-confirm" class="btn btn-danger" type="button">确认停机释放</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Frosted Glass Desktop / Tablet Landscape Sidebar -->
+    <aside class="glass-sidebar" aria-label="主导航">
+      <div class="brand-header">
+        <div class="brand-badge">EC</div>
+        <div class="brand-copy">
+          <div class="brand-title">EasyColab</div>
+          <div class="brand-sub">ComfyUI 网页端 v1</div>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-item active" data-nav="dashboard" type="button">
+          <span class="nav-icon">◈</span>
+          <span class="nav-label">算力总览与启动</span>
+        </button>
+        <button class="nav-item" data-nav="workbench" type="button">
+          <span class="nav-icon">✦</span>
+          <span class="nav-label">ComfyUI 工作台</span>
+          <span id="nav-workbench-dot" class="live-dot hidden" title="工作台已就绪"></span>
+        </button>
+        <button class="nav-item" data-nav="mappings" type="button">
+          <span class="nav-icon">▤</span>
+          <span class="nav-label">网盘映射与预检</span>
+        </button>
+        <button class="nav-item" data-nav="downloads" type="button">
+          <span class="nav-icon">⇩</span>
+          <span class="nav-label">云端模型下载</span>
+        </button>
+        <button class="nav-item" data-nav="logs" type="button">
+          <span class="nav-icon">☰</span>
+          <span class="nav-label">事件日志与反馈</span>
+        </button>
+        <button class="nav-item" data-nav="settings" type="button">
+          <span class="nav-icon">⚙</span>
+          <span class="nav-label">连接 · 授权 · 密钥</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="glass-subtile sidebar-metrics">
+          <div class="metric-row">
+            <span class="muted-label">账号余额</span>
+            <strong id="sidebar-balance">—</strong>
+          </div>
+          <div class="metric-row">
+            <span class="muted-label">控制机往返</span>
+            <span id="sidebar-rtt" class="mono-text">未测速</span>
+          </div>
+        </div>
+
+        <div class="theme-switcher" role="group" aria-label="切换配色主题">
+          <button class="theme-pill active" data-theme-set="obsidian-luxe" type="button">✦ 高级感</button>
+          <button class="theme-pill" data-theme-set="peach-souffle" type="button">♥ 可爱感</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace Column -->
+    <div class="main-column">
+      <!-- Top Frosted Status Strip -->
+      <header class="top-bar">
+        <div class="top-title-group">
+          <h1 id="page-title" class="page-title">算力总览与启动</h1>
+          <div id="page-subtitle" class="page-subtitle">空闲待命 · 未分配 · 星曜曜石 · 高级感磨砂</div>
+        </div>
+        <div class="top-actions">
+          <div class="theme-switcher compact-only" role="group" aria-label="快捷主题切换">
+            <button class="theme-pill active" data-theme-set="obsidian-luxe" type="button">✦ 高级</button>
+            <button class="theme-pill" data-theme-set="peach-souffle" type="button">♥ 可爱</button>
+          </div>
+          <span id="conn-badge" class="glass-badge badge-muted">
+            <span class="badge-dot"></span>
+            <span id="conn-badge-text">未配对</span>
+          </span>
+          <button id="top-refresh-btn" class="btn btn-secondary btn-sm" type="button">刷新状态</button>
+        </div>
+      </header>
+
+      <!-- Offline / Disconnected Recovery Banner (Preserves Stale Snapshot) -->
+      <div id="offline-banner" class="notice-banner notice-warning hidden">
+        <span id="offline-banner-text">控制端失联，界面已保留上次状态快照。</span>
+        <button id="offline-retry-btn" class="btn btn-secondary btn-sm" type="button">立即重连</button>
+      </div>
+
+      <!-- Content Panels -->
+      <main class="content-area">
+
+        <!-- ==================== 1. DASHBOARD ==================== -->
+        <section id="view-dashboard" class="view-section active">
+          <!-- Unpaired Welcome Callout -->
+          <div id="unpaired-callout" class="glass-card glass-elevated callout-row">
+            <div>
+              <h2 class="section-title">欢迎使用 EasyColab ComfyUI 网页控制台</h2>
+              <p class="section-subtitle">当前默认直连 Tailscale 内网控制服务（<span class="mono-text">http://100.126.201.48:8765</span>）。请先填入服务端配对令牌完成连接，并按引导完成 Google Drive + Colab 双步授权。</p>
+            </div>
+            <button class="btn btn-primary" data-jump="settings" type="button">前往配对</button>
+          </div>
+
+          <div class="split-grid grid-dashboard">
+            <!-- Left Column -->
+            <div class="stack-col">
+              <!-- Session Status Hero -->
+              <article class="glass-card glass-elevated">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title">云端实例状态</h2>
+                    <p id="session-detail-text" class="section-subtitle">等待指令</p>
+                  </div>
+                  <span id="session-phase-badge" class="glass-badge badge-muted">
+                    <span class="badge-dot"></span>
+                    <span id="session-phase-text">空闲待命</span>
+                  </span>
+                </div>
+
+                <div class="metric-grid-4">
+                  <div class="glass-subtile">
+                    <div class="tile-label">显卡规格</div>
+                    <div id="metric-gpu" class="tile-value">未分配</div>
+                  </div>
+                  <div class="glass-subtile">
+                    <div class="tile-label">队列任务</div>
+                    <div id="metric-queue" class="tile-value">—</div>
+                  </div>
+                  <div class="glass-subtile">
+                    <div class="tile-label">空闲计时</div>
+                    <div id="metric-idle" class="tile-value">阈值 30m</div>
+                  </div>
+                  <div class="glass-subtile">
+                    <div class="tile-label">最长运行上限</div>
+                    <div id="metric-max-runtime" class="tile-value">240 分钟</div>
+                  </div>
+                </div>
+
+                <div id="deploy-progress-wrap" class="progress-block hidden">
+                  <div class="progress-label-row">
+                    <span class="muted-label">部署步骤进度（非耗时估算）</span>
+                    <strong id="deploy-progress-pct" class="accent-text">0%</strong>
+                  </div>
+                  <progress id="deploy-progress-bar" class="glass-progress" value="0" max="100"></progress>
+                </div>
+
+                <div id="session-notices" class="notice-stack"></div>
+
+                <div id="session-mounts-wrap" class="mounts-wrap hidden">
+                  <div class="muted-label">已验证挂载分类</div>
+                  <div id="session-mounts-list" class="chip-wrap"></div>
+                </div>
+
+                <div class="button-row">
+                  <button id="btn-open-workbench-hero" class="btn btn-primary hidden" type="button">打开 ComfyUI 工作台</button>
+                  <button id="btn-stop-session" class="btn btn-danger hidden" type="button">停止并释放实例</button>
+                  <button id="btn-refresh-hero" class="btn btn-secondary" type="button">刷新状态</button>
+                </div>
+
+                <!-- Live Idle Timeout Adjuster (running only) -->
+                <div id="running-idle-panel" class="glass-subtile idle-live-panel hidden">
+                  <div class="row-between">
+                    <label for="running-idle-slider" class="field-label">运行中实时调整闲置自动关机：<strong id="running-idle-val" class="accent-text">30</strong> 分钟（5–120）</label>
+                    <button id="btn-apply-running-idle" class="btn btn-secondary btn-sm" type="button">应用时长</button>
+                  </div>
+                  <input id="running-idle-slider" class="glass-slider" type="range" min="5" max="120" step="5" value="30" />
+                </div>
+              </article>
+
+              <!-- Launch Configuration Card -->
+              <article class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title">选择显卡并开机</h2>
+                    <p class="section-subtitle">显卡选项仅表示目标规格，不代表 Google Colab 实时库存；不自动重试开机请求。</p>
+                  </div>
+                </div>
+
+                <div id="gpu-cards" class="gpu-selector-grid"></div>
+
+                <label class="glass-subtile toggle-row" for="chk-high-memory">
+                  <div>
+                    <div class="toggle-title">请求大内存运行时 (<span class="mono-text">high_memory</span>)</div>
+                    <div class="muted-label">加载超大权重或复杂自定义节点时推荐开启</div>
+                  </div>
+                  <input id="chk-high-memory" type="checkbox" class="glass-checkbox" />
+                </label>
+
+                <div class="slider-pair">
+                  <div>
+                    <div class="row-between">
+                      <label for="slider-idle" class="field-label">闲置自动关机 (5–120 分钟)</label>
+                      <strong id="label-idle-val" class="accent-text">30 分钟</strong>
+                    </div>
+                    <input id="slider-idle" class="glass-slider" type="range" min="5" max="120" step="5" value="30" />
+                  </div>
+                  <div>
+                    <div class="row-between">
+                      <label for="slider-max-runtime" class="field-label">单次最长时限 (20–720 分钟)</label>
+                      <strong id="label-max-runtime-val" class="accent2-text">240 分钟</strong>
+                    </div>
+                    <input id="slider-max-runtime" class="glass-slider" type="range" min="20" max="720" step="20" value="240" />
+                  </div>
+                </div>
+                <p class="hint-text">到达单次最长时限后，即使 ComfyUI 队列仍忙也会开始写回收尾并释放实例。</p>
+
+                <div id="release-pending-launch-guard" class="notice-banner notice-warning hidden">
+                  当前处于 release_pending，暂不提供重复开机入口，请等待 Colab 确认释放。
+                </div>
+
+                <div id="launch-actions-row" class="button-row">
+                  <button id="btn-dashboard-preflight" class="btn btn-secondary" type="button">先做网盘预检</button>
+                  <button id="btn-start-session" class="btn btn-primary" type="button" disabled>需先通过预检</button>
+                </div>
+              </article>
+            </div>
+
+            <!-- Right Column -->
+            <div class="stack-col">
+              <!-- Colab Account Usage -->
+              <article class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title">Colab 账号计算单元</h2>
+                    <p class="section-subtitle">账号总账单速率（非单实例估算）</p>
+                  </div>
+                  <button id="btn-refresh-usage" class="btn btn-secondary btn-sm" type="button">刷新</button>
+                </div>
+
+                <div class="metric-grid-2">
+                  <div class="glass-subtile">
+                    <div class="tile-label">剩余计算单元</div>
+                    <div id="usage-balance" class="tile-value-lg accent-text">—</div>
+                  </div>
+                  <div class="glass-subtile">
+                    <div class="tile-label">总消耗速率</div>
+                    <div id="usage-burn" class="tile-value">—</div>
+                    <div id="usage-active-count" class="muted-label">活跃分配：0 个</div>
+                  </div>
+                </div>
+
+                <div id="usage-stale-notice" class="notice-banner notice-warning hidden">
+                  当前显示缓存旧值（stale: true），开机前后端会自动复核实时余额。
+                </div>
+
+                <div class="account-summary-list">
+                  <div class="account-row"><span class="muted-label">Drive 账号</span><span id="dash-drive-email" class="truncate-text">未授权</span></div>
+                  <div class="account-row"><span class="muted-label">Colab 账号</span><span id="dash-colab-email" class="truncate-text">未授权</span></div>
+                </div>
+              </article>
+
+              <!-- Preflight Summary -->
+              <article class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title">开机前网盘预检</h2>
+                    <p id="dash-mappings-count" class="section-subtitle">已配置 0 个目录分类</p>
+                  </div>
+                  <button class="btn btn-secondary btn-sm" data-jump="mappings" type="button">管理映射</button>
+                </div>
+                <div id="dash-preflight-status" class="preflight-box muted-text">
+                  尚未执行预检，或修改映射后旧预检编号已失效。
+                </div>
+              </article>
+
+              <!-- Recent Events Mini -->
+              <article class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title">近期控制事件</h2>
+                    <p id="dash-archive-pending" class="section-subtitle">归档队列已清空</p>
+                  </div>
+                  <button class="btn btn-secondary btn-sm" data-jump="logs" type="button">全部日志</button>
+                </div>
+                <div id="dash-events-list" class="event-mini-list"></div>
+              </article>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 2. WORKBENCH ==================== -->
+        <section id="view-workbench" class="view-section">
+          <div id="workbench-empty" class="glass-card glass-elevated center-empty-card">
+            <div class="empty-glyph">✦</div>
+            <h2 class="section-title">ComfyUI 工作台尚未就绪</h2>
+            <p id="workbench-empty-desc" class="section-subtitle">
+              工作台仅在实例进入 running 状态后通过独立 HTTPS 隧道直连加载，流量不经过控制机转发，也不会将控制令牌发送给 ComfyUI。
+            </p>
+            <div class="button-row center-row">
+              <button class="btn btn-primary" data-jump="dashboard" type="button">前往算力总览开机</button>
+              <button id="btn-wb-refresh-state" class="btn btn-secondary" type="button">刷新状态</button>
+            </div>
+          </div>
+
+          <div id="workbench-ready" class="stack-col hidden">
+            <article class="glass-card glass-elevated">
+              <div class="card-header">
+                <div>
+                  <h2 class="section-title">ComfyUI 直连工作台入口</h2>
+                  <p class="section-subtitle">网页端直接在新标签页打开 Colab 独立 HTTPS 隧道（支持完整原生文件上传、拖拽导入工作流与稳定 WebSocket），凭据不拼入 URL，也不向 ComfyUI 发送控制端令牌。</p>
+                </div>
+                <span id="wb-gpu-badge" class="glass-badge badge-success">
+                  <span class="badge-dot"></span>
+                  <span id="wb-gpu-text">运行中</span>
+                </span>
+              </div>
+
+              <div class="wb-creds-grid">
+                <div class="glass-subtile">
+                  <div class="row-between">
+                    <span class="tile-label">独立 HTTPS 隧道地址</span>
+                    <button id="btn-wb-toggle-url" class="btn-link" type="button">显示地址</button>
+                  </div>
+                  <div id="wb-url-display" class="mono-value">https://••••••.trycloudflare.com</div>
+                </div>
+                <div class="glass-subtile">
+                  <div class="row-between">
+                    <span class="tile-label">HTTP 基本认证账号</span>
+                    <button id="btn-wb-copy-user" class="btn-link" type="button">复制</button>
+                  </div>
+                  <div id="wb-user-display" class="mono-value">easycolab</div>
+                </div>
+                <div class="glass-subtile">
+                  <div class="row-between">
+                    <span class="tile-label">本次实例随机密码</span>
+                    <div class="inline-links">
+                      <button id="btn-wb-toggle-pass" class="btn-link" type="button">显示</button>
+                      <button id="btn-wb-copy-pass" class="btn-link" type="button">复制密码</button>
+                    </div>
+                  </div>
+                  <div id="wb-pass-display" class="mono-value">••••••••••••••••••••••••</div>
+                </div>
+              </div>
+
+              <div class="notice-banner notice-info">
+                打开 ComfyUI 时浏览器会弹出标准 HTTP 基本认证框（认证域：<span class="mono-text">EasyColab ComfyUI</span>），先点上方「复制密码」，再点下方按钮直连打开并粘贴即可。请勿向他人分享临时公网链接或密码。
+              </div>
+
+              <div class="button-row">
+                <button id="btn-wb-open-tab" class="btn btn-primary" type="button">在新标签页直连打开 ComfyUI ↗</button>
+                <button id="btn-wb-reload-creds" class="btn btn-secondary" type="button">重新获取入口凭据</button>
+                <button id="btn-wb-stop" class="btn btn-danger" type="button">停止并释放实例</button>
+              </div>
+            </article>
+
+            <article class="glass-card">
+              <div class="card-header">
+                <div>
+                  <h2 class="section-title">画布运行态监控</h2>
+                  <p class="section-subtitle">队列、最近成图与模型下载会刷新空闲计时；仅刷新控制页不会延长计费。</p>
+                </div>
+              </div>
+              <div class="metric-grid-4">
+                <div class="glass-subtile">
+                  <div class="tile-label">运行中任务</div>
+                  <div id="wb-queue-run" class="tile-value">0</div>
+                </div>
+                <div class="glass-subtile">
+                  <div class="tile-label">排队任务</div>
+                  <div id="wb-queue-pend" class="tile-value">0</div>
+                </div>
+                <div class="glass-subtile">
+                  <div class="tile-label">当前空闲时长</div>
+                  <div id="wb-idle-sec" class="tile-value">0s</div>
+                </div>
+                <div class="glass-subtile">
+                  <div class="tile-label">健康状态</div>
+                  <div id="wb-health" class="tile-value">ok</div>
+                </div>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- ==================== 3. MAPPINGS ==================== -->
+        <section id="view-mappings" class="view-section">
+          <div id="mappings-locked-banner" class="notice-banner notice-warning hidden">
+            当前存在活动实例，目录映射已锁定（仅允许在无活动实例时修改 /v1/mappings）。
+          </div>
+
+          <div class="split-grid grid-mappings">
+            <!-- Left: Preset + Editor + Bundle/Required -->
+            <div class="stack-col">
+              <article class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title">Krea 2 交付包一键模板</h2>
+                    <p class="section-subtitle">从右侧网盘浏览器点选或粘贴 XI-Krea2-ComfyUI 根目录 ID，自动填充 12 项分类、SHA-256 与必检节点/权重。</p>
+                  </div>
+                </div>
+                <div class="inline-form">
+                  <input id="input-krea-root" class="glass-input" type="text" placeholder="粘贴或从右侧网盘点选根目录 Folder ID" />
+                  <button id="btn-apply-krea" class="btn btn-primary" type="button">套用模板</button>
+                </div>
+              </article>
+
+              <article class="glass-card glass-elevated">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title">目录分类映射 (<span id="mappings-count-badge">0</span>)</h2>
+                    <p class="section-subtitle">logs 必填可写；input/output/workflows 须可写；LoRA 用 loras，扩散模型用 diffusion_models。</p>
+                  </div>
+                </div>
+
+                <div class="mapping-editor-bar">
+                  <select id="select-map-category" class="glass-input"></select>
+                  <input id="input-map-folder-id" class="glass-input" type="text" placeholder="folder_id (8–160位)" />
+                  <input id="input-map-relative" class="glass-input" type="text" placeholder="相对路径 (选最终目录留空)" />
+                  <button id="btn-add-mapping" class="btn btn-secondary" type="button">添加 / 更新</button>
+                </div>
+
+                <div id="mappings-list" class="item-list"></div>
+
+                <div class="button-row">
+                  <button id="btn-reset-mappings" class="btn btn-secondary hidden" type="button">还原更改</button>
+                  <button id="btn-save-mappings" class="btn btn-primary" type="button">保存映射</button>
+                  <button id="btn-run-preflight" class="btn btn-secondary" type="button">执行开机前预检</button>
+                </div>
+              </article>
+
+              <article class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title">交付包校验与必检清单</h2>
+                    <p class="section-subtitle">配置 bundle 目录时须同时提供两份 64 位 SHA-256；可指定必需节点与模型文件。</p>
+                  </div>
+                </div>
+                <div class="form-stack">
+                  <div class="field-group">
+                    <label for="input-bundle-sha" class="field-label">bundle_sha256 (ComfyUI-Colab.tar.gz)</label>
+                    <input id="input-bundle-sha" class="glass-input mono-text" type="text" placeholder="64 位十六进制 SHA-256（可选）" />
+                  </div>
+                  <div class="field-group">
+                    <label for="input-req-sha" class="field-label">requirements_sha256 (colab-requirements.txt)</label>
+                    <input id="input-req-sha" class="glass-input mono-text" type="text" placeholder="64 位十六进制 SHA-256（可选）" />
+                  </div>
+                  <div class="field-group">
+                    <label for="input-req-nodes" class="field-label">required_nodes（逗号分隔）</label>
+                    <input id="input-req-nodes" class="glass-input" type="text" placeholder="LoraLoaderModelOnly, UNETLoader, VAELoader" />
+                  </div>
+                  <div class="field-group">
+                    <label for="input-req-models" class="field-label">required_models（每行一条，格式：分类:文件名）</label>
+                    <textarea id="input-req-models" class="glass-input" rows="4" placeholder="loras:my-character.safetensors"></textarea>
+                  </div>
+                </div>
+              </article>
+            </div>
+
+            <!-- Right: Drive Folder Browser + Preflight Report -->
+            <div class="stack-col">
+              <article class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title">Google Drive 目录浏览器</h2>
+                    <p class="section-subtitle">支持「我的云端硬盘」与账号可直访文件夹；不承诺共享云端硬盘或快捷方式。</p>
+                  </div>
+                  <button id="btn-drive-refresh" class="btn btn-secondary btn-sm" type="button">刷新</button>
+                </div>
+
+                <div id="drive-breadcrumbs" class="breadcrumb-bar"></div>
+                <div id="drive-use-current-wrap" class="hidden">
+                  <button id="btn-drive-use-current" class="btn btn-primary btn-full" type="button">选用当前目录</button>
+                </div>
+                <div id="drive-error-box" class="notice-banner notice-danger hidden"></div>
+                <div id="drive-folder-list" class="item-list"></div>
+                <button id="btn-drive-more" class="btn btn-secondary btn-full hidden" type="button">加载下一页目录</button>
+              </article>
+
+              <article class="glass-card glass-elevated">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title">预检核验报告</h2>
+                    <p class="section-subtitle">校验真实文件夹 ID、读写权限、交付包哈希与必需模型可见性</p>
+                  </div>
+                </div>
+                <div id="preflight-report-body" class="preflight-report">
+                  <p class="muted-text">保存映射后点击「执行开机前预检」，核验通过将获得 10 分钟有效的预检编号。</p>
+                </div>
+              </article>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 4. DOWNLOADS ==================== -->
+        <section id="view-downloads" class="view-section">
+          <div id="downloads-not-running-banner" class="notice-banner notice-info">
+            模型由云端 Colab 直接拉取并写入 Google Drive（不经过控制机），请先在「算力总览与启动」开机至 running 状态。
+          </div>
+
+          <div class="split-grid grid-downloads">
+            <article class="glass-card glass-elevated">
+              <div class="card-header">
+                <div>
+                  <h2 class="section-title">云端直写网盘模型下载</h2>
+                  <p class="section-subtitle">先写临时名并核对网盘回读后再发布，拒绝覆盖同名文件；单实例同一时刻只跑一个下载，不自动重试。</p>
+                </div>
+              </div>
+
+              <div class="source-tabs" role="tablist">
+                <button class="source-pill active" data-dl-source="civitai" type="button">Civitai</button>
+                <button class="source-pill" data-dl-source="huggingface" type="button">Hugging Face</button>
+                <button class="source-pill" data-dl-source="direct" type="button">HTTPS 直链</button>
+              </div>
+
+              <div class="form-stack">
+                <div class="form-grid-2">
+                  <div class="field-group">
+                    <label for="dl-target" class="field-label">目标可写模型分类 (target)</label>
+                    <select id="dl-target" class="glass-input"></select>
+                  </div>
+                  <div class="field-group">
+                    <label for="dl-filename" class="field-label">保存文件名（含权重后缀）</label>
+                    <input id="dl-filename" class="glass-input" type="text" placeholder="my-lora.safetensors" />
+                  </div>
+                </div>
+
+                <!-- Civitai fields -->
+                <div id="dl-fields-civitai" class="form-grid-2">
+                  <div class="field-group">
+                    <label for="dl-version-id" class="field-label">version_id（模型版本编号，非页面编号）</label>
+                    <input id="dl-version-id" class="glass-input" type="number" min="1" placeholder="例如 123456" />
+                  </div>
+                  <div class="field-group">
+                    <label for="dl-file-id" class="field-label">file_id（多文件版本必填，单文件留空）</label>
+                    <input id="dl-file-id" class="glass-input" type="number" min="1" placeholder="例如 789012" />
+                  </div>
+                </div>
+
+                <!-- HuggingFace fields -->
+                <div id="dl-fields-huggingface" class="form-stack hidden">
+                  <div class="field-group">
+                    <label for="dl-repo-id" class="field-label">repo_id (owner/model)</label>
+                    <input id="dl-repo-id" class="glass-input" type="text" placeholder="black-forest-labs/FLUX.1-dev" />
+                  </div>
+                  <div class="form-grid-2">
+                    <div class="field-group">
+                      <label for="dl-repo-file" class="field-label">repo_file（仓库内路径）</label>
+                      <input id="dl-repo-file" class="glass-input" type="text" placeholder="flux1-dev.safetensors" />
+                    </div>
+                    <div class="field-group">
+                      <label for="dl-revision" class="field-label">revision（默认 main）</label>
+                      <input id="dl-revision" class="glass-input" type="text" value="main" />
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Direct HTTPS fields -->
+                <div id="dl-fields-direct" class="field-group hidden">
+                  <label for="dl-direct-url" class="field-label">公网 HTTPS 直链 URL（443 端口，禁止内网地址）</label>
+                  <input id="dl-direct-url" class="glass-input" type="url" placeholder="https://example.com/model.safetensors" />
+                </div>
+
+                <div class="field-group">
+                  <label for="dl-sha256" class="field-label">预期 SHA-256（可选，64 位十六进制；Civitai 自动核对官方哈希）</label>
+                  <input id="dl-sha256" class="glass-input mono-text" type="text" placeholder="留空则按源站校验" />
+                </div>
+
+                <p class="hint-text">支持后缀：.safetensors / .gguf / .pt / .pth / .ckpt / .bin / .onnx / .sft，建议先用小文件测试仓库权限。</p>
+
+                <button id="btn-submit-download" class="btn btn-primary btn-full" type="button" disabled>需先启动实例</button>
+              </div>
+            </article>
+
+            <div class="stack-col">
+              <article class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title">站点下载密钥状态</h2>
+                    <p class="section-subtitle">密钥保存在控制端，按需发给当前 Worker，不写入归档。</p>
+                  </div>
+                  <button class="btn btn-secondary btn-sm" data-jump="settings" type="button">配置密钥</button>
+                </div>
+                <div class="chip-wrap">
+                  <span id="dl-civitai-badge" class="glass-badge badge-muted">Civitai 密钥：未配置</span>
+                  <span id="dl-hf-badge" class="glass-badge badge-muted">HF Token：未配置</span>
+                </div>
+              </article>
+
+              <article class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title">本次实例下载任务 (<span id="dl-tasks-count">0</span>)</h2>
+                    <p class="section-subtitle">实时显示写入进度、SHA-256 与错误摘要（不做断点续传）</p>
+                  </div>
+                </div>
+                <div id="dl-tasks-list" class="item-list"></div>
+              </article>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 5. LOGS & FEEDBACK ==================== -->
+        <section id="view-logs" class="view-section">
+          <div class="split-grid grid-logs">
+            <article class="glass-card">
+              <div class="card-header">
+                <div>
+                  <h2 class="section-title">控制端事件时间线 (<span id="events-total-count">0</span>)</h2>
+                  <p class="section-subtitle">包含启动步骤、下载结果与归档相关事件（上限 250 条）</p>
+                </div>
+                <div class="inline-controls">
+                  <select id="select-events-limit" class="glass-input input-sm">
+                    <option value="50">最近 50 条</option>
+                    <option value="70" selected>最近 70 条</option>
+                    <option value="150">最近 150 条</option>
+                    <option value="250">最近 250 条</option>
+                  </select>
+                  <button id="btn-refresh-events" class="btn btn-secondary btn-sm" type="button">刷新</button>
+                </div>
+              </div>
+              <div id="events-full-list" class="item-list"></div>
+            </article>
+
+            <article class="glass-card glass-elevated">
+              <div class="card-header">
+                <div>
+                  <h2 class="section-title">问题反馈与网盘归档追踪</h2>
+                  <p class="section-subtitle">提交仅代表写入本机队列；只有 /v1/archives/{id} 返回 saved_to_drive 才代表已同步到 Google Drive。</p>
+                </div>
+                <span id="logs-archive-badge" class="glass-badge badge-muted">待同步 0</span>
+              </div>
+
+              <div class="form-stack">
+                <div class="field-group">
+                  <label for="fb-category" class="field-label">反馈分类 (category)</label>
+                  <select id="fb-category" class="glass-input">
+                    <option value="issue">故障排查 (issue)</option>
+                    <option value="general">常规记录 (general)</option>
+                    <option value="mapping">网盘映射 (mapping)</option>
+                    <option value="download">模型下载 (download)</option>
+                  </select>
+                </div>
+                <div class="field-group">
+                  <label for="fb-text" class="field-label">反馈内容（敏感密钥会自动脱敏）</label>
+                  <textarea id="fb-text" class="glass-input" rows="4" placeholder="例如：节点初始化失败，请检查依赖版本"></textarea>
+                </div>
+                <button id="btn-submit-feedback" class="btn btn-primary btn-full" type="button">提交反馈并追踪送达</button>
+              </div>
+
+              <div class="receipts-section">
+                <h3 class="sub-heading">反馈送达回执</h3>
+                <div id="archive-receipts-list" class="item-list"></div>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- ==================== 6. SETTINGS ==================== -->
+        <section id="view-settings" class="view-section">
+          <div class="split-grid grid-settings">
+            <!-- Left: Theme + Server Pairing -->
+            <div class="stack-col">
+              <article class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title">双套模糊玻璃配色主题</h2>
+                    <p class="section-subtitle">高对比清晰可读优先，与 Android 端、Windows 端视觉风格保持一致。</p>
+                  </div>
+                </div>
+                <div class="theme-cards-grid">
+                  <button class="theme-card-option active" data-theme-set="obsidian-luxe" type="button">
+                    <span class="theme-swatch swatch-luxe"></span>
+                    <div class="theme-card-copy">
+                      <strong>✦ 星曜曜石 · 高级感</strong>
+                      <span>深邃午夜磨砂 · 香槟金高光 · 护眼高对比</span>
+                    </div>
+                  </button>
+                  <button class="theme-card-option" data-theme-set="peach-souffle" type="button">
+                    <span class="theme-swatch swatch-cute"></span>
+                    <div class="theme-card-copy">
+                      <strong>♥ 蜜桃舒芙蕾 · 可爱感</strong>
+                      <span>柔雾奶油玻璃 · 樱桃粉点缀 · 梅果深墨可读</span>
+                    </div>
+                  </button>
+                </div>
+              </article>
+
+              <article class="glass-card glass-elevated">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title">控制端配对与往返测速</h2>
+                    <p class="section-subtitle">默认走 Tailscale 内网直连控制服务；配对令牌不拼入 URL 或日志，不写 Cookie。</p>
+                  </div>
+                </div>
+
+                <div class="form-stack">
+                  <div class="field-group">
+                    <label for="input-server-url" class="field-label">控制端服务地址</label>
+                    <input id="input-server-url" class="glass-input mono-text" type="text" placeholder="http://100.126.201.48:8765" />
+                  </div>
+                  <div class="field-group">
+                    <label for="input-pairing-token" class="field-label">配对令牌（来自 <span class="mono-text">comfy_backend pair</span>）</label>
+                    <div class="password-input-wrap">
+                      <input id="input-pairing-token" class="glass-input mono-text" type="password" autocomplete="off" placeholder="32–128 位字母、数字、下划线或短横线" />
+                      <button id="btn-toggle-token-vis" class="btn btn-secondary btn-sm" type="button">显示</button>
+                    </div>
+                  </div>
+                  <label class="glass-subtile toggle-row" for="chk-session-storage">
+                    <div>
+                      <div class="toggle-title">仅在当前标签页保留令牌 (<span class="mono-text">sessionStorage</span>)</div>
+                      <div class="muted-label">关闭浏览器标签页后自动清除；关闭此项则仅存内存</div>
+                    </div>
+                    <input id="chk-session-storage" type="checkbox" class="glass-checkbox" checked />
+                  </label>
+
+                  <div id="conn-error-box" class="notice-banner notice-danger hidden"></div>
+
+                  <div class="button-row">
+                    <button id="btn-save-connect" class="btn btn-primary" type="button">保存并连接</button>
+                    <button id="btn-ping-server" class="btn btn-secondary" type="button">测控制机往返时延</button>
+                    <button id="btn-clear-token" class="btn btn-danger hidden" type="button">清除令牌</button>
+                  </div>
+                  <p id="settings-rtt-hint" class="hint-text">时延由浏览器单调计时器（performance.now）测得，表示到控制机的往返时延（非 Colab 显卡延迟）。</p>
+                </div>
+              </article>
+            </div>
+
+            <!-- Right: Google 2-Step OAuth + Download Secrets -->
+            <div class="stack-col">
+              <article class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title">Google 双步授权（Drive + Colab）</h2>
+                    <p class="section-subtitle">两次独立 OAuth 2.0 授权，可分别选存模型网盘账号与付费 Colab 账号；绝不收集 Google 密码。</p>
+                  </div>
+                </div>
+
+                <div class="metric-grid-2">
+                  <div class="glass-subtile">
+                    <div class="tile-label">Step 1 · Drive 账号</div>
+                    <div id="oauth-drive-email" class="tile-value-sm truncate-text">未授权</div>
+                  </div>
+                  <div class="glass-subtile">
+                    <div class="tile-label">Step 2 · Colab 账号</div>
+                    <div id="oauth-colab-email" class="tile-value-sm truncate-text">未授权</div>
+                  </div>
+                </div>
+
+                <div id="oauth-active-lock" class="notice-banner notice-warning hidden">
+                  当前有活动实例，禁止切换 Google 账号。
+                </div>
+
+                <div id="oauth-start-wrap" class="button-row">
+                  <button id="btn-begin-oauth" class="btn btn-primary btn-full" type="button">发起 / 重新绑定 Google 双步授权</button>
+                </div>
+
+                <div id="oauth-flow-panel" class="oauth-flow-box hidden">
+                  <div id="oauth-step-desc" class="oauth-step-title"></div>
+                  <div class="button-row">
+                    <button id="btn-oauth-open-url" class="btn btn-secondary btn-sm" type="button">打开授权页面 ↗</button>
+                    <button id="btn-oauth-poll" class="btn btn-secondary btn-sm" type="button">检查进度</button>
+                    <button id="btn-oauth-cancel" class="btn btn-danger btn-sm" type="button">取消</button>
+                  </div>
+                  <div id="oauth-code-wrap" class="form-stack hidden">
+                    <label for="input-oauth-code" class="field-label">Google 一次性授权码（非 Google 密码）</label>
+                    <div class="inline-form">
+                      <input id="input-oauth-code" class="glass-input" type="text" autocomplete="off" placeholder="粘贴 Google 页面显示的一次性授权码" />
+                      <button id="btn-oauth-complete" class="btn btn-primary" type="button">提交授权码</button>
+                    </div>
+                  </div>
+                </div>
+              </article>
+
+              <article class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title">模型下载凭据（Civitai / Hugging Face）</h2>
+                    <p class="section-subtitle">保存在控制端私有状态目录，响应仅返回是否已配置；清除会显式提交 null。</p>
+                  </div>
+                </div>
+
+                <div class="form-stack">
+                  <div class="field-group">
+                    <div class="row-between">
+                      <label for="input-civitai-key" class="field-label">Civitai API Key</label>
+                      <span id="sec-civitai-status" class="glass-badge badge-muted">未配置</span>
+                    </div>
+                    <div class="inline-form">
+                      <input id="input-civitai-key" class="glass-input" type="password" autocomplete="off" placeholder="输入新的 Civitai API Key" />
+                      <button id="btn-save-civitai" class="btn btn-primary btn-sm" type="button">保存</button>
+                      <button id="btn-clear-civitai" class="btn btn-danger btn-sm" type="button">清除</button>
+                    </div>
+                  </div>
+
+                  <div class="field-group">
+                    <div class="row-between">
+                      <label for="input-hf-token" class="field-label">Hugging Face Token</label>
+                      <span id="sec-hf-status" class="glass-badge badge-muted">未配置</span>
+                    </div>
+                    <div class="inline-form">
+                      <input id="input-hf-token" class="glass-input" type="password" autocomplete="off" placeholder="输入新的 Hugging Face 读取令牌" />
+                      <button id="btn-save-hf" class="btn btn-primary btn-sm" type="button">保存</button>
+                      <button id="btn-clear-hf" class="btn btn-danger btn-sm" type="button">清除</button>
+                    </div>
+                  </div>
+                </div>
+              </article>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Floating Glass Bottom Navigation Bar (Compact / Phone Portrait) -->
+  <nav class="mobile-bottom-bar" aria-label="移动端导航">
+    <button class="mobile-nav-item active" data-nav="dashboard" type="button"><span>◈</span><small>总览</small></button>
+    <button class="mobile-nav-item" data-nav="workbench" type="button"><span>✦</span><small>画布</small></button>
+    <button class="mobile-nav-item" data-nav="mappings" type="button"><span>▤</span><small>映射</small></button>
+    <button class="mobile-nav-item" data-nav="downloads" type="button"><span>⇩</span><small>下载</small></button>
+    <button class="mobile-nav-item" data-nav="logs" type="button"><span>☰</span><small>日志</small></button>
+    <button class="mobile-nav-item" data-nav="settings" type="button"><span>⚙</span><small>设置</small></button>
+  </nav>
+
+  <script src="/web/app.js" defer></script>
+</body>
+</html>
