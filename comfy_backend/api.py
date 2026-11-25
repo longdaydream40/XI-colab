@@ -172,6 +172,7 @@ def create_api(controller, api_key):
             "gpu_choices": list(GPUS),
             "model_categories": sorted(MODELS),
             "download_sources": ["direct", "huggingface", "civitai"],
+            "download_filename_defaults": True,
             "max_parallel_sessions": 1,
         }
 

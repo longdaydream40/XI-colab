@@ -1,10 +1,12 @@
-# XI-colab
+# XIcolab
+
+<img src="assets/brand/xicolab.png" width="96" height="96" alt="XIcolab avatar">
 
 [简体中文](README.md) · **English**
 
 Run **ComfyUI** on Google Colab from an Android or Windows client. Choose a GPU, check your Colab balance, map selected Google Drive folders, and open the canvas once it is ready. Releasing a runtime does not delete files that have already been written back to Drive.
 
-**[Download for Android](https://github.com/longdaydream40/XI-colab/releases/download/1.1.0-comfyui.1/EasyColab-Android.apk)** · [Preview release](https://github.com/longdaydream40/XI-colab/releases/tag/1.1.0-comfyui.1) · [Windows setup](clients/windows/README.md)
+**[Download for Android](https://github.com/longdaydream40/XI-colab/releases/download/1.1.2-comfyui.1/XIcolab-Android.apk)** · **[Download for Windows x64](https://github.com/longdaydream40/XI-colab/releases/download/1.1.2-comfyui.1/XIcolab-Windows-x64.exe)** · [Preview release](https://github.com/longdaydream40/XI-colab/releases/tag/1.1.2-comfyui.1)
 
 ## How it works
 
@@ -21,11 +23,7 @@ You need a Linux controller that your clients can reach and a paid Colab account
 ### 1. Install the client
 
 - **Android 8.0 or later:** Install the signed APK linked above. Installing the app does not start a controller.
-- **Windows 10 / 11:** There is no Windows installer for this preview. Install the .NET 10 SDK and WebView2 Runtime, then run this from the repository root:
-
-  ```powershell
-  dotnet run --project clients/windows/EasyColab.Desktop/EasyColab.Desktop.csproj
-  ```
+- **Windows 10 / 11 x64:** Run the single-file `.exe` above. It includes .NET; the embedded canvas still needs the Microsoft Edge WebView2 Runtime. See the [Windows build guide](clients/windows/README.md) to build from source.
 
 ### 2. Start the controller on Linux
 
@@ -60,7 +58,8 @@ Colab also needs an HTTPS route to the controller's Token Broker. Install `cloud
 
 ## Preview notes
 
-- The Android in-app canvas does not yet have a file picker. Use the system browser from the workbench screen to upload reference images or import a local workflow.
+- Both clients offer Dark and Light themes. The Android canvas can open the system file picker. If embedding fails, use the system browser from the workbench screen.
+- The selected download format supplies the filename extension. Leave the name empty to use the source name, or leave optional fields empty to use their defaults. The controller must be updated to use all of the new defaults.
 - The Android package signature and local Android/backend tests were verified, and the Windows frontend was cross-built. The current controller has been verified to read Drive folders and Colab balance. The preview has not been validated for image generation on a physical Android device.
 - `app.py`, `EasyColab_Server.ipynb`, `windows_app/`, `macos_app/`, `ios_app/`, and the original Windows build workflow are retained from upstream. They are not part of the XI-colab startup path.
 

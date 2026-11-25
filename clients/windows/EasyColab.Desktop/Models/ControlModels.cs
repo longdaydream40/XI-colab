@@ -131,7 +131,8 @@ public sealed record CapabilitiesModel(
     IReadOnlyList<string> GpuChoices,
     IReadOnlyList<string> ModelCategories,
     IReadOnlyList<string> DownloadSources,
-    int MaxParallelSessions)
+    int MaxParallelSessions,
+    bool DownloadFilenameDefaults = false)
 {
     public static readonly IReadOnlyList<string> DefaultModels =
     [
@@ -152,7 +153,8 @@ public sealed record CapabilitiesModel(
         JsonRead.StringList(el, "gpu_choices").DefaultIfEmptyList(["T4", "L4", "G4", "A100", "H100"]),
         JsonRead.StringList(el, "model_categories").DefaultIfEmptyList(DefaultModels),
         JsonRead.StringList(el, "download_sources").DefaultIfEmptyList(["direct", "huggingface", "civitai"]),
-        JsonRead.Int(el, "max_parallel_sessions", 1));
+        JsonRead.Int(el, "max_parallel_sessions", 1),
+        JsonRead.Bool(el, "download_filename_defaults"));
 }
 
 public sealed record GoogleAccountsModel(string? Drive, string? Colab)
@@ -369,7 +371,8 @@ public sealed record DownloadTaskModel(
     long Bytes,
     long? TotalBytes,
     string? Sha256,
-    string? Error)
+    string? Error,
+    string? Filename = null)
 {
     public bool IsRunning => State == "running";
     public double ProgressPercent => TotalBytes is > 0 ? Math.Clamp(Bytes * 100.0 / TotalBytes.Value, 0, 100) : 0;
@@ -434,7 +437,8 @@ public sealed record SessionModel(
                     JsonRead.Long(p.Value, "bytes"),
                     JsonRead.NullableLong(p.Value, "total_bytes"),
                     JsonRead.NullableString(p.Value, "sha256"),
-                    JsonRead.NullableString(p.Value, "error")));
+                    JsonRead.NullableString(p.Value, "error"),
+                    JsonRead.NullableString(p.Value, "filename")));
             }
         }
         return new(
@@ -590,8 +594,19 @@ public static class RequestValidation
     private static readonly Regex FilenameRegex = new(@"\A[\w][\w .()+,@-]{0,199}\z", RegexOptions.CultureInvariant);
     private static readonly Regex SlugRegex = new(@"\A[a-z][a-z0-9_-]{0,39}\z", RegexOptions.CultureInvariant);
     private static readonly Regex HfRepoRegex = new(@"\A[\w.-]+/[\w.-]+\z", RegexOptions.CultureInvariant);
-    private static readonly string[] WeightExtensions =
-        [".safetensors", ".gguf", ".pt", ".pth", ".ckpt", ".bin", ".onnx", ".sft"];
+    public static IReadOnlyList<string> WeightFormats { get; } =
+        ["自动", "safetensors", "gguf", "pt", "pth", "ckpt", "bin", "onnx", "sft"];
+
+    public static string ModelFormat(string filename) => WeightFormats.Skip(1).FirstOrDefault(
+        format => filename.EndsWith("." + format, StringComparison.OrdinalIgnoreCase)) ?? "";
+
+    public static string CompleteModelFilename(string? value, string format)
+    {
+        var name = value?.Trim() ?? "";
+        return name.Length == 0 || format == "自动" || ModelFormat(name).Length != 0 ? name : name + "." + format;
+    }
+
+    public static bool IsValidDownloadName(string? value) => string.IsNullOrWhiteSpace(value) || FilenameRegex.IsMatch(value.Trim());
 
     public static bool IsValidFolderId(string? value) => !string.IsNullOrWhiteSpace(value) && FolderIdRegex.IsMatch(value.Trim());
 
@@ -610,8 +625,7 @@ public static class RequestValidation
     {
         var trimmed = value?.Trim() ?? "";
         if (!FilenameRegex.IsMatch(trimmed)) return false;
-        var lower = trimmed.ToLowerInvariant();
-        return WeightExtensions.Any(lower.EndsWith);
+        return ModelFormat(trimmed).Length > 0;
     }
 
     public static bool IsValidHfRepo(string? value)

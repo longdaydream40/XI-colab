@@ -117,96 +117,7 @@ rm -rf "${XCODEPROJ_DIR}"
 mkdir -p "${PROJ_ROOT}/Assets.xcassets/AppIcon.appiconset"
 
 # 3. Generate strictly opaque 24-bit RGB 1024x1024 AppIcon in Assets.xcassets
-swift - "${PROJ_ROOT}/Assets.xcassets/AppIcon.appiconset/AppIcon1024.png" << 'SWIFT_ASSET_ICON'
-import AppKit
-import CoreGraphics
-import ImageIO
-import UniformTypeIdentifiers
-
-let outURL = URL(fileURLWithPath: CommandLine.arguments[1])
-let size = 1024
-let colorSpace = CGColorSpaceCreateDeviceRGB()
-let ctx = CGContext(
-    data: nil,
-    width: size,
-    height: size,
-    bitsPerComponent: 8,
-    bytesPerRow: size * 4,
-    space: colorSpace,
-    bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
-)!
-ctx.setAllowsAntialiasing(true)
-
-ctx.setFillColor(CGColor(red: 0.88, green: 0.94, blue: 0.99, alpha: 1.0))
-ctx.fill(CGRect(x: 0, y: 0, width: size, height: size))
-
-let bgColors = [
-    CGColor(red: 0.78, green: 0.89, blue: 0.96, alpha: 1.0),
-    CGColor(red: 0.95, green: 0.98, blue: 1.00, alpha: 1.0)
-] as CFArray
-let grad = CGGradient(colorsSpace: colorSpace, colors: bgColors, locations: [0.0, 1.0])!
-ctx.drawLinearGradient(grad, start: CGPoint(x: 120, y: 0), end: CGPoint(x: 900, y: 1024), options: [])
-
-ctx.saveGState()
-ctx.translateBy(x: -7, y: -48)
-let cloud = CGMutablePath()
-cloud.move(to: CGPoint(x: 290, y: 395))
-cloud.addCurve(to: CGPoint(x: 288, y: 635), control1: CGPoint(x: 200, y: 395), control2: CGPoint(x: 188, y: 608))
-cloud.addCurve(to: CGPoint(x: 632, y: 710), control1: CGPoint(x: 332, y: 798), control2: CGPoint(x: 562, y: 836))
-cloud.addCurve(to: CGPoint(x: 740, y: 612), control1: CGPoint(x: 694, y: 708), control2: CGPoint(x: 736, y: 664))
-cloud.addCurve(to: CGPoint(x: 738, y: 395), control1: CGPoint(x: 856, y: 605), control2: CGPoint(x: 874, y: 395))
-cloud.closeSubpath()
-
-ctx.saveGState()
-ctx.setShadow(offset: CGSize(width: 0, height: -14), blur: 28, color: CGColor(red: 0.20, green: 0.44, blue: 0.62, alpha: 0.20))
-ctx.addPath(cloud)
-ctx.setFillColor(CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0))
-ctx.fillPath()
-ctx.restoreGState()
-
-ctx.setStrokeColor(CGColor(red: 0.95, green: 0.40, blue: 0.17, alpha: 1.0))
-ctx.setLineWidth(38)
-ctx.setLineCap(.round)
-ctx.setLineJoin(.round)
-ctx.move(to: CGPoint(x: 390, y: 506))
-ctx.addLine(to: CGPoint(x: 512, y: 590))
-ctx.addLine(to: CGPoint(x: 636, y: 506))
-ctx.strokePath()
-
-for pt in [CGPoint(x: 390, y: 506), CGPoint(x: 512, y: 590), CGPoint(x: 636, y: 506)] {
-    ctx.setFillColor(CGColor(red: 1.0, green: 0.57, blue: 0.25, alpha: 1.0))
-    ctx.fillEllipse(in: CGRect(x: pt.x - 36, y: pt.y - 36, width: 72, height: 72))
-}
-ctx.restoreGState()
-
-let rawImg = ctx.makeImage()!
-let rep = NSBitmapImageRep(cgImage: rawImg)
-let opaqueRep = NSBitmapImageRep(
-    bitmapDataPlanes: nil,
-    pixelsWide: size,
-    pixelsHigh: size,
-    bitsPerSample: 8,
-    samplesPerPixel: 3,
-    hasAlpha: false,
-    isPlanar: false,
-    colorSpaceName: .deviceRGB,
-    bytesPerRow: size * 3,
-    bitsPerPixel: 24
-)!
-if let src = rep.bitmapData, let dst = opaqueRep.bitmapData {
-    let srcBPR = rep.bytesPerRow
-    for y in 0..<size {
-        for x in 0..<size {
-            let sIdx = y * srcBPR + x * 4
-            let dIdx = y * (size * 3) + x * 3
-            dst[dIdx]     = src[sIdx]
-            dst[dIdx + 1] = src[sIdx + 1]
-            dst[dIdx + 2] = src[sIdx + 2]
-        }
-    }
-}
-try! opaqueRep.representation(using: .png, properties: [:])!.write(to: outURL)
-SWIFT_ASSET_ICON
+cp "${PROJECT_ROOT}/assets/brand/xicolab.png" "${PROJ_ROOT}/Assets.xcassets/AppIcon.appiconset/AppIcon1024.png"
 
 cat > "${PROJ_ROOT}/Assets.xcassets/Contents.json" << 'EOF'
 { "info" : { "author" : "xcode", "version" : 1 } }
@@ -244,7 +155,7 @@ cat > "${PROJ_ROOT}/Info.plist" <<EOF
     <key>CFBundleDevelopmentRegion</key>
     <string>zh_CN</string>
     <key>CFBundleDisplayName</key>
-    <string>${APP_NAME}</string>
+    <string>XIcolab</string>
     <key>CFBundleExecutable</key>
     <string>\$(EXECUTABLE_NAME)</string>
     <key>CFBundleIdentifier</key>

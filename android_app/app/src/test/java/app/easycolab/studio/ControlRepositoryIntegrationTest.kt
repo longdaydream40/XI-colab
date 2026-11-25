@@ -31,6 +31,7 @@ class ControlRepositoryIntegrationTest {
     private var baseUri: URI = URI.create("http://127.0.0.1:8765")
     private var lastAuthHeader: String? = null
     private var lastSecretsBody: String? = null
+    private var lastDownloadBody: String? = null
 
     @Before
     fun setUp() {
@@ -82,8 +83,10 @@ class ControlRepositoryIntegrationTest {
                     respond(ex, 202, """{"id":"s1","phase":"stopping","detail":"stop_requested"}""")
                 method == "GET" && path == "/v1/workbench" ->
                     respond(ex, 200, """{"url":"https://stub-run.trycloudflare.com","username":"easycolab","password":"super-secret-workbench-password-123456"}""")
-                method == "POST" && path == "/v1/downloads" ->
+                method == "POST" && path == "/v1/downloads" -> {
+                    lastDownloadBody = body
                     respond(ex, 202, """{"id":"0123456789abcdef0123456789abcdef"}""")
+                }
                 method == "POST" && path == "/v1/feedback" ->
                     respond(ex, 202, """{"id":"fedcba9876543210fedcba9876543210","state":"queued_for_drive"}""")
                 method == "GET" && path == "/v1/archives/fedcba9876543210fedcba9876543210" ->
@@ -161,6 +164,14 @@ class ControlRepositoryIntegrationTest {
             fileId = 456L
         )
         assertEquals(32, dlId.length)
+        repo.submitDownload(source = DownloadSource.CIVITAI, targetCategory = "loras", versionId = 123L)
+        val defaults = JSONObject(lastDownloadBody!!)
+        assertFalse(defaults.has("filename"))
+        assertFalse(defaults.has("file_id"))
+        assertFalse(defaults.has("file_format"))
+        repo.submitDownload(source = DownloadSource.DIRECT, targetCategory = "loras",
+            filename = "choice.gguf", fileFormat = "gguf", directUrl = "https://example.com/model.gguf")
+        assertEquals("gguf", JSONObject(lastDownloadBody!!).getString("file_format"))
 
         val receipt = repo.submitFeedback("节点加载正常", "general")
         assertFalse(receipt.isSavedToDrive)

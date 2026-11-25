@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import app.easycolab.studio.model.DownloadSource
 import app.easycolab.studio.model.DownloadTaskState
 import app.easycolab.studio.model.HumanLabels
+import app.easycolab.studio.model.RequestValidators
 import app.easycolab.studio.model.SessionPhase
 import app.easycolab.studio.ui.theme.GlassBadge
 import app.easycolab.studio.ui.theme.GlassCard
@@ -76,11 +77,12 @@ fun DownloadsScreen(
     var source by remember { mutableStateOf(DownloadSource.CIVITAI) }
     var target by remember(targetOptions) { mutableStateOf(targetOptions.firstOrNull { it == "loras" } ?: targetOptions.firstOrNull().orEmpty()) }
     var filename by remember { mutableStateOf("") }
+    var fileFormat by remember { mutableStateOf<String?>(null) }
     var sha256 by remember { mutableStateOf("") }
     var directUrl by remember { mutableStateOf("") }
     var repoId by remember { mutableStateOf("") }
     var repoFile by remember { mutableStateOf("") }
-    var revision by remember { mutableStateOf("main") }
+    var revision by remember { mutableStateOf("") }
     var versionId by remember { mutableStateOf("") }
     var fileId by remember { mutableStateOf("") }
 
@@ -113,6 +115,8 @@ fun DownloadsScreen(
                 onTargetChange = { target = it },
                 filename = filename,
                 onFilenameChange = { filename = it },
+                fileFormat = fileFormat,
+                onFileFormatChange = { fileFormat = it },
                 sha256 = sha256,
                 onSha256Change = { sha256 = it },
                 directUrl = directUrl,
@@ -132,6 +136,7 @@ fun DownloadsScreen(
                         source = source,
                         targetCategory = target,
                         filename = filename,
+                        fileFormat = fileFormat,
                         sha256 = sha256,
                         directUrl = directUrl,
                         repoId = repoId,
@@ -182,6 +187,8 @@ private fun DownloadFormCard(
     onTargetChange: (String) -> Unit,
     filename: String,
     onFilenameChange: (String) -> Unit,
+    fileFormat: String?,
+    onFileFormatChange: (String?) -> Unit,
     sha256: String,
     onSha256Change: (String) -> Unit,
     directUrl: String,
@@ -200,6 +207,7 @@ private fun DownloadFormCard(
 ) {
     val pal = LocalGlassPalette.current
     var targetExpanded by remember { mutableStateOf(false) }
+    var formatExpanded by remember { mutableStateOf(false) }
 
     GlassCard(elevated = true) {
         GlassSectionHeader(
@@ -264,12 +272,33 @@ private fun DownloadFormCard(
         }
 
         Spacer(Modifier.height(12.dp))
+        Box {
+            GlassSecondaryButton(
+                text = "文件类型：${fileFormat ?: "自动识别"}",
+                onClick = { formatExpanded = true },
+                modifier = Modifier.fillMaxWidth()
+            )
+            DropdownMenu(expanded = formatExpanded, onDismissRequest = { formatExpanded = false }) {
+                (listOf<String?>(null) + RequestValidators.WEIGHT_EXTENSIONS.map { it.drop(1) }).forEach { format ->
+                    DropdownMenuItem(text = { Text(format ?: "自动识别") }, onClick = {
+                        onFileFormatChange(format)
+                        formatExpanded = false
+                    })
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        val preview = RequestValidators.completeModelFilename(filename, fileFormat)
         GlassTextField(
             value = filename,
             onValueChange = onFilenameChange,
-            label = "保存文件名（含权重后缀）",
-            placeholder = "例如 my-lora.safetensors（不支持同名覆盖）",
-            supportingText = "支持 .safetensors / .gguf / .pt / .pth / .ckpt / .bin / .onnx / .sft"
+            label = "保存文件名（可选）",
+            placeholder = "留空沿用来源文件名",
+            supportingText = when {
+                preview.isEmpty() -> "不会覆盖网盘中的同名文件。"
+                fileFormat == null && RequestValidators.modelFormat(preview) == null -> "将保存为：$preview + 来源后缀"
+                else -> "将保存为：$preview"
+            }
         )
 
         Spacer(Modifier.height(10.dp))
@@ -301,7 +330,7 @@ private fun DownloadFormCard(
                 GlassTextField(
                     value = revision,
                     onValueChange = onRevisionChange,
-                    label = "revision（默认 main，可填提交哈希）",
+                    label = "revision（留空用 main）",
                     placeholder = "main"
                 )
             }
@@ -317,7 +346,7 @@ private fun DownloadFormCard(
                 GlassTextField(
                     value = fileId,
                     onValueChange = onFileIdChange,
-                    label = "file_id（多文件版本时必填，单文件可留空）",
+                    label = "file_id（留空用默认文件）",
                     placeholder = "例如 789012",
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
                 )
@@ -422,7 +451,7 @@ private fun TransferQueueCard(tasks: List<DownloadTaskState>) {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "任务 #${task.id.take(10)}",
+                                text = task.filename ?: "任务 #${task.id.take(10)}",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = pal.textPrimary,
                                 fontWeight = FontWeight.SemiBold

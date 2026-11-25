@@ -20,7 +20,8 @@ public static class ThemeManager
             (d.Source.OriginalString.EndsWith(LuxeUri, StringComparison.OrdinalIgnoreCase) ||
              d.Source.OriginalString.EndsWith(CuteUri, StringComparison.OrdinalIgnoreCase)));
 
-        var nextUri = new Uri(mode == AppThemeMode.ObsidianLuxe ? LuxeUri : CuteUri, UriKind.Relative);
+        var themePath = mode == AppThemeMode.ObsidianLuxe ? LuxeUri : CuteUri;
+        var nextUri = new Uri($"pack://application:,,,/EasyColab.Desktop;component/{themePath}");
         var nextDict = new ResourceDictionary { Source = nextUri };
 
         if (existingTheme is not null)

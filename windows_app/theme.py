@@ -1,22 +1,15 @@
 """
-Studio color palettes (Dark & Light), QSS stylesheet builder, and procedural
-vector AppIcon renderer (matching macOS EasyColab cloud + linked orange nodes).
+Studio color palettes (Dark & Light), QSS stylesheet builder, and the shared XIcolab app icon.
 """
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Tuple
 
-from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import (
-    QColor,
-    QIcon,
-    QLinearGradient,
-    QPainter,
-    QPainterPath,
-    QPen,
-    QPixmap,
-)
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QIcon, QPixmap
 
 
 @dataclass(frozen=True)
@@ -98,80 +91,10 @@ def icon_glyph(_sf_name: str) -> str:
 
 
 def draw_easycolab_icon_pixmap(size: int = 256) -> QPixmap:
-    """
-    Procedurally render the exact EasyColab squircle cloud + 3 warm orange linked nodes
-    icon (matching macos_app/build_macos_app.sh) at any resolution.
-    """
-    pix = QPixmap(size, size)
-    pix.fill(Qt.GlobalColor.transparent)
-
-    p = QPainter(pix)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    scale = size / 1024.0
-    p.scale(scale, scale)
-
-    # Rounded squircle tile (92, 92, 840, 840), radius 205
-    tile_rect = QRectF(92, 92, 840, 840)
-    tile_path = QPainterPath()
-    tile_path.addRoundedRect(tile_rect, 205, 205)
-
-    # Soft drop shadow
-    shadow_path = QPainterPath()
-    shadow_path.addRoundedRect(QRectF(92, 108, 840, 840), 205, 205)
-    p.fillPath(shadow_path, QColor(0, 0, 0, 58))
-
-    # Sky-blue gradient fill (note Qt Y-axis is top-down vs CoreGraphics bottom-up)
-    grad = QLinearGradient(QPointF(150, 924), QPointF(850, 84))
-    grad.setColorAt(0.0, QColor(207, 232, 245))
-    grad.setColorAt(1.0, QColor(245, 252, 255))
-    p.fillPath(tile_path, grad)
-
-    # Subtle inner border
-    p.setPen(QPen(QColor(255, 255, 255, 180), 8))
-    p.drawPath(tile_path)
-
-    # Convert CoreGraphics coordinates (Y up from 0..1024 with translate(-7, -48))
-    # to Qt coordinates (Y down from 0..1024): qt_y = 1024 - (cg_y - 48) = 1072 - cg_y, qt_x = cg_x - 7
-    def pt(cg_x: float, cg_y: float) -> QPointF:
-        return QPointF(cg_x - 7.0, 1072.0 - cg_y)
-
-    cloud = QPainterPath()
-    cloud.moveTo(pt(322, 411))
-    cloud.cubicTo(pt(247, 411), pt(235, 600), pt(320, 624))
-    cloud.cubicTo(pt(358, 773), pt(558, 807), pt(617, 690))
-    cloud.cubicTo(pt(670, 689), pt(707, 650), pt(711, 604))
-    cloud.cubicTo(pt(813, 598), pt(828, 411), pt(710, 411))
-    cloud.closeSubpath()
-
-    # Cloud subtle shadow
-    p.save()
-    p.translate(0, 14)
-    p.fillPath(cloud, QColor(61, 122, 163, 42))
-    p.restore()
-
-    # White cloud body
-    p.fillPath(cloud, QColor(255, 255, 255))
-
-    # Linked warm orange nodes
-    n1 = pt(405, 506)
-    n2 = pt(511, 579)
-    n3 = pt(620, 506)
-
-    link_pen = QPen(QColor(242, 102, 43), 34, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-    p.setPen(link_pen)
-    link_path = QPainterPath()
-    link_path.moveTo(n1)
-    link_path.lineTo(n2)
-    link_path.lineTo(n3)
-    p.drawPath(link_path)
-
-    p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(255, 145, 64))
-    for node in (n1, n2, n3):
-        p.drawEllipse(node, 32, 32)
-
-    p.end()
-    return pix
+    root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+    return QPixmap(str(root / "assets" / "AppIcon.png")).scaled(
+        size, size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+    )
 
 
 def build_app_icon() -> QIcon:

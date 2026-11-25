@@ -164,6 +164,16 @@ class ControlModelsTest {
     }
 
     @Test
+    fun `model filename uses selected type or leaves the source name as default`() {
+        assertEquals("自定义.safetensors", RequestValidators.completeModelFilename("自定义", "safetensors"))
+        assertEquals("my.GGUF", RequestValidators.completeModelFilename("my.GGUF", "gguf"))
+        assertEquals("my", RequestValidators.completeModelFilename("my", null))
+        assertEquals("", RequestValidators.completeModelFilename(" ", "gguf"))
+        assertTrue(RequestValidators.isValidDownloadName("图风 v2.safetensors"))
+        assertFalse(RequestValidators.isValidDownloadName("../图风.gguf"))
+    }
+
+    @Test
     fun `preflight expiry and theme wire keys behave predictably`() {
         val pf = PreflightResult.fromJson(
             JSONObject(

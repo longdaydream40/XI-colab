@@ -113,12 +113,12 @@ data class GlassPalette(
     val pillRadius: Dp
 )
 
-/** Theme 1: 星曜曜石 · 高级感 (Obsidian Luxe Glass) */
+/** 深色主题 */
 val ObsidianLuxePalette = GlassPalette(
     mode = AppThemeMode.OBSIDIAN_LUXE,
     isDark = true,
-    displayName = "星曜曜石",
-    subtitle = "高级深邃磨砂",
+    displayName = "深色",
+    subtitle = "曜石深底 · 暖金点缀",
     bgTop = Color(0xFF070B13),
     bgMid = Color(0xFF0E1525),
     bgBottom = Color(0xFF090E1A),
@@ -154,12 +154,12 @@ val ObsidianLuxePalette = GlassPalette(
     pillRadius = 14.dp
 )
 
-/** Theme 2: 蜜桃舒芙蕾 · 可爱感 (Peach Soufflé Pastel Glass) */
+/** 浅色主题 */
 val PeachSoufflePalette = GlassPalette(
     mode = AppThemeMode.PEACH_SOUFFLE,
     isDark = false,
-    displayName = "蜜桃舒芙蕾",
-    subtitle = "柔雾奶油可爱",
+    displayName = "浅色",
+    subtitle = "蜜桃浅底 · 深色文字",
     bgTop = Color(0xFFFFF6FA),
     bgMid = Color(0xFFFFF1F6),
     bgBottom = Color(0xFFF1F7FF),
@@ -593,13 +593,13 @@ fun ThemeSwitcherPill(
         ) {
             ThemeChipItem(
                 selected = current == AppThemeMode.OBSIDIAN_LUXE,
-                label = if (compact) "高级" else "星曜高级感",
+                label = "深色",
                 icon = Icons.Rounded.AutoAwesome,
                 onClick = { onSelect(AppThemeMode.OBSIDIAN_LUXE) }
             )
             ThemeChipItem(
                 selected = current == AppThemeMode.PEACH_SOUFFLE,
-                label = if (compact) "可爱" else "蜜桃可爱感",
+                label = "浅色",
                 icon = Icons.Rounded.Favorite,
                 onClick = { onSelect(AppThemeMode.PEACH_SOUFFLE) }
             )

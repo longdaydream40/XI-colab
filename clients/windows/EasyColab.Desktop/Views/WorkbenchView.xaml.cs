@@ -9,7 +9,7 @@ namespace Xi.EasyColab.Desktop.Views;
 public partial class WorkbenchView : UserControl
 {
     private WorkbenchCredentials? _activeCredentials;
-    private bool _webViewInitialized;
+    private Task? _webViewInitialization;
     private Uri? _lastNavigatedUri;
 
     public WorkbenchView()
@@ -37,11 +37,14 @@ public partial class WorkbenchView : UserControl
         _activeCredentials = creds;
         Dispatcher.InvokeAsync(async () =>
         {
+            if (!ReferenceEquals(creds, _activeCredentials)) return;
             if (creds is null)
             {
                 _lastNavigatedUri = null;
-                if (_webViewInitialized && ComfyWebView.CoreWebView2 is not null)
-                    ComfyWebView.CoreWebView2.Navigate("about:blank");
+                ComfyWebView.Visibility = Visibility.Collapsed;
+                CanvasNoticeText.Text = "正在连接 ComfyUI 画布…";
+                CanvasNotice.Visibility = Visibility.Visible;
+                ComfyWebView.CoreWebView2?.Navigate("about:blank");
             }
             else
             {
@@ -55,27 +58,46 @@ public partial class WorkbenchView : UserControl
         if (_activeCredentials is null) return;
         try
         {
-            if (!_webViewInitialized)
-            {
-                await ComfyWebView.EnsureCoreWebView2Async();
-                // Security invariant from docs/backend/API.zh-CN.md:
-                // - Populate HTTP Basic Auth ONLY if host == active workbench host AND realm == "EasyColab ComfyUI".
-                // - Cancel any other authentication challenge.
-                // - NEVER bypass TLS certificate validation errors.
-                // - NEVER attach the control API Bearer token to ComfyUI traffic.
-                ComfyWebView.CoreWebView2.BasicAuthenticationRequested += OnBasicAuthenticationRequested;
-                _webViewInitialized = true;
-            }
-            if (_lastNavigatedUri != _activeCredentials.Url)
-            {
-                _lastNavigatedUri = _activeCredentials.Url;
-                ComfyWebView.CoreWebView2.Navigate(_activeCredentials.Url.ToString());
-            }
+            await (_webViewInitialization ??= InitializeWebViewAsync());
+            var credentials = _activeCredentials;
+            if (credentials is null || _lastNavigatedUri == credentials.Url) return;
+            _lastNavigatedUri = credentials.Url;
+            ComfyWebView.Visibility = Visibility.Visible;
+            ComfyWebView.CoreWebView2.Navigate(credentials.Url.ToString());
         }
         catch (Exception ex)
         {
-            Vm?.ShowToast($"WebView2 初始化失败（可改用系统浏览器打开）：{ex.Message}", isError: true);
+            _webViewInitialization = null;
+            ShowCanvasError($"无法加载内嵌画布。请确认已安装 Microsoft Edge WebView2 运行库，或用系统浏览器打开。\n{ex.Message}");
         }
+    }
+
+    private async Task InitializeWebViewAsync()
+    {
+        var localData = System.IO.Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EasyColabComfy", "WebView2");
+        var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: localData);
+        await ComfyWebView.EnsureCoreWebView2Async(environment);
+        ComfyWebView.CoreWebView2.BasicAuthenticationRequested += OnBasicAuthenticationRequested;
+        ComfyWebView.CoreWebView2.NavigationCompleted += (_, e) =>
+        {
+            if (_activeCredentials is null || !IsLoaded) return;
+            if (!e.IsSuccess || e.HttpStatusCode >= 400)
+            {
+                if (e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
+                    ShowCanvasError($"ComfyUI 画布未打开。请刷新画布或改用系统浏览器。状态：{e.HttpStatusCode} / {e.WebErrorStatus}");
+                return;
+            }
+            CanvasNotice.Visibility = Visibility.Collapsed;
+            ComfyWebView.Visibility = Visibility.Visible;
+        };
+    }
+
+    private void ShowCanvasError(string message)
+    {
+        ComfyWebView.Visibility = Visibility.Collapsed;
+        CanvasNoticeText.Text = message;
+        CanvasNotice.Visibility = Visibility.Visible;
     }
 
     private void OnBasicAuthenticationRequested(object? sender, CoreWebView2BasicAuthenticationRequestedEventArgs e)
@@ -104,10 +126,10 @@ public partial class WorkbenchView : UserControl
 
     private async void ReloadCanvas_Click(object sender, RoutedEventArgs e)
     {
-        if (_webViewInitialized && ComfyWebView.CoreWebView2 is not null)
-            ComfyWebView.CoreWebView2.Reload();
-        else if (Vm is not null)
+        if (_activeCredentials is null && Vm is not null)
             await Vm.LoadWorkbenchAsync();
+        _lastNavigatedUri = null;
+        await EnsureWebViewAndNavigateAsync();
     }
 
     private void CopyPassword_Click(object sender, RoutedEventArgs e) => Vm?.CopyWorkbenchPassword();

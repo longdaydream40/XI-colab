@@ -16,6 +16,8 @@ APP_BUNDLE="${SIM_BUILD_DIR}/${APP_NAME}.app"
 
 rm -rf "${SIM_BUILD_DIR}"
 mkdir -p "${APP_BUNDLE}"
+sips -z 120 120 "${PROJECT_ROOT}/assets/brand/xicolab.png" --out "${APP_BUNDLE}/AppIcon60x60@2x.png" >/dev/null
+sips -z 180 180 "${PROJECT_ROOT}/assets/brand/xicolab.png" --out "${APP_BUNDLE}/AppIcon60x60@3x.png" >/dev/null
 
 for res_file in "VERSION" "app.py" "EasyColab_Server.ipynb"; do
     if [ -f "${PROJECT_ROOT}/${res_file}" ]; then
@@ -40,7 +42,9 @@ cat > "${APP_BUNDLE}/Info.plist" <<EOF
     <key>CFBundleDevelopmentRegion</key>
     <string>zh_CN</string>
     <key>CFBundleDisplayName</key>
-    <string>${APP_NAME}</string>
+    <string>XIcolab</string>
+    <key>CFBundleIconFiles</key>
+    <array><string>AppIcon60x60</string></array>
     <key>CFBundleExecutable</key>
     <string>${APP_NAME}</string>
     <key>CFBundleIdentifier</key>

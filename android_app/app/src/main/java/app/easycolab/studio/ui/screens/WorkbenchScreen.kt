@@ -8,10 +8,13 @@ import android.content.Intent
 import android.net.Uri
 import android.view.ViewGroup
 import android.webkit.HttpAuthHandler
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -308,9 +311,21 @@ private fun ComfySecureWebView(
     val activeUrl = workbench.url.toString()
     var lastLoadedUrl by remember { mutableStateOf<String?>(null) }
     var holder by remember { mutableStateOf<WebView?>(null) }
+    var pendingFiles by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+    fun completeSelection(files: List<Uri>) {
+        val callback = pendingFiles
+        pendingFiles = null
+        callback?.onReceiveValue(files.filter { it.scheme == "content" }.takeIf { it.isNotEmpty() }?.toTypedArray())
+    }
+    val chooseFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        completeSelection(listOfNotNull(uri))
+    }
+    val chooseFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), ::completeSelection)
 
     DisposableEffect(Unit) {
         onDispose {
+            pendingFiles?.onReceiveValue(null)
+            pendingFiles = null
             holder?.apply {
                 stopLoading()
                 destroy()
@@ -330,7 +345,6 @@ private fun ComfySecureWebView(
                 settings.apply {
                     javaScriptEnabled = true
                     domStorageEnabled = true
-                    databaseEnabled = true
                     useWideViewPort = true
                     loadWithOverviewMode = true
                     builtInZoomControls = true
@@ -342,6 +356,27 @@ private fun ComfySecureWebView(
                 webChromeClient = object : WebChromeClient() {
                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
                         onProgress(newProgress)
+                    }
+
+                    override fun onShowFileChooser(
+                        webView: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams
+                    ): Boolean {
+                        val page = webView.url?.let(Uri::parse)
+                        val active = Uri.parse(lastLoadedUrl.orEmpty())
+                        if (page?.scheme != "https" || page.host != active.host ||
+                            (page.port != -1 && page.port != 443) || pendingFiles != null) {
+                            return false
+                        }
+                        pendingFiles = callback
+                        try {
+                            val mimeTypes = params.acceptTypes.filter { '/' in it }.distinct().toTypedArray().ifEmpty { arrayOf("*/*") }
+                            if (params.mode == FileChooserParams.MODE_OPEN_MULTIPLE) chooseFiles.launch(mimeTypes)
+                            else chooseFile.launch(mimeTypes)
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            pendingFiles = null
+                            callback.onReceiveValue(null)
+                        }
+                        return true
                     }
                 }
                 // Security invariant from docs/backend/API.zh-CN.md:
@@ -396,5 +431,5 @@ private fun ComfySecureWebView(
 
 private fun copyWorkbenchPassword(context: Context, workbench: WorkbenchSessionInfo) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    cm.setPrimaryClip(ClipData.newPlainText("EasyColab Workbench Password", workbench.password))
+    cm.setPrimaryClip(ClipData.newPlainText("XIcolab 工作台密码", workbench.password))
 }

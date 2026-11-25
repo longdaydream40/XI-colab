@@ -274,6 +274,9 @@ class FakeResponse:
     def close(self):
         self.streamer.close()
 
+    def geturl(self):
+        return None
+
 
 @pytest.mark.skipif(not shutil.which("rclone"), reason="real rclone required")
 def test_streaming_transfer_and_drive_readback_with_real_rclone(monkeypatch, tmp_path):
@@ -296,7 +299,7 @@ def test_streaming_transfer_and_drive_readback_with_real_rclone(monkeypatch, tmp
     result = transfer.transfer(
         data, None, ["rclone", "--config", str(cfg)], remote, 40960, lambda *x: None, "123"
     )
-    assert result == {"bytes": len(contents), "sha256": digest}
+    assert result == {"filename": "sample.gguf", "bytes": len(contents), "sha256": digest}
     assert (tmp_path / "sample.gguf").read_bytes() == contents
     with pytest.raises(transfer.TransferError, match="already exists"):
         transfer.transfer(
@@ -308,6 +311,23 @@ def test_streaming_transfer_and_drive_readback_with_real_rclone(monkeypatch, tmp
             invalid, None, ["rclone", "--config", str(cfg)], remote, 40960, lambda *x: None, "bad"
         )
     assert not list(tmp_path.glob("*.part")) and not (tmp_path / "bad.gguf").exists()
+    bare = {"source": "direct", "url": "https://example.com/实际模型.gguf"}
+    saved = transfer.transfer(
+        bare, None, ["rclone", "--config", str(cfg)], remote, 40960, lambda *x: None, "default"
+    )
+    assert saved["filename"] == "实际模型.gguf"
+    assert (tmp_path / saved["filename"]).read_bytes() == contents
+    with pytest.raises(transfer.TransferError, match="does not match"):
+        transfer.transfer(
+            {**bare, "filename": "mismatch", "file_format": "safetensors"},
+            None,
+            ["rclone", "--config", str(cfg)],
+            remote,
+            40960,
+            lambda *x: None,
+            "mismatch",
+        )
+    assert not (tmp_path / "mismatch.safetensors").exists()
 
 
 def test_source_resolves_civitai_exact_file_and_never_accepts_local_targets(monkeypatch):
@@ -315,6 +335,7 @@ def test_source_resolves_civitai_exact_file_and_never_accepts_local_targets(monk
         "files": [
             {
                 "id": i,
+                "name": f"model-{i}.safetensors",
                 "downloadUrl": f"https://civitai.com/api/download/models/8?f={i}",
                 "hashes": {"SHA256": str(i) * 64},
             }
@@ -328,7 +349,14 @@ def test_source_resolves_civitai_exact_file_and_never_accepts_local_targets(monk
     )
     with pytest.raises(transfer.TransferError, match="multiple files"):
         transfer.civitai_file("https://civitai.com/api/v1/model-versions/8", "fake", None)
-    assert transfer.civitai_file("https://civitai.com/api/v1/model-versions/8", "fake", 2)[1] == "2" * 64
+    url = "https://civitai.com/api/v1/model-versions/8"
+    assert transfer.civitai_file(url, "fake", 2)[1:] == ("2" * 64, "model-2.safetensors")
+    version["files"][0]["primary"] = True
+    assert transfer.civitai_file(url, None, None)[2] == "model-1.safetensors"
+    version["files"][1]["name"] = "model-2.gguf"
+    assert transfer.civitai_file(url, None, None, "gguf")[2] == "model-2.gguf"
+    with pytest.raises(transfer.TransferError, match="not found"):
+        transfer.civitai_file(url, "fake", 900)
     for host in ("127.0.0.1", "169.254.169.254", "100.126.201.48", "::1", "192.168.2.1"):
         with pytest.raises(transfer.TransferError, match="public addresses"):
             transfer.public_ips(host)
