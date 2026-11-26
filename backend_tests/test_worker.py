@@ -9,6 +9,7 @@ import tarfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import requests
@@ -177,6 +178,74 @@ def test_drive_writeback_uses_real_status_before_stop(worker, monkeypatch):
     worker.drain()
     assert worker.state["flush"] == "confirmed"
     assert worker.state["state"] == "drained"
+
+
+@pytest.mark.skipif(not shutil.which("rclone"), reason="rclone is required")
+def test_comfy_settings_survive_shutdown_and_new_runtime(worker, monkeypatch, tmp_path):
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    rc = tmp_path / "rclone.conf"
+    rc.write_text(f"[logs]\ntype = alias\nremote = {drive}\n")
+    monkeypatch.setattr("comfy_backend.worker.local_json", lambda *a, **kw: {})
+    saved = drive / ".xicolab/comfy.settings.json"
+
+    def start(runtime, expected):
+        runtime.rc = ["rclone", "--config", str(rc), "--retries", "1"]
+        runtime.config.update(
+            folders={"logs": {}}, model_kinds=[], required_nodes=[], required_models={}
+        )
+        path = runtime.root / "user/default/comfy.settings.json"
+        proc = Mock()
+        proc.poll.return_value = None
+
+        def spawn(*a, **kw):
+            assert (path.read_bytes() if path.exists() else None) == expected
+            return proc
+
+        monkeypatch.setattr(runtime, "spawn", spawn)
+        runtime.start_comfy(runtime.root, runtime.root / "python")
+        return path, proc
+
+    path, proc = start(worker, None)
+    initial = b'{"theme": 1}'
+    proc.wait.side_effect = lambda timeout: path.write_bytes(initial)
+    worker.hard_deadline = 0  # Settings still need to be saved after an automatic runtime-limit stop.
+    worker.drain()
+    proc.terminate.assert_called_once()
+    assert worker.state["flush"] == "confirmed"
+    assert saved.read_bytes() == initial
+
+    new = Worker(tmp_path / "new-worker", {**worker.config, "session_id": "new"})
+    path, _ = start(new, initial)
+    updated = b'{"theme": 2}'
+    path.write_bytes(updated)
+    new.drain()
+    assert new.state["flush"] == "confirmed"
+    assert saved.read_bytes() == updated
+
+    unchanged = Worker(tmp_path / "unchanged", {**worker.config, "session_id": "unchanged"})
+    start(unchanged, updated)
+    saved.write_bytes(initial)  # Simulate another runtime saving while this one stays unchanged.
+    unchanged.drain()
+    assert unchanged.state["flush"] == "confirmed"
+    assert saved.read_bytes() == initial
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_settings_save_failure_does_not_confirm_drive_flush(worker, monkeypatch, valid):
+    worker.config["folders"] = {"logs": {}}
+    worker.rc = ["rclone"]
+    worker.comfy = SimpleNamespace(poll=lambda: 0)
+    path = worker.root / "user/default/comfy.settings.json"
+    path.parent.mkdir(parents=True)
+    path.write_text('{"theme": "light"}' if valid else '{"theme":')
+    run = Mock(return_value=SimpleNamespace(returncode=1))
+    monkeypatch.setattr("comfy_backend.worker.subprocess.run", run)
+    worker.drain()
+    assert run.call_count == int(valid)
+    assert worker.state["state"] == "drained"
+    assert worker.state["flush"] == "unconfirmed"
+    assert any(event["event"] == "comfy_settings_save_failed" for event in worker.state["events"])
 
 
 class BackingService(BaseHTTPRequestHandler):

@@ -45,6 +45,7 @@ LEGACY_COMFY_FILES = {
     "comfy_api/input/video_types.py": "76ef537120fdab8077412ff1cb3c5739f3748dd818fa6bbc07829af5001b20d7",
 }
 CORE = frozenset("torch torchvision torchaudio triton".split())
+COMFY_SETTINGS = "comfy.settings.json"
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -191,6 +192,7 @@ class Worker:
         self.release_at = self.hard_deadline + 85
         self.comfy_port = free_port()
         self.comfy = None
+        self.comfy_settings_digest = None
         self.done = False
         self.activity_blocked = False
         self.queue_marker = None
@@ -904,10 +906,47 @@ token = {token}
             for _ in executor.map(fetch, jobs):
                 self.snapshot()
 
+    def sync_comfy_settings(self, *, restore):
+        if self.cpu_only or "logs" not in self.config.get("folders", {}):
+            return
+        local = self.root / "user" / "default" / COMFY_SETTINGS
+        remote = f"logs:.xicolab/{COMFY_SETTINGS}"
+        src, dst = (remote, str(local)) if restore else (str(local), remote)
+        action = "restore" if restore else "save"
+        try:
+            if not restore:
+                try:
+                    contents = local.read_bytes()
+                except FileNotFoundError:
+                    return
+                if hashlib.sha256(contents).hexdigest() == self.comfy_settings_digest:
+                    return
+                if not isinstance(json.loads(contents), dict):
+                    raise ValueError("Expected a settings object")
+            # The shutdown deadline still allows this transfer after the runtime limit fires.
+            result = subprocess.run(
+                [*self.rc, "copyto", src, dst, "--ignore-times"],
+                timeout=25,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+            # rclone exit 3/4 means the saved directory or file does not yet exist.
+            if restore and result.returncode in (3, 4):
+                return
+            if result.returncode:
+                raise WorkerError(f"Could not {action} ComfyUI settings in Google Drive.")
+            if restore:
+                self.comfy_settings_digest = file_digest(local)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            raise WorkerError(f"Could not {action} ComfyUI settings in Google Drive.") from None
+
     def start_comfy(self, comfy, python):
         self.record("starting_and_verifying_comfyui", 70)
         user = self.root / "user"
         (user / "default").mkdir(parents=True, exist_ok=True)
+        self.sync_comfy_settings(restore=True)
         workflows = user / "default" / "workflows"
         if "workflows" in self.mounts and not workflows.is_symlink():
             workflows.symlink_to(self.mounts["workflows"][0], target_is_directory=True)
@@ -1211,6 +1250,13 @@ token = {token}
             except subprocess.TimeoutExpired:
                 self.comfy.kill()
                 self.comfy.wait(timeout=4)
+        settings_saved = True
+        if self.comfy is not None:
+            try:
+                self.sync_comfy_settings(restore=False)
+            except WorkerError:
+                settings_saved = False
+                self.record("comfy_settings_save_failed")
         all_clear = False
         ports = [port for _, _, port in self.mounts.values() if port]
         while time.monotonic() < deadline:
@@ -1225,6 +1271,7 @@ token = {token}
             except (OSError, ValueError, KeyError):
                 pass
             time.sleep(2)
+        all_clear = all_clear and settings_saved
         self.record(
             "drive_flush_confirmed" if all_clear else "drive_flush_unconfirmed",
             flush="confirmed" if all_clear else "unconfirmed",

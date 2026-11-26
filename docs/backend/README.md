@@ -38,6 +38,7 @@ XIcolab 使用两份独立的 OAuth 2.0 授权，将「存储模型的网盘账�
 - **开卡 503 自动重试**：遇到 Google Colab 临时 503 / 502 / 504 或网络抖动时，控制端会自动进行安全重试并在超时后主动核对账号，避免产生孤儿实例。
 - **一键智能模型下载**：支持直接粘贴 Civitai 模型页/版本页/下载链接/纯数字 ID、Hugging Face `/blob/` 或 `/resolve/` 链接、或公网 HTTPS 直链；云端直接拉取并写回 Google Drive，自动核验 SHA-256，不经控制机中转。
 - **全屏安全画布**：每个 GPU 实例拥有独立的随机账号密码与 HTTPS 临时隧道（HTTP Basic Auth 域：`XIcolab ComfyUI`），支持 Windows、Android 与网页端全屏创作。
+- **ComfyUI 设置保存**：正常关机时，改动过的 `ComfyUI/user/default/comfy.settings.json` 会写入 `logs` 映射的网盘目录下的 `.xicolab/comfy.settings.json`，下次开机自动恢复。同一映射的实例共用设置，多个实例都改过时，以最后成功保存的为准。请使用自己信任的私有网盘目录；若 Colab 强制回收实例，可能来不及写回。
 
 ## 开发与本地验证
 
