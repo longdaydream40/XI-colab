@@ -2,6 +2,7 @@ import base64
 import hashlib
 import io
 import json
+import re
 import shutil
 import subprocess
 import tarfile
@@ -53,7 +54,7 @@ def test_archive_package_checks_before_extracting(tmp_path):
 def test_legacy_bundle_restores_only_missing_pinned_sources(worker, monkeypatch):
     worker.config["bundle_sha256"] = LEGACY_COMFY_ARCHIVE
     comfy = worker.root / "ComfyUI"
-    keep = comfy / next(iter(LEGACY_COMFY_FILES))
+    keep = comfy / "comfy_api/input/__init__.py"
     keep.parent.mkdir(parents=True)
     keep.write_text("already provided")
     used = []
@@ -68,7 +69,9 @@ def test_legacy_bundle_restores_only_missing_pinned_sources(worker, monkeypatch)
     worker.restore_legacy_comfy_files(comfy)
     assert keep.read_text() == "already provided"
     assert len(used) == 3
+    assert (comfy / "comfy/ldm/models/autoencoder.py").is_file()
     for url, digest in used:
+        assert re.fullmatch(r"[0-9a-f]{64}", digest), url
         name = url.split(COMFY_COMMIT + "/", 1)[1]
         assert digest == LEGACY_COMFY_FILES[name]
         assert (comfy / name).read_text() == "verified upstream source"

@@ -39,7 +39,7 @@ TUNNEL = (
 COMFY_COMMIT = "355cd6b14c92c19ac3188fe528e47a3f21ef5178"
 LEGACY_COMFY_ARCHIVE = "674fdb1ff859e22cbaa9face19fb980b9a6a871f510aa183fd33d2928a5d99e6"
 LEGACY_COMFY_FILES = {
-    "comfy/ldm/models/autoencoder.py": "24b5a9126539733ef15f36e0d723abde8a8fb3319184083970b385ab18404f0",
+    "comfy/ldm/models/autoencoder.py": "24b5a9126539733ef15f36e0d723abde8a8fb3319184083970b385ab918404f0",
     "comfy_api/input/__init__.py": "13a35aed9b7d410ad6b3971ba3177ec103aedb02158fa5e8d9e1062015f0a9a6",
     "comfy_api/input/basic_types.py": "c91648aa1bde3cc53be02edd4e941ee3695f9c0323df37aba8d8b80b1db59feb",
     "comfy_api/input/video_types.py": "76ef537120fdab8077412ff1cb3c5739f3748dd818fa6bbc07829af5001b20d7",
