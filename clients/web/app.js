@@ -1,7 +1,7 @@
 "use strict";
 
 (() => {
-  const DEFAULT_TAILSCALE_ORIGIN = "http://100.126.201.48:8765";
+  const DEFAULT_SERVER_ORIGIN = "http://127.0.0.1:8765";
   const TOKEN_REGEX = /^[A-Za-z0-9_-]{32,128}$/;
   const FOLDER_ID_REGEX = /^[A-Za-z0-9_-]{8,160}$/;
   const SHA256_REGEX = /^[0-9a-fA-F]{64}$/;
@@ -18,14 +18,31 @@
       navWorkbench: "ComfyUI 画布",
       navMappings: "网盘目录",
       navDownloads: "模型下载",
+      navPlugins: "插件中心",
       navLogs: "日志与反馈",
       navSettings: "设置与授权",
       mobDashboard: "实例",
       mobWorkbench: "画布",
       mobMappings: "目录",
       mobDownloads: "下载",
+      mobPlugins: "插件",
       mobLogs: "日志",
       mobSettings: "设置",
+      pluginsImportTitle: "导入插件仓库",
+      pluginsImportSub: "粘贴含 xicolab-plugin.json 的 GitHub / GitLab / Hugging Face 仓库地址或清单直链，一键预览并部署。",
+      pluginRepoUrlLabel: "仓库地址或清单链接",
+      pluginRepoPlaceholder: "https://github.com/owner/repo",
+      pluginInspectBtn: "解析预览",
+      pluginRootIdLabel: "网盘根目录 ID（用于自动创建缺失子目录）",
+      pluginPreviewNodes: "自定义节点与工作流",
+      pluginPreviewModels: "模型清单（勾选要下载的模型，网盘已有将自动跳过）",
+      pluginOptAutoFolders: "自动补建缺失网盘目录",
+      pluginOptAutoCpu: "无实例时自动开 CPU 下载并自动释放",
+      pluginInstallAndDeploy: "一键导入并下载部署",
+      pluginInstallOnly: "仅导入配置与工作流",
+      pluginDeployTitle: "一键部署进度",
+      pluginsInstalledTitle: "已安装插件",
+      pluginsInstalledSub: "已启用的插件会在启动 GPU 实例时自动安装节点、注入配置并预热模型。",
       balanceShort: "算力余额",
       latencyShort: "延迟",
       themeDark: "深色",
@@ -180,14 +197,31 @@
       navWorkbench: "Canvas",
       navMappings: "Drive Folders",
       navDownloads: "Downloads",
+      navPlugins: "Plugins",
       navLogs: "Logs & Feedback",
       navSettings: "Settings",
       mobDashboard: "Home",
       mobWorkbench: "Canvas",
       mobMappings: "Drive",
       mobDownloads: "Models",
+      mobPlugins: "Plugins",
       mobLogs: "Logs",
       mobSettings: "Settings",
+      pluginsImportTitle: "Import Plugin Repository",
+      pluginsImportSub: "Paste a GitHub, GitLab, or Hugging Face repo URL containing xicolab-plugin.json (or a direct manifest link).",
+      pluginRepoUrlLabel: "Repository or Manifest URL",
+      pluginRepoPlaceholder: "https://github.com/owner/repo",
+      pluginInspectBtn: "Inspect",
+      pluginRootIdLabel: "Drive Root Folder ID (for auto-creating missing subfolders)",
+      pluginPreviewNodes: "Custom Nodes & Workflows",
+      pluginPreviewModels: "Models (checked items download; files already on Drive are skipped)",
+      pluginOptAutoFolders: "Auto-create missing Drive folders",
+      pluginOptAutoCpu: "Auto-launch & auto-release CPU runtime if needed",
+      pluginInstallAndDeploy: "Import & One-Click Deploy",
+      pluginInstallOnly: "Import Config & Workflows Only",
+      pluginDeployTitle: "One-Click Deploy Progress",
+      pluginsInstalledTitle: "Installed Plugins",
+      pluginsInstalledSub: "Enabled plugins install their custom nodes, configs, and preloads automatically on GPU startup.",
       balanceShort: "Balance",
       latencyShort: "Latency",
       themeDark: "Dark",
@@ -375,9 +409,16 @@
       usage: { balance: null, units_per_hour: null, active_assignments: 0, stale: false },
       secrets_configured: { civitai_key: false, huggingface_token: false },
       mappings: { folders: {}, required_nodes: [], required_models: {} },
+      plugins: [],
+      plugin_conflicts: [],
+      plugin_deploy: null,
       archive_pending: 0,
     },
     selectedSessionId: null,
+    pluginPreview: null,
+    pluginInspecting: false,
+    pluginInspectError: "",
+    pluginSelectedModels: new Set(),
 
     selectedGpu: "L4",
     highMemory: false,
@@ -421,7 +462,24 @@
     if (window.location.protocol === "http:" || window.location.protocol === "https:") {
       return window.location.origin;
     }
-    return DEFAULT_TAILSCALE_ORIGIN;
+    return DEFAULT_SERVER_ORIGIN;
+  }
+
+  function isAllowedPrivateHttpHost(hostname) {
+    const host = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
+    if (host === "localhost" || host === "::1") return true;
+    const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+    if (!m) return false;
+    const octets = m.slice(1).map((p) => Number(p));
+    if (octets.some((n) => n < 0 || n > 255)) return false;
+    const [a, b] = octets;
+    return (
+      a === 127 ||
+      a === 10 ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127)
+    );
   }
 
   function validateOrigin(raw) {
@@ -429,10 +487,10 @@
     if (!trimmed) throw new Error(tr("请输入控制端服务地址", "Please enter the server address."));
     let url;
     try { url = new URL(trimmed); } catch { throw new Error(tr("服务地址格式无效", "Invalid server URL.")); }
-    const validHttp = url.protocol === "http:" && (url.hostname === "127.0.0.1" || url.hostname === "100.126.201.48");
+    const validHttp = url.protocol === "http:" && isAllowedPrivateHttpHost(url.hostname);
     const validHttps = url.protocol === "https:" && Boolean(url.hostname);
     if (url.username || url.password || url.search || url.hash || (url.pathname && url.pathname !== "/") || !(validHttp || validHttps)) {
-      throw new Error(tr("请使用 HTTPS 域名、Tailscale 地址或本机地址", "Use HTTPS, the Tailscale address, or localhost."));
+      throw new Error(tr("请使用 HTTPS 域名、Tailscale / 局域网私有 IP 或本机地址", "Use an HTTPS domain, a Tailscale/private LAN IP, or localhost."));
     }
     return url.origin;
   }
@@ -496,6 +554,7 @@
       mounting_drive: ["正在挂载 Google Drive 目录", "Connecting Google Drive folders"],
       installing_comfy: ["正在安装 ComfyUI 与依赖", "Installing ComfyUI and dependencies"],
       restoring_comfyui: ["正在安装 ComfyUI 与依赖", "Installing ComfyUI and dependencies"],
+      installing_plugin_nodes: ["正在安装已启用插件的自定义节点与配置", "Installing enabled plugin custom nodes and configs"],
       caching_required_models: ["正在预热核心模型到本地高速盘", "Caching core models to local SSD"],
       starting_comfy: ["正在启动 ComfyUI 并自检节点", "Starting ComfyUI and checking nodes"],
       starting_and_verifying_comfyui: ["正在启动 ComfyUI 并自检节点", "Starting ComfyUI and checking nodes"],
@@ -537,6 +596,9 @@
       download_succeeded: ["模型已保存到网盘", "Download completed"],
       download_failed: ["模型下载未完成", "Download failed"],
       feedback: ["已发送反馈", "Feedback sent"],
+      plugin_installed: ["已安装插件", "Plugin installed"],
+      plugin_updated: ["已更新插件", "Plugin updated"],
+      plugin_uninstalled: ["已卸载插件", "Plugin uninstalled"],
       monitor_internal_error: ["后台巡检波动", "Background check notice"],
     };
     const pair = map[ev];
@@ -580,6 +642,12 @@
       worker_busy: ["当前实例正在处理上一个下载任务～", "Another download is currently running on this instance."],
       download_mapping_required: ["请先为该模型分类绑定可写的网盘目录～", "Configure a writable Drive folder for this model category first."],
       invalid_source: ["模型链接格式有误，请粘贴 Civitai、Hugging Face 或 HTTPS 链接～", raw || "Please check the model link format."],
+      plugin_conflict: [raw || "已启用的插件之间存在节点或版本冲突，请先停用冲突插件～", raw || "Enabled plugins have conflicting nodes or ComfyUI commits."],
+      plugin_deploy_busy: ["当前已有一个插件正在部署中，请等待完成或先取消～", "Another plugin deployment job is already in progress."],
+      plugin_manifest_not_found: ["未在仓库中找到 xicolab-plugin.json，请检查仓库地址或分支～", raw || "Could not find xicolab-plugin.json in this repository."],
+      plugin_invalid_manifest: [raw || "插件清单 xicolab-plugin.json 格式校验未通过～", raw || "Invalid xicolab-plugin.json manifest."],
+      plugin_root_required: ["未检测到统一网盘根目录，请填入根目录 ID 或先到「网盘目录」页配置～", raw || "Specify a shared Drive root folder ID or map missing categories first."],
+      plugin_missing_folders: [raw || "插件所需的网盘分类尚未映射，请开启自动补建目录或手动配置～", raw || "Missing Drive folder mappings required by this plugin."],
       validation_error: ["输入内容格式有误，请检查后再试～", "Please check your inputs and try again."],
     };
     if (norm && byCode[norm]) return tr(byCode[norm][0], byCode[norm][1]);
@@ -716,34 +784,26 @@
     return `${name}.${format}`;
   }
 
-  function krea2Preset(rootId) {
+  function standardPreset(rootId) {
     const id = rootId.trim();
     return {
       folders: {
-        bundle: { folder_id: id, relative: "" },
+        logs: { folder_id: id, relative: "logs" },
         workflows: { folder_id: id, relative: "workflows" },
         input: { folder_id: id, relative: "input" },
         output: { folder_id: id, relative: "output" },
-        logs: { folder_id: id, relative: "logs" },
+        checkpoints: { folder_id: id, relative: "models/checkpoints" },
         diffusion_models: { folder_id: id, relative: "models/diffusion_models" },
         text_encoders: { folder_id: id, relative: "models/text_encoders" },
         vae: { folder_id: id, relative: "models/vae" },
         loras: { folder_id: id, relative: "models/loras" },
-        ultralytics: { folder_id: id, relative: "models/ultralytics" },
-        ultralytics_bbox: { folder_id: id, relative: "models/ultralytics/bbox" },
+        controlnet: { folder_id: id, relative: "models/controlnet" },
         upscale_models: { folder_id: id, relative: "models/upscale_models" },
       },
-      bundle_sha256: "674fdb1ff859e22cbaa9face19fb980b9a6a871f510aa183fd33d2928a5d99e6",
-      requirements_sha256: "d5b5b78bd7d7f1a8d2d31b6621beb8689cd3f4745de8ab424bfb3518c08d8752",
-      required_nodes: ["LoraLoaderModelOnly", "UNETLoader", "VAELoader", "UltralyticsDetectorProvider"],
-      required_models: {
-        diffusion_models: ["krea2_turbo_int8_convrot.safetensors"],
-        text_encoders: ["qwen3vl_4b_fp8_scaled.safetensors"],
-        vae: ["qwen_image_vae.safetensors"],
-        upscale_models: ["RealESRGAN_x4plus_anime_6B.pth"],
-        ultralytics: ["bbox/face_yolov8m.pt"],
-        ultralytics_bbox: ["face_yolov8m.pt"],
-      },
+      bundle_sha256: null,
+      requirements_sha256: null,
+      required_nodes: [],
+      required_models: {},
     };
   }
 
@@ -970,7 +1030,9 @@
     clearTimeout(state.pollTimer);
     if (!state.token) return;
     const anyRunningDl = (state.snapshot.sessions || []).some((s) => Object.values(s.tasks || {}).some((t) => t.state === "running"));
-    const delayMs = hasAnyActiveSession() || anyRunningDl ? 3500 : 15000;
+    const activeJobStates = new Set(["queued", "syncing_assets", "launching_cpu", "downloading", "releasing_cpu"]);
+    const anyPluginJob = state.snapshot.plugin_deploy && activeJobStates.has(state.snapshot.plugin_deploy.state);
+    const delayMs = hasAnyActiveSession() || anyRunningDl || anyPluginJob ? 3500 : 15000;
     state.pollTimer = setTimeout(async () => {
       if (!state.token) return;
       try {
@@ -1484,6 +1546,133 @@
     }, 4000);
   }
 
+  async function inspectPluginRepo() {
+    const url = $("plugin-url-input").value.trim();
+    if (!url) {
+      showToast(tr("请输入仓库地址或清单链接", "Enter a repository or manifest URL."), true);
+      return;
+    }
+    state.pluginInspecting = true;
+    state.pluginInspectError = "";
+    renderPlugins();
+    try {
+      const preview = await apiFetch("POST", "/v1/plugins/inspect", { url });
+      state.pluginPreview = preview;
+      state.pluginSelectedModels = new Set(
+        (preview.models || []).filter((m) => m.required !== false).map((m) => m.id)
+      );
+      if (preview.shared_root_id && $("plugin-root-id-input")) {
+        $("plugin-root-id-input").value = preview.shared_root_id;
+      }
+      showToast(tr(`已解析插件：${preview.manifest.name}`, `Inspected: ${preview.manifest.name}`));
+    } catch (err) {
+      state.pluginPreview = null;
+      state.pluginInspectError = formatApiError(err);
+      showToast(state.pluginInspectError, true);
+    } finally {
+      state.pluginInspecting = false;
+      renderPlugins();
+    }
+  }
+
+  async function installPreviewedPlugin(andDeploy) {
+    if (!state.pluginPreview) return;
+    const autoFolders = Boolean($("chk-plugin-auto-folders").checked);
+    const autoCpu = Boolean($("chk-plugin-auto-cpu").checked);
+    const rootId = ($("plugin-root-id-input").value || "").trim() || null;
+    try {
+      const installPayload = {
+        url: state.pluginPreview.source_url,
+        enabled: true,
+        auto_create_folders: autoFolders,
+        sync_workflows: true,
+      };
+      if (rootId) installPayload.root_folder_id = rootId;
+      const res = await apiFetch("POST", "/v1/plugins/install", installPayload);
+      const pid = res.plugin.id;
+      showToast(tr(`已导入插件「${res.plugin.name}」`, `Installed '${res.plugin.name}'.`));
+      if (andDeploy) {
+        const modelIds = Array.from(state.pluginSelectedModels);
+        const deployPayload = {
+          model_ids: modelIds,
+          sync_workflows: true,
+          auto_create_folders: autoFolders,
+          auto_launch_cpu: autoCpu,
+          auto_release_cpu: autoCpu,
+        };
+        if (rootId) deployPayload.root_folder_id = rootId;
+        await apiFetch("POST", `/v1/plugins/${encodeURIComponent(pid)}/deploy`, deployPayload);
+        showToast(tr("已启动一键下载部署任务", "One-click deploy started."));
+      }
+      state.pluginPreview = null;
+      $("plugin-url-input").value = "";
+      await refreshState(true);
+      scheduleNextPoll();
+    } catch (err) {
+      showToast(formatApiError(err), true);
+    }
+  }
+
+  async function togglePluginEnabled(pluginId, enabled) {
+    try {
+      await apiFetch("PUT", `/v1/plugins/${encodeURIComponent(pluginId)}`, { enabled });
+      await refreshState(true);
+      showToast(enabled ? tr("已启用插件", "Plugin enabled.") : tr("已停用插件", "Plugin disabled."));
+    } catch (err) {
+      showToast(formatApiError(err), true);
+    }
+  }
+
+  async function updateInstalledPlugin(pluginId) {
+    try {
+      const res = await apiFetch("POST", `/v1/plugins/${encodeURIComponent(pluginId)}/update`);
+      await refreshState(true);
+      showToast(tr(`已同步最新配置 (v${res.plugin.version})`, `Updated to v${res.plugin.version}.`));
+    } catch (err) {
+      showToast(formatApiError(err), true);
+    }
+  }
+
+  async function deployInstalledPlugin(plugin) {
+    try {
+      const allIds = (plugin.models || []).map((m) => m.id);
+      await apiFetch("POST", `/v1/plugins/${encodeURIComponent(plugin.id)}/deploy`, {
+        model_ids: allIds,
+        sync_workflows: true,
+        auto_create_folders: true,
+        auto_launch_cpu: true,
+        auto_release_cpu: true,
+      });
+      await refreshState(true);
+      scheduleNextPoll();
+      showToast(tr(`已开始补齐「${plugin.name}」的缺失模型与工作流`, `Deploying '${plugin.name}'...`));
+    } catch (err) {
+      showToast(formatApiError(err), true);
+    }
+  }
+
+  async function uninstallInstalledPlugin(pluginId) {
+    try {
+      await apiFetch("DELETE", `/v1/plugins/${encodeURIComponent(pluginId)}?delete_workflows=false`);
+      await refreshState(true);
+      showToast(tr("已卸载插件（网盘大模型已保留）", "Plugin uninstalled (Drive models kept)."));
+    } catch (err) {
+      showToast(formatApiError(err), true);
+    }
+  }
+
+  async function cancelActivePluginJob() {
+    const job = state.snapshot.plugin_deploy;
+    if (!job || !job.id) return;
+    try {
+      await apiFetch("POST", `/v1/plugins/jobs/${encodeURIComponent(job.id)}/cancel`);
+      await refreshState(true);
+      showToast(tr("已请求取消部署任务", "Cancellation requested."));
+    } catch (err) {
+      showToast(formatApiError(err), true);
+    }
+  }
+
   // ==================== Renderers ====================
 
   function renderAll() {
@@ -1493,6 +1682,7 @@
     renderWorkbench();
     renderMappings();
     renderDownloads();
+    renderPlugins();
     renderEvents();
     renderReceipts();
     renderSettings();
@@ -1502,7 +1692,7 @@
     const cur = activeSession();
     const titleKey = {
       dashboard: "navDashboard", workbench: "navWorkbench", mappings: "navMappings",
-      downloads: "navDownloads", logs: "navLogs", settings: "navSettings",
+      downloads: "navDownloads", plugins: "navPlugins", logs: "navLogs", settings: "navSettings",
     }[state.section] || "navDashboard";
     $("page-title").textContent = msgKey(titleKey);
     $("page-subtitle").textContent = `${phaseLabel(cur.phase)} · ${displayGpuLabel(cur)}`;
@@ -1716,7 +1906,7 @@
   function renderMappings() {
     const locked = hasAnyActiveSession();
     $("mappings-locked-banner").classList.toggle("hidden", !locked);
-    ["input-krea-root", "btn-apply-krea", "select-map-category", "input-map-folder-id", "input-map-relative",
+    ["input-preset-root", "btn-apply-preset", "select-map-category", "input-map-folder-id", "input-map-relative",
       "btn-add-mapping", "btn-save-mappings", "input-bundle-sha", "input-req-sha", "input-req-nodes", "input-req-models",
     ].forEach((id) => { const n = $(id); if (n) n.disabled = locked; });
 
@@ -1790,7 +1980,7 @@
         pickBtn.addEventListener("click", () => {
           $("input-map-folder-id").value = it.id;
           $("input-map-relative").value = "";
-          if (!$("input-krea-root").value.trim()) $("input-krea-root").value = it.id;
+          if (!$("input-preset-root").value.trim()) $("input-preset-root").value = it.id;
           showToast(tr("已选中文件夹", "Folder selected."));
         });
         actions.append(openBtn, pickBtn);
@@ -1953,6 +2143,219 @@
     });
   }
 
+  function renderPlugins() {
+    const plugins = state.snapshot.plugins || [];
+    const conflicts = state.snapshot.plugin_conflicts || [];
+    const job = state.snapshot.plugin_deploy || null;
+    const activeJobStates = new Set(["queued", "syncing_assets", "launching_cpu", "downloading", "releasing_cpu"]);
+    const jobActive = Boolean(job && activeJobStates.has(job.state));
+
+    const dot = $("nav-plugins-dot");
+    if (dot) dot.classList.toggle("hidden", !jobActive);
+
+    const conflictBanner = $("plugins-conflicts-banner");
+    conflictBanner.classList.toggle("hidden", conflicts.length === 0);
+    if (conflicts.length) {
+      conflictBanner.textContent = tr("已启用插件存在冲突：", "Conflicts among enabled plugins: ") + conflicts.map((c) => c.message).join(" | ");
+    }
+
+    $("btn-plugin-inspect").disabled = !state.token || state.pluginInspecting;
+    $("btn-plugin-inspect").textContent = state.pluginInspecting ? tr("解析中…", "Inspecting...") : msgKey("pluginInspectBtn");
+    $("plugin-inspect-error").classList.toggle("hidden", !state.pluginInspectError);
+    $("plugin-inspect-error").textContent = state.pluginInspectError;
+
+    const preview = state.pluginPreview;
+    $("plugin-preview-panel").classList.toggle("hidden", !preview);
+    if (preview) {
+      const m = preview.manifest || {};
+      const rt = m.runtime || {};
+      $("plugin-preview-name").textContent = `${m.name || m.id} (v${m.version || "1.0.0"})`;
+      $("plugin-preview-meta").textContent = [
+        `ID: ${m.id}`,
+        m.author ? `${tr("作者", "By")}: ${m.author}` : "",
+        `${tr("来源", "Source")}: ${preview.provider}`,
+        preview.already_installed ? tr("已安装（将更新）", "Installed (will update)") : "",
+      ].filter(Boolean).join(" · ");
+      $("plugin-preview-desc").textContent = m.description || "";
+
+      const gpuBadge = $("plugin-preview-gpu");
+      if (rt.recommended_gpu) {
+        gpuBadge.classList.remove("hidden");
+        gpuBadge.textContent = `${tr("推荐", "Rec")}: ${rt.recommended_gpu}${rt.min_vram_gb ? ` (${rt.min_vram_gb}GB+)` : ""}`;
+      } else {
+        gpuBadge.classList.add("hidden");
+      }
+
+      const warns = preview.warnings || [];
+      $("plugin-preview-warnings").classList.toggle("hidden", warns.length === 0);
+      if (warns.length) {
+        $("plugin-preview-warnings").textContent = tr("安全提示：", "Security notice: ") + warns.map((w) => w.message).join(" ");
+      }
+      const pConf = preview.conflicts || [];
+      $("plugin-preview-conflicts").classList.toggle("hidden", pConf.length === 0);
+      if (pConf.length) {
+        $("plugin-preview-conflicts").textContent = tr("冲突警告：", "Conflict warning: ") + pConf.map((c) => c.message).join(" ");
+      }
+      const missingCats = preview.missing_categories || [];
+      const fNotice = $("plugin-preview-folders-notice");
+      fNotice.classList.toggle("hidden", missingCats.length === 0);
+      if (missingCats.length) {
+        fNotice.textContent = preview.can_auto_create_folders
+          ? tr(`将自动在根目录补建缺失目录：${missingCats.join(", ")}`, `Will auto-create missing folders: ${missingCats.join(", ")}`)
+          : tr(`缺少网盘目录映射：${missingCats.join(", ")}，请在下方填写根目录 ID 或先前往网盘目录页配置。`, `Missing folder mappings: ${missingCats.join(", ")}. Enter a root folder ID below or map them in Drive Folders.`);
+      }
+      $("plugin-preview-root-wrap").classList.toggle("hidden", !(missingCats.length > 0 && !preview.can_auto_create_folders));
+
+      const nodesList = $("plugin-preview-nodes-list");
+      clearEl(nodesList);
+      const wfs = m.workflows || [];
+      const cnodes = m.custom_nodes || [];
+      if (!wfs.length && !cnodes.length) {
+        nodesList.append(el("p", { class: "muted-text" }, tr("未声明工作流或自定义节点。", "No workflows or custom nodes declared.")));
+      } else {
+        wfs.forEach((w) => {
+          const r = el("div", { class: "list-row" });
+          r.append(el("div", { class: "list-row-main" }, [
+            el("div", { class: "list-row-title" }, `${tr("工作流", "Workflow")}: ${w.name || w.path}`),
+            el("div", { class: "list-row-sub mono-text" }, w.path),
+          ]));
+          nodesList.append(r);
+        });
+        cnodes.forEach((n) => {
+          const r = el("div", { class: "list-row" });
+          const pinText = n.commit ? `SHA ${n.commit.slice(0, 8)}` : (n.ref ? `ref: ${n.ref}` : "HEAD");
+          const cfgCount = (n.config_files || []).length + Object.keys(n.inline_config || {}).length;
+          const badge = el("span", { class: `glass-badge ${n.commit ? "badge-success" : "badge-warning"}` }, n.commit ? tr("已锁版本", "Pinned") : tr("未锁 SHA", "Unpinned"));
+          r.append(
+            el("div", { class: "list-row-main" }, [
+              el("div", { class: "list-row-title" }, `${tr("节点", "Node")}: ${n.name}`),
+              el("div", { class: "list-row-sub mono-text" }, `${pinText}${cfgCount ? ` · ${cfgCount} ${tr("份配置", "config(s)")}` : ""}`),
+            ]),
+            badge
+          );
+          nodesList.append(r);
+        });
+      }
+
+      const modelsList = $("plugin-preview-models-list");
+      clearEl(modelsList);
+      const pModels = preview.models || [];
+      if (!pModels.length) {
+        modelsList.append(el("p", { class: "muted-text" }, tr("该插件未声明额外模型。", "No models declared.")));
+      } else {
+        pModels.forEach((pm) => {
+          const row = el("div", { class: "list-row" });
+          const chk = el("input", { type: "checkbox", class: "glass-checkbox" });
+          chk.checked = state.pluginSelectedModels.has(pm.id);
+          chk.addEventListener("change", () => {
+            if (chk.checked) state.pluginSelectedModels.add(pm.id);
+            else state.pluginSelectedModels.delete(pm.id);
+          });
+          const left = el("div", { class: "plugin-model-check list-row-main" }, [
+            chk,
+            el("div", { class: "list-row-main" }, [
+              el("div", { class: "list-row-title" }, `${pm.name || pm.resolved_filename || pm.id}${pm.required === false ? tr("（可选）", " (optional)") : ""}`),
+              el("div", { class: "list-row-sub mono-text" }, `${pm.target}${pm.resolved_filename ? ` / ${pm.resolved_filename}` : ""}${pm.preload ? tr(" · SSD预热", " · SSD Preload") : ""}`),
+            ]),
+          ]);
+          const statusBadge = pm.exists_on_drive === true
+            ? el("span", { class: "glass-badge badge-success" }, tr("网盘已有", "On Drive"))
+            : el("span", { class: "glass-badge badge-muted" }, tr("待下载", "Pending"));
+          row.append(left, statusBadge);
+          modelsList.append(row);
+        });
+      }
+    }
+
+    // Deploy job progress card
+    const jobCard = $("plugin-deploy-card");
+    jobCard.classList.toggle("hidden", !job);
+    if (job) {
+      const stateLabels = {
+        queued: [tr("排队中", "Queued"), "badge-muted"],
+        syncing_assets: [tr("同步目录与工作流", "Syncing Assets"), "badge-info"],
+        launching_cpu: [tr("正在启动临时 CPU 实例", "Starting CPU Runtime"), "badge-info"],
+        downloading: [tr("批量下载模型中", "Downloading Models"), "badge-info"],
+        releasing_cpu: [tr("释放临时 CPU 实例", "Releasing CPU"), "badge-info"],
+        succeeded: [tr("部署完成", "Completed"), "badge-success"],
+        failed: [tr("部署未完成", "Failed"), "badge-danger"],
+        cancelled: [tr("已取消", "Cancelled"), "badge-warning"],
+      };
+      const [label, cls] = stateLabels[job.state] || [job.state, "badge-muted"];
+      $("plugin-deploy-badge").textContent = label;
+      $("plugin-deploy-badge").className = `glass-badge ${cls}`;
+      $("plugin-deploy-subtitle").textContent = `${job.plugin_name || job.plugin_id} · ${tr("工作流", "Workflows")}: ${job.workflows_synced || 0} · ${tr("已完成", "Done")}: ${(job.completed_models || 0) + (job.skipped_models || 0)}/${job.total_models || 0}`;
+      $("btn-plugin-cancel-job").classList.toggle("hidden", !jobActive);
+      $("plugin-deploy-error").classList.toggle("hidden", !job.error);
+      $("plugin-deploy-error").textContent = job.error || "";
+
+      const itemsEl = $("plugin-deploy-items");
+      clearEl(itemsEl);
+      (job.items || []).forEach((it) => {
+        const row = el("div", { class: "list-row" });
+        const main = el("div", { class: "list-row-main" });
+        main.append(el("div", { class: "list-row-title" }, it.name || it.id));
+        const sub = [`${it.target}${it.filename ? ` / ${it.filename}` : ""}`];
+        if (it.bytes > 0) sub.push(it.total_bytes ? `${formatBytes(it.bytes)} / ${formatBytes(it.total_bytes)}` : formatBytes(it.bytes));
+        if (it.error) sub.push(it.error);
+        main.append(el("div", { class: "list-row-sub" }, sub.join(" · ")));
+        if (it.state === "downloading" && it.total_bytes > 0) {
+          const p = el("progress", { class: "glass-progress mt-8", max: "100" });
+          p.value = Math.min(100, Math.round((it.bytes / it.total_bytes) * 100));
+          main.append(p);
+        }
+        const stMap = {
+          pending: [tr("等待", "Pending"), "badge-muted"],
+          downloading: [tr("下载中", "Downloading"), "badge-info"],
+          skipped_exists: [tr("已跳过（网盘已有）", "Skipped (Exists)"), "badge-success"],
+          succeeded: [tr("已完成", "Done"), "badge-success"],
+          failed: [tr("失败", "Failed"), "badge-danger"],
+        };
+        const [sTxt, sCls] = stMap[it.state] || [it.state, "badge-muted"];
+        row.append(main, el("span", { class: `glass-badge ${sCls}` }, sTxt));
+        itemsEl.append(row);
+      });
+    }
+
+    // Installed plugins list
+    $("plugins-count-badge").textContent = String(plugins.length);
+    const listEl = $("plugins-installed-list");
+    clearEl(listEl);
+    if (!plugins.length) {
+      listEl.append(el("p", { class: "muted-text" }, tr("暂未安装插件。在左侧粘贴插件仓库地址即可一键导入。", "No plugins installed yet. Paste a repository URL on the left to import.")));
+      return;
+    }
+    plugins.forEach((p) => {
+      const row = el("div", { class: "list-row" });
+      const main = el("div", { class: "list-row-main" });
+      main.append(el("div", { class: "list-row-title" }, `${p.name} (v${p.version})`));
+      const meta = [
+        `${p.custom_nodes_count || 0} ${tr("节点", "nodes")}`,
+        `${p.models_count || 0} ${tr("模型", "models")}`,
+        `${p.workflows_count || 0} ${tr("工作流", "workflows")}`,
+        p.recommended_gpu ? `${tr("推荐", "Rec")} ${p.recommended_gpu}` : "",
+        p.unpinned_nodes_count ? tr(`⚠ ${p.unpinned_nodes_count} 个节点未锁 SHA`, `⚠ ${p.unpinned_nodes_count} unpinned`) : "",
+      ].filter(Boolean).join(" · ");
+      main.append(el("div", { class: "list-row-sub" }, meta));
+      if (p.description) main.append(el("div", { class: "list-row-sub" }, p.description));
+
+      const actions = el("div", { class: "plugin-card-actions" });
+      const toggleBtn = el("button", { class: `btn btn-sm ${p.enabled ? "btn-primary" : "btn-secondary"}`, type: "button" }, p.enabled ? tr("已启用", "Enabled") : tr("已停用", "Disabled"));
+      toggleBtn.addEventListener("click", () => togglePluginEnabled(p.id, !p.enabled));
+      const deployBtn = el("button", { class: "btn btn-secondary btn-sm", type: "button" }, tr("一键下载缺失模型", "Deploy Missing"));
+      deployBtn.disabled = jobActive;
+      deployBtn.addEventListener("click", () => deployInstalledPlugin(p));
+      const updBtn = el("button", { class: "btn btn-secondary btn-sm", type: "button" }, tr("检查更新", "Update"));
+      updBtn.addEventListener("click", () => updateInstalledPlugin(p.id));
+      const delBtn = el("button", { class: "btn btn-danger btn-sm", type: "button" }, tr("卸载", "Uninstall"));
+      delBtn.addEventListener("click", () => uninstallInstalledPlugin(p.id));
+      actions.append(toggleBtn, deployBtn, updBtn, delBtn);
+      main.append(actions);
+      row.append(main);
+      listEl.append(row);
+    });
+  }
+
   function renderSettings() {
     $("input-server-url").value = state.serverOrigin;
     $("btn-clear-token").classList.toggle("hidden", !state.token);
@@ -2049,10 +2452,10 @@
     $("btn-wb-stop").addEventListener("click", openStopModal);
 
     // Mappings
-    $("btn-apply-krea").addEventListener("click", () => {
-      const rootId = $("input-krea-root").value.trim();
+    $("btn-apply-preset").addEventListener("click", () => {
+      const rootId = $("input-preset-root").value.trim();
       if (!FOLDER_ID_REGEX.test(rootId)) { showToast(tr("请先选择或填写有效的根目录 ID", "Enter or pick a valid root folder ID."), true); return; }
-      state.mappingsDraft = krea2Preset(rootId);
+      state.mappingsDraft = standardPreset(rootId);
       state.mappingsDirty = true;
       syncMappingInputsFromDraft();
       renderMappings();
@@ -2088,7 +2491,7 @@
       if (!cur || cur.id === "root") return;
       $("input-map-folder-id").value = cur.id;
       $("input-map-relative").value = "";
-      if (!$("input-krea-root").value.trim()) $("input-krea-root").value = cur.id;
+      if (!$("input-preset-root").value.trim()) $("input-preset-root").value = cur.id;
       showToast(tr("已选中当前目录", "Current folder selected."));
     });
     $("btn-drive-more").addEventListener("click", () => {
@@ -2104,6 +2507,13 @@
       if (val) await saveSecrets({ civitai_key: val });
     });
     $("btn-submit-download").addEventListener("click", submitDownload);
+
+    // Plugins Center
+    $("btn-plugin-inspect").addEventListener("click", inspectPluginRepo);
+    $("btn-plugin-install-deploy").addEventListener("click", () => installPreviewedPlugin(true));
+    $("btn-plugin-install-only").addEventListener("click", () => installPreviewedPlugin(false));
+    $("btn-plugin-cancel-job").addEventListener("click", cancelActivePluginJob);
+    $("btn-plugins-refresh").addEventListener("click", () => refreshState(false));
 
     // Logs & Feedback
     $("select-events-limit").addEventListener("change", (e) => { state.eventsLimit = clampInt(e.target.value, 1, 250, 70); refreshEvents(false); });

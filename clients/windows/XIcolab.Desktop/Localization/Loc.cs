@@ -38,6 +38,7 @@ public sealed class Loc : INotifyPropertyChanged
     public string NavWorkbench => Pick("ComfyUI 画布", "Canvas");
     public string NavMappings => Pick("网盘目录", "Drive Folders");
     public string NavDownloads => Pick("模型下载", "Downloads");
+    public string NavPlugins => Pick("插件中心", "Plugins");
     public string NavLogs => Pick("日志与反馈", "Logs & Feedback");
     public string NavSettings => Pick("设置与授权", "Settings");
     public string Refresh => Pick("刷新", "Refresh");
@@ -110,8 +111,8 @@ public sealed class Loc : INotifyPropertyChanged
 
     // Mappings
     public string MappingsLocked => Pick("当前有运行中的实例，目录配置已暂时锁定。停止全部实例后即可修改。", "Folder mappings are locked while an instance is active. Stop active instances to edit.");
-    public string KreaPresetTitle => Pick("快捷目录模板", "Quick Folder Preset");
-    public string KreaPresetSub => Pick("从右侧选中根目录或填入 ID，一键配置常用模型与工作流目录。", "Pick a root folder from Google Drive to configure standard ComfyUI folders in one click.");
+    public string StandardPresetTitle => Pick("快捷目录模板", "Quick Folder Preset");
+    public string StandardPresetSub => Pick("从右侧选中根目录或填入 ID，一键配置常用模型与工作流目录。", "Pick a root folder from Google Drive to configure standard ComfyUI folders in one click.");
     public string ApplyPreset => Pick("套用模板", "Apply Preset");
     public string MappingsCardTitle => Pick("云盘目录映射", "Drive Folder Mappings");
     public string CategoryLabel => Pick("分类", "Category");
@@ -193,4 +194,23 @@ public sealed class Loc : INotifyPropertyChanged
     public string UsageSub => Pick("Google Colab 账号计算单元余额与当前消耗速率。", "Your Google Colab compute unit balance and burn rate.");
     public string MaxRuntimeNote => Pick("到达运行上限后会自动保存并释放实例。", "Instances automatically save and release when max runtime is reached.");
     public string TaskPrefix => Pick("任务", "Task");
+
+    // Plugins
+    public string PluginsImportTitle => Pick("导入插件仓库", "Import Plugin Repository");
+    public string PluginsImportSub => Pick("粘贴含 xicolab-plugin.json 的 GitHub / GitLab / Hugging Face 仓库地址或清单直链，一键预览并部署。", "Paste a GitHub, GitLab, or Hugging Face repo URL containing xicolab-plugin.json (or a direct manifest link).");
+    public string PluginRepoUrlLabel => Pick("仓库地址或清单链接", "Repository or Manifest URL");
+    public string PluginInspectBtn => Pick("解析预览", "Inspect");
+    public string PluginOptAutoFolders => Pick("自动补建缺失网盘目录", "Auto-create missing Drive folders");
+    public string PluginOptAutoCpu => Pick("无实例时自动开 CPU 下载并自动释放", "Auto-launch & auto-release CPU runtime if needed");
+    public string PluginInstallAndDeploy => Pick("一键导入并下载部署", "Import & One-Click Deploy");
+    public string PluginInstallOnly => Pick("仅导入配置与工作流", "Import Config & Workflows Only");
+    public string PluginDeployTitle => Pick("一键部署进度", "One-Click Deploy Progress");
+    public string PluginsInstalledTitle => Pick("已安装插件", "Installed Plugins");
+    public string PluginsInstalledSub => Pick("已启用的插件会在启动 GPU 实例时自动安装节点、注入配置并预热模型。", "Enabled plugins install their custom nodes, configs, and preloads automatically on GPU startup.");
+    public string PluginNodesAndWorkflows => Pick("自定义节点与工作流", "Custom Nodes & Workflows");
+    public string PluginModelsListLabel => Pick("模型清单（勾选要下载的模型，网盘已有将自动跳过）", "Models (checked items download; files already on Drive are skipped)");
+    public string PluginDeployMissing => Pick("下载缺失模型", "Deploy Missing");
+    public string PluginUpdate => Pick("检查更新", "Update");
+    public string PluginUninstall => Pick("卸载", "Uninstall");
+    public string NoPluginsYet => Pick("暂未安装插件。在左侧粘贴插件仓库地址即可一键导入。", "No plugins installed yet. Paste a repository URL on the left to import.");
 }

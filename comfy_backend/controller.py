@@ -1,6 +1,9 @@
 import hmac
+import json
+import mimetypes
 import re
 import secrets
+import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -10,7 +13,23 @@ import requests
 
 from .broker import ColabBroker
 from .drive import fingerprint
-from .schema import MODELS, Problem
+from .plugins import (
+    MAX_CONFIG_BYTES,
+    MAX_SAMPLE_INPUT_BYTES,
+    MAX_WORKFLOW_BYTES,
+    PluginManifest,
+    PluginModel,
+    collect_manifest_warnings,
+    compile_runtime_plan,
+    default_relative_for_category,
+    detect_plugin_conflicts,
+    detect_shared_root,
+    fetch_manifest,
+    fetch_remote_bytes,
+    required_categories_for_manifest,
+    resolve_repo_source,
+)
+from .schema import MODELS, Binding, Download, Problem, Start
 from .store import stamp
 from .transfer import TransferError, normalize_download, source_spec
 
@@ -45,6 +64,9 @@ class Controller:
         self.archive_busy = threading.Lock()
         self.tick_busy = threading.Lock()
         self.alloc_retry_delays = ALLOC_RETRY_DELAYS
+        self.plugin_jobs: dict[str, dict] = {}
+        self.plugin_job_cancels: dict[str, threading.Event] = {}
+        self.plugin_fetcher = None
 
     # --- Multi-session persistence helpers ---
 
@@ -352,6 +374,11 @@ class Controller:
             )
             preflight_explicit = request.preflight_id is not None
             is_cpu = request.gpu == "CPU"
+            runtime_plan = (
+                compile_runtime_plan(list(self._load_plugins().values()), self.store.path, config)
+                if not is_cpu
+                else None
+            )
             if preflight_explicit:
                 if not cache_valid or not hmac.compare_digest(
                     str(request.preflight_id), check["id"]
@@ -407,7 +434,9 @@ class Controller:
             if preflight_explicit:
                 self.preflight_cache = None
             self._event(current, "session_queued", gpu=request.gpu, detail=current["detail"])
-            threading.Thread(target=self._launch, args=(sid, config), daemon=True).start()
+            threading.Thread(
+                target=self._launch, args=(sid, config, runtime_plan), daemon=True
+            ).start()
             return self.public(current)
 
     def _allocate_with_retry(self, sid, current):
@@ -452,13 +481,17 @@ class Controller:
                     alloc_id = str(uuid4())
                     self._update(sid, alloc_id=alloc_id)
 
-    def _launch(self, sid, config):
+    def _launch(self, sid, config, runtime_plan=None):
         try:
             current = self._get_session(sid)
             if not current:
                 return
             verify_files = bool(current.get("preflight_explicit"))
             is_cpu = current["gpu"] == "CPU"
+            if not is_cpu and runtime_plan is None:
+                runtime_plan = compile_runtime_plan(
+                    list(self._load_plugins().values()), self.store.path, config
+                )
             with ThreadPoolExecutor(max_workers=3) as executor:
                 drive_fut = executor.submit(self._drive_check, config, verify_files)
                 usage_fut = executor.submit(self.usage, True)
@@ -533,13 +566,19 @@ class Controller:
                     "password",
                 )
             }
+            plan = runtime_plan or {}
             startup.update(
                 session_id=sid,
                 broker_url=broker_url,
                 broker_token=broker_token,
                 model_kinds=sorted(MODELS),
-                required_nodes=config.required_nodes,
+                required_nodes=plan.get("required_nodes", config.required_nodes),
                 required_models=config.required_models,
+                plugin_nodes=plan.get("custom_nodes", []),
+                plugin_extra_pip=plan.get("extra_pip", []),
+                plugin_comfy_commit=plan.get("comfy_commit"),
+                plugin_comfy_settings=plan.get("comfy_settings", {}),
+                plugin_preload_models=plan.get("preload_models", {}),
                 bundle_sha256=config.bundle_sha256,
                 requirements_sha256=config.requirements_sha256,
                 download_limit=100 * 1024**3,
@@ -1010,3 +1049,665 @@ class Controller:
             "session": public,
         }
         return {"id": self._archive(folder, row), "state": "queued_for_drive"}
+
+    # --- Plugin protocol management & one-click deploy orchestration ---
+
+    def _load_plugins(self) -> dict[str, dict]:
+        with self.lock:
+            raw = self.store.get("plugins.json")
+            return raw if isinstance(raw, dict) else {}
+
+    def _save_plugins(self, plugins: dict[str, dict]):
+        with self.lock:
+            self.store.put("plugins.json", plugins)
+
+    @staticmethod
+    def _plugin_public(record: dict) -> dict:
+        manifest = record.get("manifest") or {}
+        runtime = manifest.get("runtime") or {}
+        nodes = manifest.get("custom_nodes") or []
+        models = manifest.get("models") or []
+        workflows = manifest.get("workflows") or []
+        unpinned = [n["name"] for n in nodes if not n.get("commit")]
+        return {
+            "id": record["id"],
+            "name": manifest.get("name", record["id"]),
+            "version": manifest.get("version", "0.0.0"),
+            "description": manifest.get("description", ""),
+            "author": manifest.get("author", ""),
+            "homepage": manifest.get("homepage"),
+            "tags": manifest.get("tags") or [],
+            "enabled": bool(record.get("enabled", True)),
+            "source_url": record.get("source_url", ""),
+            "manifest_url": record.get("manifest_url", ""),
+            "provider": record.get("provider", "direct"),
+            "installed_at": record.get("installed_at"),
+            "updated_at": record.get("updated_at"),
+            "recommended_gpu": runtime.get("recommended_gpu"),
+            "high_memory": bool(runtime.get("high_memory", False)),
+            "min_vram_gb": runtime.get("min_vram_gb"),
+            "workflows_count": len(workflows),
+            "models_count": len(models),
+            "custom_nodes_count": len(nodes),
+            "unpinned_nodes_count": len(unpinned),
+            "warnings": record.get("warnings") or [],
+            "runtime": runtime,
+            "workflows": workflows,
+            "custom_nodes": nodes,
+            "models": models,
+        }
+
+    def latest_plugin_job(self) -> dict | None:
+        with self.lock:
+            if not self.plugin_jobs:
+                return None
+            active = [
+                j
+                for j in self.plugin_jobs.values()
+                if j["state"] in ("queued", "syncing_assets", "launching_cpu", "downloading", "releasing_cpu")
+            ]
+            pool = active if active else list(self.plugin_jobs.values())
+            latest = max(pool, key=lambda j: j.get("at", 0))
+            return self._public_job(latest)
+
+    @staticmethod
+    def _public_job(job: dict) -> dict:
+        return {k: v for k, v in job.items() if k != "at"}
+
+    def plugins_list(self) -> dict:
+        records = list(self._load_plugins().values())
+        ordered = sorted(records, key=lambda r: (0 if r.get("enabled") else 1, r.get("id", "")))
+        return {
+            "items": [self._plugin_public(r) for r in ordered],
+            "conflicts": detect_plugin_conflicts(records),
+            "active_job": self.latest_plugin_job(),
+        }
+
+    def _check_existing_drive_models(self, manifest: PluginManifest, config) -> dict[str, bool]:
+        result: dict[str, bool] = {}
+        if not self.google.status().get("drive") or not hasattr(self.drive, "list_file_names"):
+            return result
+        folder_cache: dict[str, set[str]] = {}
+        for model in manifest.models:
+            fname = model.inferred_filename()
+            if not fname or model.target not in config.folders:
+                continue
+            if model.target not in folder_cache:
+                try:
+                    resolved = self.drive.resolve(config.folders[model.target], write=False)
+                    folder_cache[model.target] = self.drive.list_file_names(resolved["id"])
+                except Exception:
+                    folder_cache[model.target] = set()
+            result[model.id] = fname in folder_cache[model.target]
+        return result
+
+    def plugin_inspect(self, req) -> dict:
+        manifest, source, manifest_url, raw_base = fetch_manifest(req.url, fetcher=self.plugin_fetcher)
+        config = self.store.mappings()
+        req_cats = required_categories_for_manifest(manifest)
+        missing_cats = [c for c in req_cats if c not in config.folders]
+        shared_root = detect_shared_root(config)
+        existing_models = self._check_existing_drive_models(manifest, config)
+        warnings = collect_manifest_warnings(manifest)
+
+        # Simulate conflicts if this plugin were enabled alongside existing enabled plugins.
+        current_plugins = self._load_plugins()
+        simulated = [p for pid, p in current_plugins.items() if pid != manifest.id]
+        simulated.append({"id": manifest.id, "enabled": True, "manifest": manifest.model_dump(mode="json")})
+        conflicts = detect_plugin_conflicts(simulated)
+
+        models_preview = []
+        for model in manifest.models:
+            models_preview.append(
+                {
+                    **model.model_dump(mode="json"),
+                    "resolved_filename": model.inferred_filename(),
+                    "exists_on_drive": existing_models.get(model.id),
+                }
+            )
+        return {
+            "manifest": manifest.model_dump(mode="json"),
+            "source_url": source.input_url,
+            "manifest_url": manifest_url,
+            "raw_base": raw_base,
+            "provider": source.provider,
+            "already_installed": manifest.id in current_plugins,
+            "required_categories": req_cats,
+            "missing_categories": missing_cats,
+            "shared_root_id": shared_root,
+            "can_auto_create_folders": bool(missing_cats and shared_root),
+            "warnings": warnings,
+            "conflicts": conflicts,
+            "models": models_preview,
+        }
+
+    def _cache_plugin_node_configs(self, manifest: PluginManifest, source, raw_base: str):
+        cfg_root = self.store.path / "plugin-configs" / manifest.id
+        if cfg_root.exists():
+            shutil.rmtree(cfg_root, ignore_errors=True)
+        for node in manifest.custom_nodes:
+            for cf in node.config_files:
+                url = source.resolve_relative(raw_base, cf.source)
+                data = fetch_remote_bytes(url, MAX_CONFIG_BYTES, fetcher=self.plugin_fetcher)
+                try:
+                    text = data.decode("utf-8")
+                except UnicodeDecodeError:
+                    raise Problem(
+                        "plugin_invalid_config",
+                        f"Node config '{cf.source}' must be UTF-8 text.",
+                        422,
+                    ) from None
+                dest = (cfg_root / node.name / cf.target).resolve()
+                if cfg_root.resolve() not in dest.parents:
+                    raise Problem("plugin_invalid_config", "Unsafe node config target path.", 422)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(text, encoding="utf-8")
+
+    def _ensure_plugin_folders(
+        self,
+        manifest: PluginManifest,
+        *,
+        auto_create: bool,
+        root_folder_id: str | None = None,
+    ) -> tuple[object, list[str]]:
+        config = self.store.mappings()
+        req_cats = required_categories_for_manifest(manifest)
+        missing = [c for c in req_cats if c not in config.folders]
+        if not missing:
+            return config, []
+        if not auto_create:
+            raise Problem(
+                "plugin_missing_folders",
+                "Missing Drive folder mappings for: " + ", ".join(missing),
+                422,
+            )
+        root_id = root_folder_id or detect_shared_root(config)
+        if not root_id:
+            raise Problem(
+                "plugin_root_required",
+                "No shared Drive root folder detected. Specify a root folder or map: " + ", ".join(missing),
+                422,
+            )
+        if not self.google.status().get("drive"):
+            raise Problem(
+                "google_auth_required",
+                "Authorize Google Drive before auto-creating plugin folders.",
+                401,
+            )
+        with self.lock:
+            self.require_inactive()
+            created = []
+            updated_folders = dict(config.folders)
+            for cat in missing:
+                rel = default_relative_for_category(cat)
+                if hasattr(self.drive, "ensure_folder_path"):
+                    info = self.drive.ensure_folder_path(root_id, rel)
+                    if not info.get("writable"):
+                        raise Problem(
+                            "drive_read_only",
+                            f"Drive folder for '{cat}' ({rel}) is not writable.",
+                            422,
+                        )
+                updated_folders[cat] = Binding(folder_id=root_id, relative=rel)
+                created.append(cat)
+            new_config = config.model_copy(update={"folders": updated_folders})
+            self.store.put("mappings.json", new_config.model_dump())
+            self.preflight_cache = None
+            return new_config, created
+
+    def _sync_plugin_assets(self, manifest: PluginManifest, source, raw_base: str, config) -> dict:
+        synced = {"workflows_synced": 0, "inputs_synced": 0}
+        if not self.google.status().get("drive") or not hasattr(self.drive, "upload_file"):
+            return synced
+        if manifest.workflows and "workflows" in config.folders:
+            wf_root = self.drive.resolve(config.folders["workflows"], write=True)
+            plugin_wf_dir = self.drive.ensure_folder_path(wf_root["id"], manifest.id)
+            for wf in manifest.workflows:
+                url = source.resolve_relative(raw_base, wf.path)
+                raw = fetch_remote_bytes(url, MAX_WORKFLOW_BYTES, fetcher=self.plugin_fetcher)
+                try:
+                    parsed = json.loads(raw.decode("utf-8"))
+                    if not isinstance(parsed, dict):
+                        raise ValueError("workflow must be a JSON object")
+                except (UnicodeDecodeError, ValueError):
+                    raise Problem(
+                        "plugin_invalid_workflow",
+                        f"Workflow '{wf.path}' is not a valid ComfyUI JSON object.",
+                        422,
+                    ) from None
+                self.drive.upload_file(
+                    plugin_wf_dir["id"], wf.resolved_filename(), raw, "application/json", overwrite=True
+                )
+                synced["workflows_synced"] += 1
+        if manifest.sample_inputs and "input" in config.folders:
+            in_root = self.drive.resolve(config.folders["input"], write=True)
+            plugin_in_dir = self.drive.ensure_folder_path(in_root["id"], manifest.id)
+            for sample in manifest.sample_inputs:
+                url = source.resolve_relative(raw_base, sample.path)
+                raw = fetch_remote_bytes(url, MAX_SAMPLE_INPUT_BYTES, fetcher=self.plugin_fetcher)
+                fname = sample.resolved_filename()
+                ctype = mimetypes.guess_type(fname)[0] or "application/octet-stream"
+                self.drive.upload_file(plugin_in_dir["id"], fname, raw, ctype, overwrite=True)
+                synced["inputs_synced"] += 1
+        return synced
+
+    def plugin_install(self, req) -> dict:
+        manifest, source, manifest_url, raw_base = fetch_manifest(req.url, fetcher=self.plugin_fetcher)
+        warnings = collect_manifest_warnings(manifest)
+        self._cache_plugin_node_configs(manifest, source, raw_base)
+
+        created_folders: list[str] = []
+        config = self.store.mappings()
+        if req.auto_create_folders and self.google.status().get("drive"):
+            missing = [c for c in required_categories_for_manifest(manifest) if c not in config.folders]
+            if missing and (req.root_folder_id or detect_shared_root(config)):
+                config, created_folders = self._ensure_plugin_folders(
+                    manifest, auto_create=True, root_folder_id=req.root_folder_id
+                )
+
+        synced = {"workflows_synced": 0, "inputs_synced": 0}
+        if req.sync_workflows and self.google.status().get("drive"):
+            synced = self._sync_plugin_assets(manifest, source, raw_base, config)
+
+        now = stamp()
+        with self.lock:
+            plugins = self._load_plugins()
+            existing = plugins.get(manifest.id)
+            record = {
+                "id": manifest.id,
+                "enabled": req.enabled,
+                "source_url": source.input_url,
+                "manifest_url": manifest_url,
+                "raw_base": raw_base,
+                "provider": source.provider,
+                "installed_at": existing["installed_at"] if existing else now,
+                "updated_at": now,
+                "warnings": warnings,
+                "manifest": manifest.model_dump(mode="json"),
+            }
+            plugins[manifest.id] = record
+            self._save_plugins(plugins)
+            conflicts = detect_plugin_conflicts(list(plugins.values()))
+        self.store.event(None, "plugin_installed", plugin_id=manifest.id, version=manifest.version)
+        return {
+            "plugin": self._plugin_public(record),
+            "created_folders": created_folders,
+            "synced": synced,
+            "warnings": warnings,
+            "conflicts": conflicts,
+        }
+
+    def plugin_toggle(self, plugin_id: str, enabled: bool) -> dict:
+        with self.lock:
+            plugins = self._load_plugins()
+            record = plugins.get(plugin_id)
+            if not record:
+                raise Problem("plugin_missing", "Plugin was not found.", 404)
+            record["enabled"] = bool(enabled)
+            record["updated_at"] = stamp()
+            plugins[plugin_id] = record
+            self._save_plugins(plugins)
+            conflicts = detect_plugin_conflicts(list(plugins.values()))
+            return {"plugin": self._plugin_public(record), "conflicts": conflicts}
+
+    def plugin_update(self, plugin_id: str) -> dict:
+        with self.lock:
+            plugins = self._load_plugins()
+            existing = plugins.get(plugin_id)
+            if not existing:
+                raise Problem("plugin_missing", "Plugin was not found.", 404)
+            source_url = existing["source_url"]
+            previous_version = (existing.get("manifest") or {}).get("version")
+            was_enabled = bool(existing.get("enabled", True))
+
+        manifest, source, manifest_url, raw_base = fetch_manifest(source_url, fetcher=self.plugin_fetcher)
+        if manifest.id != plugin_id:
+            raise Problem(
+                "plugin_id_mismatch",
+                f"Upstream manifest id '{manifest.id}' does not match installed plugin '{plugin_id}'.",
+                422,
+            )
+        warnings = collect_manifest_warnings(manifest)
+        self._cache_plugin_node_configs(manifest, source, raw_base)
+        config = self.store.mappings()
+        synced = self._sync_plugin_assets(manifest, source, raw_base, config)
+
+        now = stamp()
+        with self.lock:
+            plugins = self._load_plugins()
+            record = {
+                "id": manifest.id,
+                "enabled": was_enabled,
+                "source_url": source.input_url,
+                "manifest_url": manifest_url,
+                "raw_base": raw_base,
+                "provider": source.provider,
+                "installed_at": existing.get("installed_at", now),
+                "updated_at": now,
+                "warnings": warnings,
+                "manifest": manifest.model_dump(mode="json"),
+            }
+            plugins[manifest.id] = record
+            self._save_plugins(plugins)
+            conflicts = detect_plugin_conflicts(list(plugins.values()))
+        self.store.event(None, "plugin_updated", plugin_id=manifest.id, version=manifest.version)
+        return {
+            "plugin": self._plugin_public(record),
+            "previous_version": previous_version,
+            "synced": synced,
+            "warnings": warnings,
+            "conflicts": conflicts,
+        }
+
+    def plugin_uninstall(self, plugin_id: str, delete_workflows: bool = False) -> dict:
+        with self.lock:
+            plugins = self._load_plugins()
+            if plugin_id not in plugins:
+                raise Problem("plugin_missing", "Plugin was not found.", 404)
+            plugins.pop(plugin_id, None)
+            self._save_plugins(plugins)
+        cfg_root = self.store.path / "plugin-configs" / plugin_id
+        if cfg_root.exists():
+            shutil.rmtree(cfg_root, ignore_errors=True)
+        workflows_deleted = False
+        if delete_workflows and self.google.status().get("drive") and hasattr(self.drive, "trash_child_folder"):
+            config = self.store.mappings()
+            if "workflows" in config.folders:
+                try:
+                    wf_root = self.drive.resolve(config.folders["workflows"], write=True)
+                    workflows_deleted = self.drive.trash_child_folder(wf_root["id"], plugin_id)
+                except Exception:
+                    workflows_deleted = False
+        self.store.event(None, "plugin_uninstalled", plugin_id=plugin_id)
+        return {"ok": True, "id": plugin_id, "workflows_deleted": workflows_deleted}
+
+    def plugin_deploy(self, plugin_id: str, req) -> dict:
+        with self.lock:
+            plugins = self._load_plugins()
+            record = plugins.get(plugin_id)
+            if not record:
+                raise Problem("plugin_missing", "Install the plugin before deploying.", 404)
+            for job in self.plugin_jobs.values():
+                if job["state"] in ("queued", "syncing_assets", "launching_cpu", "downloading", "releasing_cpu"):
+                    raise Problem(
+                        "plugin_deploy_busy",
+                        "Another plugin deployment job is already in progress.",
+                        409,
+                    )
+        google_status = self.google.status()
+        if not google_status.get("drive") or not google_status.get("colab"):
+            raise Problem(
+                "google_auth_required",
+                "Complete Google Drive and Colab authorization before deploying a plugin.",
+                401,
+            )
+        manifest = PluginManifest.model_validate(record["manifest"])
+        if req.model_ids is None:
+            selected_models = [m for m in manifest.models if m.required]
+        else:
+            wanted = set(req.model_ids)
+            selected_models = [m for m in manifest.models if m.id in wanted]
+            unknown = wanted - {m.id for m in selected_models}
+            if unknown:
+                raise Problem("plugin_model_missing", "Unknown model ID(s): " + ", ".join(sorted(unknown)), 422)
+
+        job_id = uuid4().hex
+        cancel_ev = threading.Event()
+        job = {
+            "id": job_id,
+            "plugin_id": plugin_id,
+            "plugin_name": manifest.name,
+            "state": "queued",
+            "detail": "queued",
+            "created_at": stamp(),
+            "updated_at": stamp(),
+            "session_id": str(req.session_id) if req.session_id else None,
+            "auto_cpu_session_id": None,
+            "created_folders": [],
+            "workflows_synced": 0,
+            "inputs_synced": 0,
+            "total_models": len(selected_models),
+            "completed_models": 0,
+            "skipped_models": 0,
+            "failed_models": 0,
+            "current_model_id": None,
+            "items": [
+                {
+                    "id": m.id,
+                    "name": m.name or m.inferred_filename() or m.id,
+                    "target": m.target,
+                    "filename": m.inferred_filename(),
+                    "state": "pending",
+                    "bytes": 0,
+                    "total_bytes": None,
+                    "error": None,
+                }
+                for m in selected_models
+            ],
+            "error": None,
+            "at": time.time(),
+        }
+        with self.lock:
+            if len(self.plugin_jobs) >= 12:
+                oldest = min(self.plugin_jobs, key=lambda k: self.plugin_jobs[k].get("at", 0))
+                self.plugin_jobs.pop(oldest, None)
+                self.plugin_job_cancels.pop(oldest, None)
+            self.plugin_jobs[job_id] = job
+            self.plugin_job_cancels[job_id] = cancel_ev
+        threading.Thread(
+            target=self._run_plugin_deploy,
+            args=(job_id, record, manifest, selected_models, req),
+            daemon=True,
+        ).start()
+        return self._public_job(job)
+
+    def plugin_job(self, job_id: str) -> dict:
+        with self.lock:
+            job = self.plugin_jobs.get(job_id)
+            if not job:
+                raise Problem("plugin_job_missing", "Plugin deploy job was not found.", 404)
+            return self._public_job(job)
+
+    def plugin_job_cancel(self, job_id: str) -> dict:
+        with self.lock:
+            job = self.plugin_jobs.get(job_id)
+            ev = self.plugin_job_cancels.get(job_id)
+            if not job or not ev:
+                raise Problem("plugin_job_missing", "Plugin deploy job was not found.", 404)
+            ev.set()
+            if job["state"] in ("queued", "syncing_assets", "launching_cpu", "downloading"):
+                job["detail"] = "cancelling"
+                job["updated_at"] = stamp()
+            return self._public_job(job)
+
+    def _update_plugin_job(self, job_id: str, **delta):
+        with self.lock:
+            job = self.plugin_jobs.get(job_id)
+            if not job:
+                return
+            job.update(delta, updated_at=stamp())
+
+    def _find_deploy_session(self, needed_targets: set[str], preferred_sid: str | None) -> str | None:
+        sessions = self._load_sessions()
+        candidates = []
+        if preferred_sid:
+            cand = sessions.get(preferred_sid)
+            if cand:
+                candidates.append(cand)
+        else:
+            running = [
+                s
+                for s in sessions.values()
+                if s.get("phase") == "running" and WORKBENCH.fullmatch(s.get("url") or "")
+            ]
+            running.sort(key=lambda s: (1 if s.get("gpu") == "CPU" else 0, s.get("at", 0)), reverse=True)
+            candidates = running
+        for s in candidates:
+            if s.get("phase") != "running" or not WORKBENCH.fullmatch(s.get("url") or ""):
+                continue
+            folders = s.get("folders") or {}
+            if all(t in folders and folders[t].get("writable") for t in needed_targets):
+                return s["id"]
+        return None
+
+    def _run_plugin_deploy(self, job_id: str, record: dict, manifest: PluginManifest, models, req):
+        cancel_ev = self.plugin_job_cancels[job_id]
+        auto_cpu_sid: str | None = None
+        try:
+            self._update_plugin_job(job_id, state="syncing_assets", detail="ensuring_folders_and_workflows")
+            config, created = self._ensure_plugin_folders(
+                manifest, auto_create=req.auto_create_folders, root_folder_id=req.root_folder_id
+            )
+            self._update_plugin_job(job_id, created_folders=created)
+
+            if req.sync_workflows:
+                source = resolve_repo_source(record["source_url"])
+                raw_base = record.get("raw_base") or source.raw_bases[0]
+                synced = self._sync_plugin_assets(manifest, source, raw_base, config)
+                self._update_plugin_job(job_id, **synced)
+
+            if cancel_ev.is_set() or self.quit.is_set():
+                self._update_plugin_job(job_id, state="cancelled", detail="cancelled")
+                return
+
+            existing_map = self._check_existing_drive_models(manifest, config)
+            pending_models: list[tuple[int, PluginModel]] = []
+            with self.lock:
+                job = self.plugin_jobs[job_id]
+                for idx, model in enumerate(models):
+                    if existing_map.get(model.id):
+                        job["items"][idx]["state"] = "skipped_exists"
+                        job["skipped_models"] += 1
+                    else:
+                        pending_models.append((idx, model))
+                job["updated_at"] = stamp()
+
+            if not pending_models:
+                self._update_plugin_job(job_id, state="succeeded", detail="all_models_ready")
+                return
+
+            needed_targets = {m.target for _, m in pending_models}
+            target_sid = self._find_deploy_session(
+                needed_targets, str(req.session_id) if req.session_id else None
+            )
+            if not target_sid:
+                if not req.auto_launch_cpu:
+                    raise Problem(
+                        "worker_not_running",
+                        "No running instance with required writable model folders is available.",
+                        409,
+                    )
+                self._update_plugin_job(job_id, state="launching_cpu", detail="starting_cpu_download_runtime")
+                launched = self.start(Start(gpu="CPU", idle_minutes=15, max_runtime_minutes=240))
+                auto_cpu_sid = launched["id"]
+                target_sid = auto_cpu_sid
+                self._update_plugin_job(job_id, session_id=target_sid, auto_cpu_session_id=auto_cpu_sid)
+                deadline = time.time() + 360
+                while time.time() < deadline:
+                    if cancel_ev.is_set() or self.quit.is_set():
+                        self._update_plugin_job(job_id, state="cancelled", detail="cancelled")
+                        return
+                    sess = self._get_session(auto_cpu_sid) or {}
+                    phase = sess.get("phase")
+                    if phase == "running" and WORKBENCH.fullmatch(sess.get("url") or ""):
+                        break
+                    if phase in ("failed", "stopped", "stopping", "release_pending"):
+                        raise Problem(
+                            "cpu_launch_failed",
+                            sess.get("error") or "Temporary CPU download instance failed to start.",
+                            502,
+                        )
+                    self.quit.wait(1.5)
+                else:
+                    raise Problem(
+                        "cpu_launch_timeout",
+                        "Timed out waiting for temporary CPU download instance.",
+                        504,
+                    )
+
+            self._update_plugin_job(job_id, state="downloading", detail="downloading_models", session_id=target_sid)
+            for idx, model in pending_models:
+                if cancel_ev.is_set() or self.quit.is_set():
+                    self._update_plugin_job(job_id, state="cancelled", detail="cancelled", current_model_id=None)
+                    return
+                with self.lock:
+                    job = self.plugin_jobs[job_id]
+                    job["current_model_id"] = model.id
+                    job["items"][idx]["state"] = "downloading"
+                    job["updated_at"] = stamp()
+                try:
+                    dl_req = Download.model_validate(model.download_payload())
+                    task = self.download(dl_req, session_id=target_sid)
+                    task_id = task["id"]
+                except Exception as err:
+                    with self.lock:
+                        job = self.plugin_jobs[job_id]
+                        job["items"][idx]["state"] = "failed"
+                        job["items"][idx]["error"] = str(err)
+                        job["failed_models"] += 1
+                        job["updated_at"] = stamp()
+                    continue
+
+                while True:
+                    if cancel_ev.is_set() or self.quit.is_set():
+                        self._update_plugin_job(
+                            job_id, state="cancelled", detail="cancelled", current_model_id=None
+                        )
+                        return
+                    sess = self._get_session(target_sid) or {}
+                    t_state = (sess.get("tasks") or {}).get(task_id)
+                    if t_state:
+                        with self.lock:
+                            job = self.plugin_jobs[job_id]
+                            item = job["items"][idx]
+                            item["bytes"] = t_state.get("bytes", 0)
+                            item["total_bytes"] = t_state.get("total_bytes")
+                            if t_state.get("filename"):
+                                item["filename"] = t_state["filename"]
+                            if t_state.get("state") == "succeeded":
+                                item["state"] = "succeeded"
+                                job["completed_models"] += 1
+                                job["updated_at"] = stamp()
+                                break
+                            if t_state.get("state") == "failed":
+                                item["state"] = "failed"
+                                item["error"] = t_state.get("error") or "Download failed."
+                                job["failed_models"] += 1
+                                job["updated_at"] = stamp()
+                                break
+                            job["updated_at"] = stamp()
+                    if sess.get("phase") not in ("running",):
+                        with self.lock:
+                            job = self.plugin_jobs[job_id]
+                            job["items"][idx]["state"] = "failed"
+                            job["items"][idx]["error"] = "Download runtime stopped unexpectedly."
+                            job["failed_models"] += 1
+                            job["updated_at"] = stamp()
+                        break
+                    self.quit.wait(1.0)
+
+            with self.lock:
+                job = self.plugin_jobs[job_id]
+                job["current_model_id"] = None
+                if job["failed_models"] > 0:
+                    job["state"] = "failed"
+                    job["detail"] = "completed_with_errors"
+                    job["error"] = f"{job['failed_models']} model(s) failed to download."
+                else:
+                    job["state"] = "succeeded"
+                    job["detail"] = "completed"
+                job["updated_at"] = stamp()
+        except Exception as err:
+            self._update_plugin_job(
+                job_id,
+                state="failed",
+                detail="deploy_failed",
+                current_model_id=None,
+                error=str(err),
+            )
+        finally:
+            if auto_cpu_sid and req.auto_release_cpu:
+                try:
+                    self.stop("plugin_deploy_complete", session_id=auto_cpu_sid)
+                except Exception:
+                    pass

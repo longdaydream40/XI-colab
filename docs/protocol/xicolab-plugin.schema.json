@@ -1,0 +1,156 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/longdaydream40/XI-colab/main/docs/protocol/xicolab-plugin.schema.json",
+  "title": "XIcolab Plugin Manifest v1",
+  "description": "Declarative ComfyUI workflow, model, custom node, and runtime configuration package for XIcolab.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "name", "version"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "schema_version": { "const": 1 },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{1,47}$"
+    },
+    "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+    "version": { "type": "string", "minLength": 1, "maxLength": 40 },
+    "description": { "type": "string", "maxLength": 600 },
+    "author": { "type": "string", "maxLength": 80 },
+    "homepage": { "type": ["string", "null"], "maxLength": 500 },
+    "tags": {
+      "type": "array",
+      "maxItems": 12,
+      "items": { "type": "string", "minLength": 1, "maxLength": 32 }
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "recommended_gpu": {
+          "type": ["string", "null"],
+          "enum": ["T4", "L4", "G4", "A100", "H100", null]
+        },
+        "high_memory": { "type": "boolean", "default": false },
+        "min_vram_gb": { "type": ["integer", "null"], "minimum": 4, "maximum": 192 },
+        "comfy_commit": { "type": ["string", "null"], "pattern": "^[0-9a-f]{40}$" },
+        "extra_pip": {
+          "type": "array",
+          "maxItems": 30,
+          "items": { "type": "string", "minLength": 1, "maxLength": 160 }
+        },
+        "required_nodes": {
+          "type": "array",
+          "maxItems": 120,
+          "items": { "type": "string", "minLength": 1, "maxLength": 120 }
+        },
+        "comfy_settings": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "workflows": {
+      "type": "array",
+      "maxItems": 40,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": { "type": "string", "minLength": 6, "maxLength": 300 },
+          "name": { "type": "string", "maxLength": 120 },
+          "description": { "type": "string", "maxLength": 300 },
+          "filename": { "type": ["string", "null"], "maxLength": 160 }
+        }
+      }
+    },
+    "sample_inputs": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": { "type": "string", "minLength": 3, "maxLength": 300 },
+          "filename": { "type": ["string", "null"], "maxLength": 160 }
+        }
+      }
+    },
+    "custom_nodes": {
+      "type": "array",
+      "maxItems": 40,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "repo"],
+        "properties": {
+          "name": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$" },
+          "repo": { "type": "string", "minLength": 12, "maxLength": 400 },
+          "commit": { "type": ["string", "null"], "pattern": "^[0-9a-f]{40}$" },
+          "ref": { "type": ["string", "null"], "maxLength": 120 },
+          "install_requirements": { "type": "boolean", "default": true },
+          "requirements_file": { "type": "string", "default": "requirements.txt", "maxLength": 160 },
+          "pip": {
+            "type": "array",
+            "maxItems": 30,
+            "items": { "type": "string", "minLength": 1, "maxLength": 160 }
+          },
+          "config_files": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["source", "target"],
+              "properties": {
+                "source": { "type": "string", "minLength": 3, "maxLength": 300 },
+                "target": { "type": "string", "minLength": 3, "maxLength": 200 }
+              }
+            }
+          },
+          "inline_config": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      }
+    },
+    "models": {
+      "type": "array",
+      "maxItems": 60,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "target"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
+          "name": { "type": "string", "maxLength": 120 },
+          "target": { "type": "string", "minLength": 2, "maxLength": 40 },
+          "source": {
+            "type": "string",
+            "enum": ["auto", "direct", "huggingface", "civitai"],
+            "default": "auto"
+          },
+          "url": { "type": ["string", "null"], "maxLength": 4000 },
+          "repo_id": { "type": ["string", "null"], "maxLength": 200 },
+          "revision": { "type": "string", "default": "main", "maxLength": 160 },
+          "repo_file": { "type": ["string", "null"], "maxLength": 700 },
+          "model_id": { "type": ["integer", "null"], "minimum": 1 },
+          "version_id": { "type": ["integer", "null"], "minimum": 1 },
+          "file_id": { "type": ["integer", "null"], "minimum": 1 },
+          "filename": { "type": ["string", "null"], "maxLength": 200 },
+          "file_format": {
+            "type": ["string", "null"],
+            "enum": ["safetensors", "gguf", "pt", "pth", "ckpt", "bin", "onnx", "sft", null]
+          },
+          "sha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+          "required": { "type": "boolean", "default": true },
+          "preload": { "type": "boolean", "default": false },
+          "notes": { "type": "string", "maxLength": 300 }
+        }
+      }
+    }
+  }
+}

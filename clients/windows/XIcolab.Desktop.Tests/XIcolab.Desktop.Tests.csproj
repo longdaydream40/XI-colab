@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\XIcolab.Client.csproj" />
+    <ProjectReference Include="..\XIcolab.Client\XIcolab.Client.csproj" />
     <Compile Include="..\XIcolab.Desktop\Localization\Loc.cs" Link="Localization\Loc.cs" />
     <Compile Include="..\XIcolab.Desktop\Models\ControlModels.cs" Link="Models\ControlModels.cs" />
   </ItemGroup>

@@ -78,6 +78,11 @@
           <span class="nav-icon">⇩</span>
           <span class="nav-label" data-i18n="navDownloads">模型下载</span>
         </button>
+        <button class="nav-item" data-nav="plugins" type="button">
+          <span class="nav-icon">❖</span>
+          <span class="nav-label" data-i18n="navPlugins">插件中心</span>
+          <span id="nav-plugins-dot" class="live-dot hidden"></span>
+        </button>
         <button class="nav-item" data-nav="logs" type="button">
           <span class="nav-icon">☰</span>
           <span class="nav-label" data-i18n="navLogs">日志与反馈</span>
@@ -386,8 +391,8 @@
                   </div>
                 </div>
                 <div class="inline-form">
-                  <input id="input-krea-root" class="glass-input" type="text" data-i18n-placeholder="rootIdPlaceholder" placeholder="选择或粘贴根目录 ID" />
-                  <button id="btn-apply-krea" class="btn btn-primary" type="button" data-i18n="applyPreset">套用模板</button>
+                  <input id="input-preset-root" class="glass-input" type="text" data-i18n-placeholder="rootIdPlaceholder" placeholder="选择或粘贴根目录 ID" />
+                  <button id="btn-apply-preset" class="btn btn-primary" type="button" data-i18n="applyPreset">套用模板</button>
                 </div>
               </article>
 
@@ -576,6 +581,113 @@
           </div>
         </section>
 
+        <!-- ==================== 4B. PLUGINS CENTER ==================== -->
+        <section id="view-plugins" class="view-section">
+          <div id="plugins-conflicts-banner" class="notice-banner notice-danger hidden"></div>
+
+          <div class="split-grid grid-downloads">
+            <div class="stack-col">
+              <!-- Import & Preview Card -->
+              <article class="glass-card glass-elevated">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title" data-i18n="pluginsImportTitle">导入插件仓库</h2>
+                    <p class="section-subtitle" data-i18n="pluginsImportSub">粘贴含 xicolab-plugin.json 的 GitHub / GitLab / Hugging Face 仓库地址或清单直链，一键预览并部署。</p>
+                  </div>
+                </div>
+
+                <div class="form-stack">
+                  <div class="field-group">
+                    <label for="plugin-url-input" class="field-label" data-i18n="pluginRepoUrlLabel">仓库地址或清单链接</label>
+                    <div class="inline-form">
+                      <input id="plugin-url-input" class="glass-input mono-text" type="url" data-i18n-placeholder="pluginRepoPlaceholder" placeholder="https://github.com/owner/repo" />
+                      <button id="btn-plugin-inspect" class="btn btn-primary" type="button" data-i18n="pluginInspectBtn">解析预览</button>
+                    </div>
+                  </div>
+
+                  <div id="plugin-inspect-error" class="notice-banner notice-danger hidden"></div>
+
+                  <div id="plugin-preview-panel" class="plugin-preview-box hidden">
+                    <div class="row-between">
+                      <div>
+                        <h3 id="plugin-preview-name" class="section-title"></h3>
+                        <p id="plugin-preview-meta" class="muted-text"></p>
+                      </div>
+                      <span id="plugin-preview-gpu" class="glass-badge badge-info hidden"></span>
+                    </div>
+                    <p id="plugin-preview-desc" class="muted-text"></p>
+
+                    <div id="plugin-preview-warnings" class="notice-banner notice-warning hidden"></div>
+                    <div id="plugin-preview-conflicts" class="notice-banner notice-danger hidden"></div>
+                    <div id="plugin-preview-folders-notice" class="notice-banner notice-info hidden"></div>
+
+                    <div id="plugin-preview-root-wrap" class="field-group hidden">
+                      <label for="plugin-root-id-input" class="field-label" data-i18n="pluginRootIdLabel">网盘根目录 ID（用于自动创建缺失子目录）</label>
+                      <input id="plugin-root-id-input" class="glass-input mono-text" type="text" data-i18n-placeholder="rootIdPlaceholder" placeholder="选择或粘贴根目录 ID" />
+                    </div>
+
+                    <div class="plugin-preview-section">
+                      <div class="field-label" data-i18n="pluginPreviewNodes">自定义节点与工作流</div>
+                      <div id="plugin-preview-nodes-list" class="item-list"></div>
+                    </div>
+
+                    <div class="plugin-preview-section">
+                      <div class="field-label" data-i18n="pluginPreviewModels">模型清单（勾选要下载的模型，网盘已有将自动跳过）</div>
+                      <div id="plugin-preview-models-list" class="item-list"></div>
+                    </div>
+
+                    <div class="plugin-options-grid">
+                      <label class="glass-subtile toggle-row" for="chk-plugin-auto-folders">
+                        <span class="toggle-title" data-i18n="pluginOptAutoFolders">自动补建缺失网盘目录</span>
+                        <input id="chk-plugin-auto-folders" type="checkbox" class="glass-checkbox" checked />
+                      </label>
+                      <label class="glass-subtile toggle-row" for="chk-plugin-auto-cpu">
+                        <span class="toggle-title" data-i18n="pluginOptAutoCpu">无实例时自动开 CPU 下载并自动释放</span>
+                        <input id="chk-plugin-auto-cpu" type="checkbox" class="glass-checkbox" checked />
+                      </label>
+                    </div>
+
+                    <div class="button-row">
+                      <button id="btn-plugin-install-deploy" class="btn btn-primary" type="button" data-i18n="pluginInstallAndDeploy">一键导入并下载部署</button>
+                      <button id="btn-plugin-install-only" class="btn btn-secondary" type="button" data-i18n="pluginInstallOnly">仅导入配置与工作流</button>
+                    </div>
+                  </div>
+                </div>
+              </article>
+            </div>
+
+            <div class="stack-col">
+              <!-- Live Deploy Job Card -->
+              <article id="plugin-deploy-card" class="glass-card hidden">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title" data-i18n="pluginDeployTitle">一键部署进度</h2>
+                    <p id="plugin-deploy-subtitle" class="section-subtitle"></p>
+                  </div>
+                  <div class="inline-controls">
+                    <span id="plugin-deploy-badge" class="glass-badge badge-info"></span>
+                    <button id="btn-plugin-cancel-job" class="btn btn-danger btn-sm hidden" type="button" data-i18n="cancel">取消</button>
+                  </div>
+                </div>
+                <div id="plugin-deploy-error" class="notice-banner notice-danger hidden"></div>
+                <div id="plugin-deploy-items" class="item-list"></div>
+              </article>
+
+              <!-- Installed Plugins Card -->
+              <article class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title"><span data-i18n="pluginsInstalledTitle">已安装插件</span> (<span id="plugins-count-badge">0</span>)</h2>
+                    <p class="section-subtitle" data-i18n="pluginsInstalledSub">已启用的插件会在启动 GPU 实例时自动安装节点、注入配置并预热模型。</p>
+                  </div>
+                  <button id="btn-plugins-refresh" class="btn btn-secondary btn-sm" type="button" data-i18n="refresh">刷新</button>
+                </div>
+                <div id="plugins-installed-list" class="item-list"></div>
+              </article>
+            </div>
+          </div>
+        </section>
+
         <!-- ==================== 5. LOGS & FEEDBACK ==================== -->
         <section id="view-logs" class="view-section">
           <div class="split-grid grid-logs">
@@ -700,7 +812,7 @@
                 <div class="form-stack">
                   <div class="field-group">
                     <label for="input-server-url" class="field-label" data-i18n="serverUrlLabel">服务地址</label>
-                    <input id="input-server-url" class="glass-input mono-text" type="text" placeholder="http://100.126.201.48:8765" />
+                    <input id="input-server-url" class="glass-input mono-text" type="text" placeholder="http://127.0.0.1:8765" />
                   </div>
                   <div class="field-group">
                     <label for="input-pairing-token" class="field-label" data-i18n="tokenLabel">配对令牌</label>
@@ -822,6 +934,7 @@
     <button class="mobile-nav-item" data-nav="workbench" type="button"><span>✦</span><small data-i18n="mobWorkbench">画布</small></button>
     <button class="mobile-nav-item" data-nav="mappings" type="button"><span>▤</span><small data-i18n="mobMappings">目录</small></button>
     <button class="mobile-nav-item" data-nav="downloads" type="button"><span>⇩</span><small data-i18n="mobDownloads">下载</small></button>
+    <button class="mobile-nav-item" data-nav="plugins" type="button"><span>❖</span><small data-i18n="mobPlugins">插件</small></button>
     <button class="mobile-nav-item" data-nav="logs" type="button"><span>☰</span><small data-i18n="mobLogs">日志</small></button>
     <button class="mobile-nav-item" data-nav="settings" type="button"><span>⚙</span><small data-i18n="mobSettings">设置</small></button>
   </nav>

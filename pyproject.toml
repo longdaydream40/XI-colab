@@ -1,6 +1,7 @@
 [project]
 name = "xicolab-backend"
 version = "1.2.0"
+license = { text = "GPL-3.0-or-later" }
 requires-python = ">=3.12,<3.15"
 dependencies = [
     "fastapi>=0.118,<1",
@@ -14,7 +15,7 @@ dependencies = [
 dev = ["httpx2>=2,<3", "pytest>=8,<10", "ruff>=0.13,<1"]
 
 [tool.pytest.ini_options]
-testpaths = ["backend_tests"]
+testpaths = ["tests"]
 pythonpath = ["."]
 
 [tool.ruff]

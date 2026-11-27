@@ -15,7 +15,7 @@ public enum AppThemeMode
 
 public static class ServerOriginValidator
 {
-    public const string DefaultServerUrl = "http://100.126.201.48:8765";
+    public const string DefaultServerUrl = "http://127.0.0.1:8765";
     private static readonly Regex TokenPattern = new(@"\A[A-Za-z0-9_-]{32,128}\z", RegexOptions.CultureInvariant);
 
     public static bool IsValidToken(string? token) =>
@@ -36,15 +36,15 @@ public static class ServerOriginValidator
             error = Loc.Current.Pick("服务地址格式无效", "Invalid server URL format.");
             return false;
         }
-        bool validHttp = parsed.Scheme == "http" && (parsed.Host is "127.0.0.1" or "100.126.201.48");
+        bool validHttp = parsed.Scheme == "http" && XIcolabClient.IsAllowedPrivateHttpHost(parsed.Host);
         bool validHttps = parsed.Scheme == "https" && !string.IsNullOrWhiteSpace(parsed.Host);
         if (parsed.UserInfo.Length != 0 || parsed.AbsolutePath != "/" ||
             parsed.Query.Length != 0 || parsed.Fragment.Length != 0 ||
             !(validHttps || validHttp))
         {
             error = Loc.Current.Pick(
-                "仅支持 HTTPS 域名、默认 Tailscale 地址或本机地址",
-                "Use an HTTPS domain, the default Tailscale address, or 127.0.0.1.");
+                "仅支持 HTTPS 域名、Tailscale / 局域网私有 IP 或本机地址",
+                "Use an HTTPS domain, a Tailscale/private LAN IP, or localhost.");
             return false;
         }
         origin = parsed;

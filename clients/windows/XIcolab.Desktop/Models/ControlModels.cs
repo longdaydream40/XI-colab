@@ -142,6 +142,7 @@ public static class PhaseHelpers
             "checking_gpu_and_tools" => en ? "Checking hardware and installing tools" : "正在检查硬件并安装工具",
             "mounting_drive" => en ? "Connecting Google Drive folders" : "正在挂载 Google Drive 目录",
             "installing_comfy" or "restoring_comfyui" => en ? "Installing ComfyUI and dependencies" : "正在安装 ComfyUI 与依赖",
+            "installing_plugin_nodes" => en ? "Installing enabled plugin custom nodes and configs" : "正在安装已启用插件的自定义节点与配置",
             "caching_required_models" => en ? "Caching core models to local SSD" : "正在预热核心模型到本地高速盘",
             "starting_comfy" or "starting_and_verifying_comfyui" => en ? "Starting ComfyUI and verifying nodes" : "正在启动 ComfyUI 并自检节点",
             "checking_authenticated_tunnel" or "waiting_public_tunnel" => en ? "Waiting for secure tunnel to go live..." : "正在等待安全访问通道就绪，马上就好～",
@@ -185,6 +186,9 @@ public static class PhaseHelpers
             "download_succeeded" => en ? "Download completed" : "模型已保存到网盘",
             "download_failed" => en ? "Download failed" : "模型下载未完成",
             "feedback" => en ? "Feedback sent" : "已发送反馈",
+            "plugin_installed" => en ? "Plugin installed" : "已安装插件",
+            "plugin_updated" => en ? "Plugin updated" : "已更新插件",
+            "plugin_uninstalled" => en ? "Plugin uninstalled" : "已卸载插件",
             "monitor_internal_error" => en ? "Background check notice" : "后台巡检短暂波动",
             _ => ev
         };
@@ -234,6 +238,12 @@ public static class PhaseHelpers
                 "worker_busy" => "Another download is currently running on this instance.",
                 "download_mapping_required" => "Configure a writable Drive folder for this model category first.",
                 "invalid_source" => string.IsNullOrWhiteSpace(raw) ? "Please check the download link format." : raw,
+                "plugin_conflict" => string.IsNullOrWhiteSpace(raw) ? "Enabled plugins have conflicting nodes or ComfyUI commits." : raw,
+                "plugin_deploy_busy" => "Another plugin deployment job is already in progress.",
+                "plugin_manifest_not_found" => string.IsNullOrWhiteSpace(raw) ? "Could not find xicolab-plugin.json in this repository." : raw,
+                "plugin_invalid_manifest" => string.IsNullOrWhiteSpace(raw) ? "Invalid xicolab-plugin.json manifest." : raw,
+                "plugin_root_required" => string.IsNullOrWhiteSpace(raw) ? "Specify a shared Drive root folder ID or map missing categories first." : raw,
+                "plugin_missing_folders" => string.IsNullOrWhiteSpace(raw) ? "Missing Drive folder mappings required by this plugin." : raw,
                 "validation_error" => "Please check the form fields and try again.",
                 _ => !string.IsNullOrWhiteSpace(raw) ? raw : "Request failed. Open Logs for details."
             };
@@ -260,6 +270,12 @@ public static class PhaseHelpers
             "worker_busy" => "当前实例正在处理上一个下载任务，完成后即可继续～",
             "download_mapping_required" => "这个模型分类还没绑定可写网盘目录，请先到网盘目录页配置～",
             "invalid_source" => "模型链接格式不太对哦，请粘贴 Civitai、Hugging Face 或 HTTPS 链接～",
+            "plugin_conflict" => string.IsNullOrWhiteSpace(raw) ? "已启用插件之间存在节点或版本冲突，请先停用冲突插件～" : raw,
+            "plugin_deploy_busy" => "当前已有一个插件正在部署中，请等待完成或先取消～",
+            "plugin_manifest_not_found" => "未在仓库中找到 xicolab-plugin.json，请检查仓库地址或分支～",
+            "plugin_invalid_manifest" => string.IsNullOrWhiteSpace(raw) ? "插件清单 xicolab-plugin.json 格式校验未通过～" : raw,
+            "plugin_root_required" => "未检测到统一网盘根目录，请填入根目录 ID 或先到「网盘目录」页配置～",
+            "plugin_missing_folders" => string.IsNullOrWhiteSpace(raw) ? "插件所需的网盘分类尚未映射，请开启自动补建目录或手动配置～" : raw,
             "validation_error" => "填写的内容格式有误，请检查后再试～",
             _ => null
         };
@@ -512,39 +528,26 @@ public sealed class MappingsModel
         return result;
     }
 
-    public static MappingsModel CreateKrea2Preset(string rootFolderId)
+    public static MappingsModel CreateStandardPreset(string rootFolderId)
     {
         var id = rootFolderId.Trim();
-        var model = new MappingsModel
-        {
-            BundleSha256 = "674fdb1ff859e22cbaa9face19fb980b9a6a871f510aa183fd33d2928a5d99e6",
-            RequirementsSha256 = "d5b5b78bd7d7f1a8d2d31b6621beb8689cd3f4745de8ab424bfb3518c08d8752"
-        };
+        var model = new MappingsModel();
         var pairs = new (string Kind, string Rel)[]
         {
-            ("bundle", ""),
+            ("logs", "logs"),
             ("workflows", "workflows"),
             ("input", "input"),
             ("output", "output"),
-            ("logs", "logs"),
+            ("checkpoints", "models/checkpoints"),
             ("diffusion_models", "models/diffusion_models"),
             ("text_encoders", "models/text_encoders"),
             ("vae", "models/vae"),
             ("loras", "models/loras"),
-            ("ultralytics", "models/ultralytics"),
-            ("ultralytics_bbox", "models/ultralytics/bbox"),
+            ("controlnet", "models/controlnet"),
             ("upscale_models", "models/upscale_models")
         };
         foreach (var (kind, rel) in pairs)
             model.Folders[kind] = new FolderBindingModel { Category = kind, FolderId = id, Relative = rel };
-
-        model.RequiredNodes.AddRange(["LoraLoaderModelOnly", "UNETLoader", "VAELoader", "UltralyticsDetectorProvider"]);
-        model.RequiredModels["diffusion_models"] = ["krea2_turbo_int8_convrot.safetensors"];
-        model.RequiredModels["text_encoders"] = ["qwen3vl_4b_fp8_scaled.safetensors"];
-        model.RequiredModels["vae"] = ["qwen_image_vae.safetensors"];
-        model.RequiredModels["upscale_models"] = ["RealESRGAN_x4plus_anime_6B.pth"];
-        model.RequiredModels["ultralytics"] = ["bbox/face_yolov8m.pt"];
-        model.RequiredModels["ultralytics_bbox"] = ["face_yolov8m.pt"];
         return model;
     }
 }
@@ -739,6 +742,285 @@ public sealed record SessionChipItem(SessionModel Session, bool IsSelected)
     public bool CanDismiss => Session.CanDismiss;
 }
 
+public sealed record PluginConflictModel(string Code, string Target, string Message)
+{
+    public static PluginConflictModel FromJson(JsonElement el) => new(
+        JsonRead.NullableString(el, "code") ?? "conflict",
+        JsonRead.NullableString(el, "target") ?? "",
+        JsonRead.NullableString(el, "message") ?? "");
+}
+
+public sealed class PluginModelPreviewItem : System.ComponentModel.INotifyPropertyChanged
+{
+    public string Id { get; init; } = "";
+    public string Name { get; init; } = "";
+    public string Target { get; init; } = "";
+    public string? ResolvedFilename { get; init; }
+    public bool Required { get; init; } = true;
+    public bool Preload { get; init; }
+    public bool? ExistsOnDrive { get; init; }
+
+    private bool _isSelected = true;
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set
+        {
+            if (_isSelected == value) return;
+            _isSelected = value;
+            PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(IsSelected)));
+        }
+    }
+
+    public string TitleDisplay => $"{(string.IsNullOrWhiteSpace(Name) ? (ResolvedFilename ?? Id) : Name)}{(Required ? "" : Loc.Current.Pick("（可选）", " (optional)"))}";
+    public string SubDisplay => $"{Target}{(string.IsNullOrWhiteSpace(ResolvedFilename) ? "" : $" / {ResolvedFilename}")}{(Preload ? Loc.Current.Pick(" · SSD预热", " · SSD Preload") : "")}";
+    public string StatusBadge => ExistsOnDrive == true ? Loc.Current.Pick("网盘已有", "On Drive") : Loc.Current.Pick("待下载", "Pending");
+
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+
+    public static PluginModelPreviewItem FromJson(JsonElement el)
+    {
+        bool required = JsonRead.Bool(el, "required", true);
+        bool? exists = el.TryGetProperty("exists_on_drive", out var ex) && ex.ValueKind is JsonValueKind.True or JsonValueKind.False
+            ? ex.GetBoolean()
+            : null;
+        return new PluginModelPreviewItem
+        {
+            Id = JsonRead.NullableString(el, "id") ?? "",
+            Name = JsonRead.NullableString(el, "name") ?? "",
+            Target = JsonRead.NullableString(el, "target") ?? "",
+            ResolvedFilename = JsonRead.NullableString(el, "resolved_filename") ?? JsonRead.NullableString(el, "filename"),
+            Required = required,
+            Preload = JsonRead.Bool(el, "preload"),
+            ExistsOnDrive = exists,
+            IsSelected = required
+        };
+    }
+}
+
+public sealed record PluginInspectModel(
+    string Id,
+    string Name,
+    string Version,
+    string Description,
+    string Author,
+    string Provider,
+    string SourceUrl,
+    bool AlreadyInstalled,
+    string? RecommendedGpu,
+    int? MinVramGb,
+    string? SharedRootId,
+    bool CanAutoCreateFolders,
+    IReadOnlyList<string> MissingCategories,
+    IReadOnlyList<string> WarningMessages,
+    IReadOnlyList<string> ConflictMessages,
+    IReadOnlyList<string> WorkflowSummaries,
+    IReadOnlyList<string> NodeSummaries,
+    IReadOnlyList<PluginModelPreviewItem> Models)
+{
+    public string HeaderDisplay => $"{Name} (v{Version})";
+    public string MetaDisplay => string.Join(" · ", new[]
+    {
+        $"ID: {Id}",
+        string.IsNullOrWhiteSpace(Author) ? null : $"{Loc.Current.Pick("作者", "By")}: {Author}",
+        $"{Loc.Current.Pick("来源", "Source")}: {Provider}",
+        string.IsNullOrWhiteSpace(RecommendedGpu) ? null : $"{Loc.Current.Pick("推荐", "Rec")}: {RecommendedGpu}{(MinVramGb is > 0 ? $" ({MinVramGb}GB+)" : "")}"
+    }.Where(x => !string.IsNullOrWhiteSpace(x)));
+    public string WarningsBanner => WarningMessages.Count == 0 ? "" : Loc.Current.Pick("安全提示：", "Security notice: ") + string.Join(" ", WarningMessages);
+    public string ConflictsBanner => ConflictMessages.Count == 0 ? "" : Loc.Current.Pick("冲突警告：", "Conflict warning: ") + string.Join(" ", ConflictMessages);
+    public string MissingFoldersBanner => MissingCategories.Count == 0 ? ""
+        : CanAutoCreateFolders
+            ? Loc.Current.Pick($"将自动在根目录补建缺失目录：{string.Join(", ", MissingCategories)}", $"Will auto-create missing folders: {string.Join(", ", MissingCategories)}")
+            : Loc.Current.Pick($"缺少网盘目录映射：{string.Join(", ", MissingCategories)}，请填写根目录 ID 或先前往网盘目录页配置。", $"Missing folder mappings: {string.Join(", ", MissingCategories)}. Enter a root folder ID or map them in Drive Folders.");
+    public bool NeedsManualRootId => MissingCategories.Count > 0 && !CanAutoCreateFolders;
+    public string NodesAndWorkflowsSummary => string.Join("\n", WorkflowSummaries.Concat(NodeSummaries));
+
+    public static PluginInspectModel FromJson(JsonElement el)
+    {
+        var m = JsonRead.NullableObject(el, "manifest") ?? el;
+        var rt = JsonRead.NullableObject(m, "runtime");
+        var warnings = new List<string>();
+        if (el.TryGetProperty("warnings", out var wArr) && wArr.ValueKind == JsonValueKind.Array)
+            foreach (var w in wArr.EnumerateArray())
+                if (JsonRead.NullableString(w, "message") is { Length: > 0 } msg) warnings.Add(msg);
+        var conflicts = new List<string>();
+        if (el.TryGetProperty("conflicts", out var cArr) && cArr.ValueKind == JsonValueKind.Array)
+            foreach (var c in cArr.EnumerateArray())
+                if (JsonRead.NullableString(c, "message") is { Length: > 0 } msg) conflicts.Add(msg);
+        var wfs = new List<string>();
+        if (m.TryGetProperty("workflows", out var wfArr) && wfArr.ValueKind == JsonValueKind.Array)
+            foreach (var w in wfArr.EnumerateArray())
+                wfs.Add($"[Workflow] {JsonRead.NullableString(w, "name") ?? JsonRead.NullableString(w, "path") ?? ""}");
+        var nodes = new List<string>();
+        if (m.TryGetProperty("custom_nodes", out var nArr) && nArr.ValueKind == JsonValueKind.Array)
+            foreach (var n in nArr.EnumerateArray())
+            {
+                var commit = JsonRead.NullableString(n, "commit");
+                var pin = commit is { Length: >= 8 } ? $"SHA {commit[..8]}" : (JsonRead.NullableString(n, "ref") ?? "HEAD (unpinned)");
+                nodes.Add($"[Node] {JsonRead.NullableString(n, "name") ?? ""} ({pin})");
+            }
+        var models = new List<PluginModelPreviewItem>();
+        if (el.TryGetProperty("models", out var mArr) && mArr.ValueKind == JsonValueKind.Array)
+            foreach (var pm in mArr.EnumerateArray())
+                models.Add(PluginModelPreviewItem.FromJson(pm));
+        return new(
+            JsonRead.NullableString(m, "id") ?? "",
+            JsonRead.NullableString(m, "name") ?? "",
+            JsonRead.NullableString(m, "version") ?? "1.0.0",
+            JsonRead.NullableString(m, "description") ?? "",
+            JsonRead.NullableString(m, "author") ?? "",
+            JsonRead.NullableString(el, "provider") ?? "direct",
+            JsonRead.NullableString(el, "source_url") ?? "",
+            JsonRead.Bool(el, "already_installed"),
+            rt is not null ? JsonRead.NullableString(rt.Value, "recommended_gpu") : null,
+            rt is not null ? JsonRead.NullableInt(rt.Value, "min_vram_gb") : null,
+            JsonRead.NullableString(el, "shared_root_id"),
+            JsonRead.Bool(el, "can_auto_create_folders"),
+            JsonRead.StringList(el, "missing_categories"),
+            warnings,
+            conflicts,
+            wfs,
+            nodes,
+            models);
+    }
+}
+
+public sealed record InstalledPluginModel(
+    string Id,
+    string Name,
+    string Version,
+    string Description,
+    bool Enabled,
+    string? RecommendedGpu,
+    int WorkflowsCount,
+    int ModelsCount,
+    int CustomNodesCount,
+    int UnpinnedNodesCount,
+    IReadOnlyList<string> ModelIds)
+{
+    public string TitleDisplay => $"{Name} (v{Version})";
+    public string ToggleLabel => Enabled ? Loc.Current.Pick("已启用", "Enabled") : Loc.Current.Pick("已停用", "Disabled");
+    public string MetaDisplay => string.Join(" · ", new[]
+    {
+        $"{CustomNodesCount} {Loc.Current.Pick("节点", "nodes")}",
+        $"{ModelsCount} {Loc.Current.Pick("模型", "models")}",
+        $"{WorkflowsCount} {Loc.Current.Pick("工作流", "workflows")}",
+        string.IsNullOrWhiteSpace(RecommendedGpu) ? null : $"{Loc.Current.Pick("推荐", "Rec")} {RecommendedGpu}",
+        UnpinnedNodesCount > 0 ? Loc.Current.Pick($"⚠ {UnpinnedNodesCount} 个节点未锁 SHA", $"⚠ {UnpinnedNodesCount} unpinned") : null
+    }.Where(x => !string.IsNullOrWhiteSpace(x)));
+
+    public static InstalledPluginModel FromJson(JsonElement el)
+    {
+        var modelIds = new List<string>();
+        if (el.TryGetProperty("models", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            foreach (var item in arr.EnumerateArray())
+                if (JsonRead.NullableString(item, "id") is { Length: > 0 } mid) modelIds.Add(mid);
+        return new(
+            JsonRead.NullableString(el, "id") ?? "",
+            JsonRead.NullableString(el, "name") ?? "",
+            JsonRead.NullableString(el, "version") ?? "1.0.0",
+            JsonRead.NullableString(el, "description") ?? "",
+            JsonRead.Bool(el, "enabled", true),
+            JsonRead.NullableString(el, "recommended_gpu"),
+            JsonRead.Int(el, "workflows_count"),
+            JsonRead.Int(el, "models_count"),
+            JsonRead.Int(el, "custom_nodes_count"),
+            JsonRead.Int(el, "unpinned_nodes_count"),
+            modelIds);
+    }
+}
+
+public sealed record PluginDeployItemModel(
+    string Id,
+    string Name,
+    string Target,
+    string? Filename,
+    string State,
+    long Bytes,
+    long? TotalBytes,
+    string? Error)
+{
+    public bool ShowProgress => State == "downloading" && TotalBytes is > 0;
+    public double ProgressPercent => TotalBytes is > 0 ? Math.Clamp(Bytes * 100.0 / TotalBytes.Value, 0, 100) : 0;
+    public string StateBadge => State switch
+    {
+        "downloading" => Loc.Current.Pick("下载中", "Downloading"),
+        "skipped_exists" => Loc.Current.Pick("已跳过（网盘已有）", "Skipped"),
+        "succeeded" => Loc.Current.Pick("已完成", "Done"),
+        "failed" => Loc.Current.Pick("失败", "Failed"),
+        _ => Loc.Current.Pick("等待", "Pending")
+    };
+    public string SubDisplay
+    {
+        get
+        {
+            var parts = new List<string> { $"{Target}{(string.IsNullOrWhiteSpace(Filename) ? "" : $" / {Filename}")}" };
+            if (Bytes > 0)
+                parts.Add(TotalBytes is > 0 ? $"{PhaseHelpers.FormatBytes(Bytes)} / {PhaseHelpers.FormatBytes(TotalBytes.Value)}" : PhaseHelpers.FormatBytes(Bytes));
+            if (!string.IsNullOrWhiteSpace(Error)) parts.Add(Error);
+            return string.Join(" · ", parts);
+        }
+    }
+
+    public static PluginDeployItemModel FromJson(JsonElement el) => new(
+        JsonRead.NullableString(el, "id") ?? "",
+        JsonRead.NullableString(el, "name") ?? "",
+        JsonRead.NullableString(el, "target") ?? "",
+        JsonRead.NullableString(el, "filename"),
+        JsonRead.NullableString(el, "state") ?? "pending",
+        JsonRead.Long(el, "bytes"),
+        JsonRead.NullableLong(el, "total_bytes"),
+        JsonRead.NullableString(el, "error"));
+}
+
+public sealed record PluginDeployJobModel(
+    string Id,
+    string PluginId,
+    string PluginName,
+    string State,
+    int WorkflowsSynced,
+    int TotalModels,
+    int CompletedModels,
+    int SkippedModels,
+    int FailedModels,
+    string? Error,
+    IReadOnlyList<PluginDeployItemModel> Items)
+{
+    public bool IsActive => State is "queued" or "syncing_assets" or "launching_cpu" or "downloading" or "releasing_cpu";
+    public string StateBadge => State switch
+    {
+        "syncing_assets" => Loc.Current.Pick("同步目录与工作流", "Syncing Assets"),
+        "launching_cpu" => Loc.Current.Pick("正在启动临时 CPU 实例", "Starting CPU"),
+        "downloading" => Loc.Current.Pick("批量下载模型中", "Downloading"),
+        "releasing_cpu" => Loc.Current.Pick("释放临时 CPU 实例", "Releasing CPU"),
+        "succeeded" => Loc.Current.Pick("部署完成", "Completed"),
+        "failed" => Loc.Current.Pick("部署未完成", "Failed"),
+        "cancelled" => Loc.Current.Pick("已取消", "Cancelled"),
+        _ => Loc.Current.Pick("排队中", "Queued")
+    };
+    public string SummaryDisplay => $"{PluginName} · {Loc.Current.Pick("工作流", "Workflows")}: {WorkflowsSynced} · {Loc.Current.Pick("已完成", "Done")}: {CompletedModels + SkippedModels}/{TotalModels}";
+
+    public static PluginDeployJobModel FromJson(JsonElement el)
+    {
+        var items = new List<PluginDeployItemModel>();
+        if (el.TryGetProperty("items", out var arr) && arr.ValueKind == JsonValueKind.Array)
+            foreach (var it in arr.EnumerateArray())
+                if (it.ValueKind == JsonValueKind.Object) items.Add(PluginDeployItemModel.FromJson(it));
+        return new(
+            JsonRead.NullableString(el, "id") ?? "",
+            JsonRead.NullableString(el, "plugin_id") ?? "",
+            JsonRead.NullableString(el, "plugin_name") ?? "",
+            JsonRead.NullableString(el, "state") ?? "queued",
+            JsonRead.Int(el, "workflows_synced"),
+            JsonRead.Int(el, "total_models"),
+            JsonRead.Int(el, "completed_models"),
+            JsonRead.Int(el, "skipped_models"),
+            JsonRead.Int(el, "failed_models"),
+            JsonRead.NullableString(el, "error"),
+            items);
+    }
+}
+
 public sealed record ControlSnapshotModel(
     SessionModel Session,
     IReadOnlyList<SessionModel> Sessions,
@@ -747,7 +1029,10 @@ public sealed record ControlSnapshotModel(
     SecretsStatusModel SecretsConfigured,
     MappingsModel Mappings,
     int ArchivePending,
-    string? ServerTime)
+    string? ServerTime,
+    IReadOnlyList<InstalledPluginModel>? Plugins = null,
+    IReadOnlyList<PluginConflictModel>? PluginConflicts = null,
+    PluginDeployJobModel? PluginDeploy = null)
 {
     public static ControlSnapshotModel Empty => new(
         SessionModel.Idle,
@@ -757,6 +1042,9 @@ public sealed record ControlSnapshotModel(
         new(false, false),
         new(),
         0,
+        null,
+        [],
+        [],
         null);
 
     public int ActiveCount => Sessions.Count(s => s.Phase.IsActive());
@@ -778,6 +1066,20 @@ public sealed record ControlSnapshotModel(
         {
             list.Add(primary);
         }
+        var plugins = new List<InstalledPluginModel>();
+        if (el.TryGetProperty("plugins", out var pArr) && pArr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var pItem in pArr.EnumerateArray())
+                if (pItem.ValueKind == JsonValueKind.Object) plugins.Add(InstalledPluginModel.FromJson(pItem));
+        }
+        var conflicts = new List<PluginConflictModel>();
+        if (el.TryGetProperty("plugin_conflicts", out var cArr) && cArr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var cItem in cArr.EnumerateArray())
+                if (cItem.ValueKind == JsonValueKind.Object) conflicts.Add(PluginConflictModel.FromJson(cItem));
+        }
+        var deployObj = JsonRead.NullableObject(el, "plugin_deploy");
+        var deployJob = deployObj is not null ? PluginDeployJobModel.FromJson(deployObj.Value) : null;
         return new(
             primary,
             list,
@@ -786,7 +1088,10 @@ public sealed record ControlSnapshotModel(
             SecretsStatusModel.FromJson(JsonRead.NullableObject(el, "secrets_configured")),
             MappingsModel.FromJson(JsonRead.NullableObject(el, "mappings")),
             JsonRead.Int(el, "archive_pending"),
-            JsonRead.NullableString(el, "server_time"));
+            JsonRead.NullableString(el, "server_time"),
+            plugins,
+            conflicts,
+            deployJob);
     }
 }
 

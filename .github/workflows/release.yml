@@ -36,8 +36,8 @@ jobs:
 
       - name: Run pytest & ruff
         run: |
-          uv run --locked pytest -q backend_tests
-          uv run --locked ruff check comfy_backend backend_tests
+          uv run --locked pytest -q tests
+          uv run --locked ruff check comfy_backend tests
 
       - name: Syntax-check Web UI JavaScript
         run: node --check clients/web/app.js
@@ -108,12 +108,12 @@ jobs:
           KEYSTORE_B64: ${{ secrets.XICOLAB_ANDROID_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
-            mkdir -p android_app/.signing
-            printf '%s' "$KEYSTORE_B64" | base64 --decode > android_app/.signing/xicolab_release.jks
+            mkdir -p clients/android/.signing
+            printf '%s' "$KEYSTORE_B64" | base64 --decode > clients/android/.signing/xicolab_release.jks
           fi
 
       - name: Run Android unit tests
-        working-directory: android_app
+        working-directory: clients/android
         run: |
           chmod +x ./gradlew
           ./gradlew testDebugUnitTest
@@ -123,7 +123,7 @@ jobs:
           XICOLAB_KEYSTORE_PASS: ${{ secrets.XICOLAB_KEYSTORE_PASS }}
           XICOLAB_KEY_ALIAS: ${{ secrets.XICOLAB_KEY_ALIAS }}
           XICOLAB_KEY_PASS: ${{ secrets.XICOLAB_KEY_PASS }}
-        run: bash android_app/build_android_apk.sh
+        run: bash scripts/build-android-apk.sh
 
       - name: Upload Android artifact
         uses: actions/upload-artifact@v4

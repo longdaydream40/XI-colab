@@ -20,14 +20,14 @@
                 <StackPanel>
                     <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,0,16">
                         <StackPanel>
-                            <TextBlock Text="{Binding L.KreaPresetTitle}" Style="{StaticResource SectionTitleText}" />
-                            <TextBlock Margin="0,3,0,12" Style="{StaticResource SectionSubtitleText}" Text="{Binding L.KreaPresetSub}" />
+                            <TextBlock Text="{Binding L.StandardPresetTitle}" Style="{StaticResource SectionTitleText}" />
+                            <TextBlock Margin="0,3,0,12" Style="{StaticResource SectionSubtitleText}" Text="{Binding L.StandardPresetSub}" />
                             <TextBlock Text="{Binding L.RootFolderIdLabel}" Style="{StaticResource FieldLabelText}" />
                             <DockPanel>
-                                <Button DockPanel.Dock="Right" Content="{Binding L.ApplyPreset}" Click="ApplyKrea2_Click" Margin="10,0,0,0"
+                                <Button DockPanel.Dock="Right" Content="{Binding L.ApplyPreset}" Click="ApplyPreset_Click" Margin="10,0,0,0"
                                         Style="{StaticResource GlassPrimaryButtonStyle}"
                                         IsEnabled="{Binding HasAnyActiveSession, Converter={StaticResource InvBool}}" />
-                                <TextBox Text="{Binding KreaRootId, UpdateSourceTrigger=PropertyChanged}"
+                                <TextBox Text="{Binding PresetRootId, UpdateSourceTrigger=PropertyChanged}"
                                          Style="{StaticResource GlassTextBoxStyle}"
                                          IsEnabled="{Binding HasAnyActiveSession, Converter={StaticResource InvBool}}" />
                             </DockPanel>

@@ -1,0 +1,19 @@
+{
+  "folders": {
+    "logs": {"folder_id": "YourDriveRootFolderId", "relative": "logs"},
+    "workflows": {"folder_id": "YourDriveRootFolderId", "relative": "workflows"},
+    "input": {"folder_id": "YourDriveRootFolderId", "relative": "input"},
+    "output": {"folder_id": "YourDriveRootFolderId", "relative": "output"},
+    "checkpoints": {"folder_id": "YourDriveRootFolderId", "relative": "models/checkpoints"},
+    "diffusion_models": {"folder_id": "YourDriveRootFolderId", "relative": "models/diffusion_models"},
+    "text_encoders": {"folder_id": "YourDriveRootFolderId", "relative": "models/text_encoders"},
+    "vae": {"folder_id": "YourDriveRootFolderId", "relative": "models/vae"},
+    "loras": {"folder_id": "YourDriveRootFolderId", "relative": "models/loras"},
+    "controlnet": {"folder_id": "YourDriveRootFolderId", "relative": "models/controlnet"},
+    "upscale_models": {"folder_id": "YourDriveRootFolderId", "relative": "models/upscale_models"}
+  },
+  "bundle_sha256": null,
+  "requirements_sha256": null,
+  "required_nodes": [],
+  "required_models": {}
+}

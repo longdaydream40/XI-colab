@@ -14,7 +14,7 @@ LocalSigning.xcconfig
 *.cer
 *.certSigningRequest
 AuthKey_*.p8
-android_app/.signing/
+clients/android/.signing/
 **/.signing/
 **/keystore.properties
 *.jks

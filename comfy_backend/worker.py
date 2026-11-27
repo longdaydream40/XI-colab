@@ -37,13 +37,6 @@ TUNNEL = (
     "56f13335143ec0e22772963290683a84a04114a35ec64cbc794a4d39ff9bb8cf",
 )
 COMFY_COMMIT = "355cd6b14c92c19ac3188fe528e47a3f21ef5178"
-LEGACY_COMFY_ARCHIVE = "674fdb1ff859e22cbaa9face19fb980b9a6a871f510aa183fd33d2928a5d99e6"
-LEGACY_COMFY_FILES = {
-    "comfy/ldm/models/autoencoder.py": "24b5a9126539733ef15f36e0d723abde8a8fb3319184083970b385ab918404f0",
-    "comfy_api/input/__init__.py": "13a35aed9b7d410ad6b3971ba3177ec103aedb02158fa5e8d9e1062015f0a9a6",
-    "comfy_api/input/basic_types.py": "c91648aa1bde3cc53be02edd4e941ee3695f9c0323df37aba8d8b80b1db59feb",
-    "comfy_api/input/video_types.py": "76ef537120fdab8077412ff1cb3c5739f3748dd818fa6bbc07829af5001b20d7",
-}
 CORE = frozenset("torch torchvision torchaudio triton".split())
 COMFY_SETTINGS = "comfy.settings.json"
 
@@ -671,19 +664,6 @@ token = {token}
                     raise WorkerError(f"Required model is not visible after mounting: {kind}/{name}.")
         self.state["mounts"] = sorted(self.mounts)
 
-    def restore_legacy_comfy_files(self, comfy):
-        if self.config.get("bundle_sha256") != LEGACY_COMFY_ARCHIVE:
-            return
-        for name, checksum in LEGACY_COMFY_FILES.items():
-            target = comfy / name
-            if target.is_file():
-                continue
-            url = f"https://raw.githubusercontent.com/Comfy-Org/ComfyUI/{COMFY_COMMIT}/{name}"
-            source = Path(self.binary(f"repair-{target.name}", (url, checksum)))
-            target.parent.mkdir(parents=True, exist_ok=True)
-            source.chmod(0o600)
-            source.replace(target)
-
     def install_comfy(self):
         self.record("restoring_comfyui", 45)
         comfy = self.root / "ComfyUI"
@@ -728,9 +708,9 @@ token = {token}
                 f2.result()
             unpack(archive, self.root)
             archive.unlink()
-            self.restore_legacy_comfy_files(comfy)
         else:
             comfy.mkdir()
+            target_commit = self.config.get("plugin_comfy_commit") or COMFY_COMMIT
             self.run(["git", "init", "-q", comfy], 20, "Could not initialize ComfyUI source checkout.")
             self.run(
                 [
@@ -740,7 +720,7 @@ token = {token}
                     "fetch",
                     "--depth=1",
                     "https://github.com/Comfy-Org/ComfyUI.git",
-                    COMFY_COMMIT,
+                    target_commit,
                 ],
                 240,
                 "Could not download pinned ComfyUI source.",
@@ -813,10 +793,149 @@ token = {token}
             60,
             "PyTorch could not use the assigned GPU.",
         )
+        self.install_plugin_nodes(comfy, python, constraints)
         return comfy, python
+
+    def install_plugin_nodes(self, comfy, python, constraints):
+        nodes = self.config.get("plugin_nodes") or []
+        extra_pip = self.config.get("plugin_extra_pip") or []
+        if not nodes and not extra_pip:
+            return
+        self.record("installing_plugin_nodes", 56)
+        custom_nodes_dir = comfy / "custom_nodes"
+        custom_nodes_dir.mkdir(parents=True, exist_ok=True)
+
+        def setup_node(node):
+            name = node["name"]
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", name):
+                raise WorkerError(f"Unsafe plugin node directory name: {name}.")
+            dest = custom_nodes_dir / name
+            if dest.exists():
+                shutil.rmtree(dest)
+            repo = node["repo"]
+            commit = node.get("commit")
+            ref = node.get("ref")
+            if commit:
+                dest.mkdir(parents=True, exist_ok=True)
+                self.run(["git", "init", "-q", dest], 20, f"Could not init git for node {name}.")
+                self.run(
+                    ["git", "-C", dest, "fetch", "--depth=1", repo, commit],
+                    180,
+                    f"Could not fetch pinned commit for custom node {name}.",
+                )
+                self.run(
+                    ["git", "-C", dest, "checkout", "--detach", "FETCH_HEAD"],
+                    30,
+                    f"Could not check out custom node {name}.",
+                )
+            elif ref:
+                try:
+                    self.run(
+                        ["git", "clone", "--depth=1", "--branch", ref, "--single-branch", repo, dest],
+                        180,
+                        f"Could not clone custom node {name} ({ref}).",
+                    )
+                except WorkerError:
+                    if dest.exists():
+                        shutil.rmtree(dest)
+                    dest.mkdir(parents=True, exist_ok=True)
+                    self.run(["git", "init", "-q", dest], 20, f"Could not init git for node {name}.")
+                    self.run(
+                        ["git", "-C", dest, "fetch", "--depth=1", repo, ref],
+                        180,
+                        f"Could not fetch custom node {name} ({ref}).",
+                    )
+                    self.run(
+                        ["git", "-C", dest, "checkout", "--detach", "FETCH_HEAD"],
+                        30,
+                        f"Could not check out custom node {name}.",
+                    )
+            else:
+                self.run(
+                    ["git", "clone", "--depth=1", repo, dest],
+                    180,
+                    f"Could not clone custom node {name}.",
+                )
+
+            dest_root = dest.resolve()
+            for cf in node.get("config_files") or []:
+                rel = str(cf.get("target", "")).strip().lstrip("./")
+                target_file = (dest_root / rel).resolve()
+                if dest_root not in target_file.parents:
+                    raise WorkerError(f"Unsafe config file target in custom node {name}.")
+                target_file.parent.mkdir(parents=True, exist_ok=True)
+                target_file.write_text(str(cf.get("content", "")), encoding="utf-8")
+
+            reqs = []
+            if node.get("install_requirements", True):
+                req_rel = str(node.get("requirements_file") or "requirements.txt").strip().lstrip("./")
+                req_file = (dest_root / req_rel).resolve()
+                if dest_root in req_file.parents and req_file.is_file():
+                    for line in req_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+                        cleaned = line.split("#", 1)[0].strip()
+                        if not cleaned or cleaned.startswith("-"):
+                            continue
+                        pkg_head = re.split(r"[<>=!~;\[\s]", cleaned, maxsplit=1)[0].lower()
+                        if pkg_head in CORE:
+                            continue
+                        reqs.append(cleaned)
+            for pkg in node.get("pip") or []:
+                cleaned = str(pkg).strip()
+                if cleaned and not cleaned.startswith("-"):
+                    reqs.append(cleaned)
+            return reqs
+
+        collected = [str(p).strip() for p in extra_pip if str(p).strip() and not str(p).strip().startswith("-")]
+        if nodes:
+            with ThreadPoolExecutor(max_workers=min(4, len(nodes))) as executor:
+                for node_reqs in executor.map(setup_node, nodes):
+                    for r in node_reqs:
+                        if r not in collected:
+                            collected.append(r)
+
+        if collected:
+            plugin_reqs = self.root / "plugin-requirements.txt"
+            plugin_reqs.write_text("\n".join(collected) + "\n", encoding="utf-8")
+            try:
+                self.run(
+                    [
+                        self.uv,
+                        "pip",
+                        "install",
+                        "--python",
+                        python,
+                        "--constraint",
+                        constraints,
+                        "--requirement",
+                        plugin_reqs,
+                    ],
+                    360,
+                    "Plugin custom node dependencies could not be installed with uv.",
+                    cwd=comfy,
+                    log_name="plugin-dependencies.log",
+                )
+            except WorkerError:
+                self.run(
+                    [
+                        python,
+                        "-m",
+                        "pip",
+                        "install",
+                        "--disable-pip-version-check",
+                        "--constraint",
+                        constraints,
+                        "--requirement",
+                        plugin_reqs,
+                    ],
+                    480,
+                    "Plugin custom node dependencies could not be installed.",
+                    cwd=comfy,
+                    log_name="plugin-dependencies.log",
+                )
 
     def stage_required_models(self, record_progress=True):
         jobs = []
+        optional_jobs = []
         seen = set()
         stage_kinds = (
             "diffusion_models",
@@ -836,11 +955,28 @@ token = {token}
                 if source.is_file():
                     jobs.append((kind, name, source.stat().st_size, True))
                     seen.add((kind, name))
+        for kind, names in (self.config.get("plugin_preload_models") or {}).items():
+            if kind not in self.mounts:
+                continue
+            for name in names:
+                if (kind, name) in seen:
+                    continue
+                source = self.mounts[kind][0] / name
+                if source.is_file():
+                    optional_jobs.append((kind, name, source.stat().st_size, False))
+                    seen.add((kind, name))
 
         required_bytes = sum(size for _, _, size, _ in jobs)
         free_bytes = shutil.disk_usage(self.root).free
         if jobs and free_bytes < required_bytes + 5 * 1024**3:
             raise WorkerError("Not enough instance disk space to cache the required model weights.")
+
+        remaining_budget = max(0, free_bytes - required_bytes - 5 * 1024**3)
+        for kind, name, size, mandatory in optional_jobs:
+            if size <= remaining_budget:
+                jobs.append((kind, name, size, mandatory))
+                required_bytes += size
+                remaining_budget -= size
 
         if "loras" in self.mounts and free_bytes > required_bytes + 25 * 1024**3:
             lora_budget = 8 * 1024**3
@@ -942,11 +1078,32 @@ token = {token}
         except (OSError, ValueError, subprocess.TimeoutExpired):
             raise WorkerError(f"Could not {action} ComfyUI settings in Google Drive.") from None
 
+    def apply_plugin_comfy_settings(self, user):
+        defaults = self.config.get("plugin_comfy_settings")
+        if not isinstance(defaults, dict) or not defaults:
+            return
+        local = user / "default" / COMFY_SETTINGS
+        current = {}
+        if local.is_file():
+            with contextlib.suppress(OSError, ValueError):
+                loaded = json.loads(local.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    current = loaded
+        changed = False
+        for key, value in defaults.items():
+            if key not in current:
+                current[key] = value
+                changed = True
+        if changed:
+            local.parent.mkdir(parents=True, exist_ok=True)
+            local.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
+
     def start_comfy(self, comfy, python):
         self.record("starting_and_verifying_comfyui", 70)
         user = self.root / "user"
         (user / "default").mkdir(parents=True, exist_ok=True)
         self.sync_comfy_settings(restore=True)
+        self.apply_plugin_comfy_settings(user)
         workflows = user / "default" / "workflows"
         if "workflows" in self.mounts and not workflows.is_symlink():
             workflows.symlink_to(self.mounts["workflows"][0], target_is_directory=True)

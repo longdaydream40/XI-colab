@@ -11,7 +11,7 @@ public partial class MappingsView : UserControl
 
     private MainViewModel? Vm => DataContext as MainViewModel;
 
-    private void ApplyKrea2_Click(object sender, RoutedEventArgs e) => Vm?.ApplyKrea2Preset();
+    private void ApplyPreset_Click(object sender, RoutedEventArgs e) => Vm?.ApplyStandardPreset();
     private void AddMapping_Click(object sender, RoutedEventArgs e) => Vm?.AddOrUpdateMapping();
 
     private void RemoveMapping_Click(object sender, RoutedEventArgs e)

@@ -113,6 +113,32 @@ class Feedback(Strict):
     category: Slug = "general"
 
 
+class PluginInspectRequest(Strict):
+    url: str = Field(min_length=12, max_length=2000)
+
+
+class PluginInstallRequest(Strict):
+    url: str = Field(min_length=12, max_length=2000)
+    enabled: bool = True
+    auto_create_folders: bool = True
+    root_folder_id: FolderID | None = None
+    sync_workflows: bool = True
+
+
+class PluginToggleRequest(Strict):
+    enabled: bool
+
+
+class PluginDeployRequest(Strict):
+    model_ids: list[str] | None = Field(default=None, max_length=60)
+    sync_workflows: bool = True
+    auto_create_folders: bool = True
+    root_folder_id: FolderID | None = None
+    auto_launch_cpu: bool = True
+    auto_release_cpu: bool = True
+    session_id: UUID | None = None
+
+
 class Problem(RuntimeError):
     def __init__(self, code, message, status=409):
         super().__init__(message)

@@ -178,7 +178,7 @@ class Drive:
             errors["bundle"] = (
                 "Set both independently verified digests: bundle_sha256 and requirements_sha256."
             )
-        # Deduplicate shared root/intermediate Drive lookups across categories (e.g. Krea2 shares 1 root).
+        # Deduplicate shared root/intermediate Drive lookups across categories sharing one root.
         memo = {}
         inflight = {}
         memo_lock = threading.Lock()
@@ -321,3 +321,93 @@ class Drive:
             headers={"Content-Type": f"multipart/related; boundary={boundary}"},
             data=body,
         )
+
+    def ensure_folder_path(self, root_folder_id: str, relative: str) -> dict:
+        """Resolve or create nested folders under root_folder_id."""
+        item = self._folder(self._get(root_folder_id))
+        for name in (relative.split("/") if relative else ()):
+            existing = self._match(item["id"], name, True)
+            if existing:
+                item = self._folder(existing)
+            else:
+                self._folder(item, write=True)
+                created = self._call(
+                    "POST",
+                    DRIVE_FILES,
+                    params={"fields": META},
+                    json={"name": name, "mimeType": FOLDER, "parents": [item["id"]]},
+                )
+                item = self._folder(created)
+        return {
+            "id": item["id"],
+            "name": item["name"],
+            "writable": item.get("capabilities", {}).get("canAddChildren", False),
+        }
+
+    def list_file_names(self, folder_id: str) -> set[str]:
+        """List non-trashed binary file names inside a Drive folder."""
+        names: set[str] = set()
+        query = f"mimeType != {literal(FOLDER)}"
+        page = None
+        for _ in range(MAX_LIST_PAGES):
+            data = self._list(folder_id, query, page)
+            for item in data.get("files", []):
+                if item.get("name"):
+                    names.add(item["name"])
+            page = data.get("nextPageToken")
+            if not page:
+                break
+        return names
+
+    def upload_file(
+        self,
+        folder_id: str,
+        filename: str,
+        content: bytes,
+        content_type: str = "application/json",
+        overwrite: bool = True,
+    ) -> dict:
+        """Upload or update a small binary/JSON asset directly into a Drive folder."""
+        existing = self._match(folder_id, filename, False)
+        if existing:
+            if not overwrite:
+                return {"id": existing["id"], "name": filename, "updated": False}
+            updated = self._call(
+                "PATCH",
+                f"https://www.googleapis.com/upload/drive/v3/files/{quote(existing['id'], safe='')}",
+                params={"uploadType": "media", "fields": "id,name"},
+                headers={"Content-Type": content_type},
+                data=content,
+            )
+            return {"id": updated["id"], "name": updated.get("name", filename), "updated": True}
+        boundary = f"xicolab_upload_{hashlib.sha256(filename.encode()).hexdigest()[:16]}"
+        body = b"".join(
+            (
+                f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".encode(),
+                json.dumps({"name": filename, "parents": [folder_id]}, ensure_ascii=False).encode(),
+                f"\r\n--{boundary}\r\nContent-Type: {content_type}\r\n\r\n".encode(),
+                content,
+                f"\r\n--{boundary}--\r\n".encode(),
+            )
+        )
+        created = self._call(
+            "POST",
+            "https://www.googleapis.com/upload/drive/v3/files",
+            params={"uploadType": "multipart", "fields": "id,name"},
+            headers={"Content-Type": f"multipart/related; boundary={boundary}"},
+            data=body,
+        )
+        return {"id": created["id"], "name": created.get("name", filename), "updated": True}
+
+    def trash_child_folder(self, parent_folder_id: str, name: str) -> bool:
+        """Move a direct child folder to trash if present."""
+        existing = self._match(parent_folder_id, name, True)
+        if not existing:
+            return False
+        self._call(
+            "PATCH",
+            f"{DRIVE_FILES}/{quote(existing['id'], safe='')}",
+            params={"fields": "id"},
+            json={"trashed": True},
+        )
+        return True

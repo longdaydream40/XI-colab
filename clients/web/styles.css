@@ -1631,6 +1631,42 @@ textarea.glass-input {
   margin-top: 12px;
 }
 
+/* Plugins Center */
+.plugin-preview-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--glass-border);
+  background: var(--glass-input);
+}
+
+.plugin-preview-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plugin-options-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+}
+
+.plugin-model-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.plugin-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
 @media (max-width: 760px) {
   .brand-avatar-sm {
     display: block;

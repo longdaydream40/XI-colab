@@ -17,6 +17,7 @@ public enum NavSection
     Workbench,
     Mappings,
     Downloads,
+    Plugins,
     LogsAndFeedback,
     Settings
 }
@@ -141,6 +142,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 OnPropertyChanged(nameof(IsWorkbench));
                 OnPropertyChanged(nameof(IsMappings));
                 OnPropertyChanged(nameof(IsDownloads));
+                OnPropertyChanged(nameof(IsPlugins));
                 OnPropertyChanged(nameof(IsLogsAndFeedback));
                 OnPropertyChanged(nameof(IsSettings));
                 OnPropertyChanged(nameof(CurrentSectionTitle));
@@ -160,6 +162,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public bool IsWorkbench { get => ActiveSection == NavSection.Workbench; set { if (value) ActiveSection = NavSection.Workbench; } }
     public bool IsMappings { get => ActiveSection == NavSection.Mappings; set { if (value) ActiveSection = NavSection.Mappings; } }
     public bool IsDownloads { get => ActiveSection == NavSection.Downloads; set { if (value) ActiveSection = NavSection.Downloads; } }
+    public bool IsPlugins { get => ActiveSection == NavSection.Plugins; set { if (value) ActiveSection = NavSection.Plugins; } }
     public bool IsLogsAndFeedback { get => ActiveSection == NavSection.LogsAndFeedback; set { if (value) ActiveSection = NavSection.LogsAndFeedback; } }
     public bool IsSettings { get => ActiveSection == NavSection.Settings; set { if (value) ActiveSection = NavSection.Settings; } }
 
@@ -169,6 +172,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         NavSection.Workbench => L.NavWorkbench,
         NavSection.Mappings => L.NavMappings,
         NavSection.Downloads => L.NavDownloads,
+        NavSection.Plugins => L.NavPlugins,
         NavSection.LogsAndFeedback => L.NavLogs,
         NavSection.Settings => L.NavSettings,
         _ => "XIcolab"
@@ -523,8 +527,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public ObservableCollection<DriveBreadcrumbModel> DriveBreadcrumbs { get; } = new();
     public ObservableCollection<DriveFolderItemModel> DriveItems { get; } = new();
 
-    private string _kreaRootId = "";
-    public string KreaRootId { get => _kreaRootId; set => Set(ref _kreaRootId, value); }
+    private string _presetRootId = "";
+    public string PresetRootId { get => _presetRootId; set => Set(ref _presetRootId, value); }
 
     private string _editCategory = "loras";
     public string EditCategory { get => _editCategory; set => Set(ref _editCategory, value); }
@@ -834,7 +838,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             while (!cts.IsCancellationRequested && _client is not null)
             {
-                bool fast = Snapshot.HasAnyActiveSession || Snapshot.Sessions.Any(s => s.HasRunningDownload);
+                bool fast = Snapshot.HasAnyActiveSession
+                    || Snapshot.Sessions.Any(s => s.HasRunningDownload)
+                    || Snapshot.PluginDeploy?.IsActive == true;
                 try { await Task.Delay(fast ? 3000 : 15000, cts.Token); }
                 catch (OperationCanceledException) { break; }
                 if (cts.IsCancellationRequested || _client is null) break;
@@ -1115,14 +1121,14 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         await BrowseDriveAsync(parent, page: _driveNextPage);
     }
 
-    public void ApplyKrea2Preset()
+    public void ApplyStandardPreset()
     {
-        if (!RequestValidation.IsValidFolderId(KreaRootId))
+        if (!RequestValidation.IsValidFolderId(PresetRootId))
         {
             ShowToast(L.Pick("请先选择或输入有效的根目录 ID", "Please enter or pick a valid root folder ID."), true);
             return;
         }
-        LoadMappingsIntoDraft(MappingsModel.CreateKrea2Preset(KreaRootId));
+        LoadMappingsIntoDraft(MappingsModel.CreateStandardPreset(PresetRootId));
         MappingsDirty = true;
         ShowToast(L.Pick("已套用目录模板，请点击保存", "Preset applied. Click Save Mappings to confirm."));
     }
@@ -1162,7 +1168,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         EditFolderId = folderId;
         EditRelative = "";
-        if (string.IsNullOrWhiteSpace(KreaRootId)) KreaRootId = folderId;
+        if (string.IsNullOrWhiteSpace(PresetRootId)) PresetRootId = folderId;
         ShowToast(L.Pick("已选中文件夹", "Folder selected."));
     }
 
@@ -1590,6 +1596,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         DownloadTasks.Clear();
         foreach (var t in ActiveSession.Tasks.Reverse()) DownloadTasks.Add(t);
+        InstalledPlugins.Clear();
+        foreach (var p in Snapshot.Plugins ?? []) InstalledPlugins.Add(p);
+        PluginDeployItems.Clear();
+        foreach (var item in Snapshot.PluginDeploy?.Items ?? []) PluginDeployItems.Add(item);
         RefreshWritableTargets();
 
         foreach (var name in new[]
@@ -1604,11 +1614,205 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             nameof(DriveAccountDisplay), nameof(ColabAccountDisplay),
             nameof(CivitaiSecretBadge), nameof(HfSecretBadge), nameof(ArchivePendingBadge),
             nameof(CanLaunchSession), nameof(CanSubmitDownload), nameof(DownloadButtonText),
-            nameof(ShowQuickCivitaiKeyPrompt)
+            nameof(ShowQuickCivitaiKeyPrompt),
+            nameof(HasInstalledPlugins), nameof(PluginConflictsBanner),
+            nameof(HasPluginDeployJob), nameof(IsPluginDeployActive), nameof(PluginDeploySummary),
+            nameof(PluginDeployBadge), nameof(PluginDeployError)
         })
         {
             OnPropertyChanged(name);
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Plugins Center
+    // -------------------------------------------------------------------------
+
+    public ObservableCollection<InstalledPluginModel> InstalledPlugins { get; } = new();
+    public ObservableCollection<PluginModelPreviewItem> PluginPreviewModels { get; } = new();
+    public ObservableCollection<PluginDeployItemModel> PluginDeployItems { get; } = new();
+
+    private string _pluginRepoUrlInput = "";
+    public string PluginRepoUrlInput { get => _pluginRepoUrlInput; set => Set(ref _pluginRepoUrlInput, value); }
+
+    private string _pluginRootIdInput = "";
+    public string PluginRootIdInput { get => _pluginRootIdInput; set => Set(ref _pluginRootIdInput, value); }
+
+    private bool _pluginAutoFolders = true;
+    public bool PluginAutoFolders { get => _pluginAutoFolders; set => Set(ref _pluginAutoFolders, value); }
+
+    private bool _pluginAutoCpu = true;
+    public bool PluginAutoCpu { get => _pluginAutoCpu; set => Set(ref _pluginAutoCpu, value); }
+
+    private bool _isInspectingPlugin;
+    public bool IsInspectingPlugin { get => _isInspectingPlugin; private set => Set(ref _isInspectingPlugin, value); }
+
+    private string? _pluginInspectError;
+    public string? PluginInspectError { get => _pluginInspectError; private set => Set(ref _pluginInspectError, value); }
+
+    private PluginInspectModel? _pluginPreview;
+    public PluginInspectModel? PluginPreview
+    {
+        get => _pluginPreview;
+        private set
+        {
+            if (Set(ref _pluginPreview, value))
+            {
+                OnPropertyChanged(nameof(HasPluginPreview));
+                PluginPreviewModels.Clear();
+                if (value is not null)
+                    foreach (var m in value.Models) PluginPreviewModels.Add(m);
+            }
+        }
+    }
+
+    public bool HasPluginPreview => PluginPreview is not null;
+    public bool HasInstalledPlugins => InstalledPlugins.Count > 0;
+    public string PluginConflictsBanner => (Snapshot.PluginConflicts ?? []).Count == 0
+        ? ""
+        : L.Pick("已启用插件存在冲突：", "Conflicts among enabled plugins: ")
+          + string.Join(" | ", (Snapshot.PluginConflicts ?? []).Select(c => c.Message));
+    public bool HasPluginDeployJob => Snapshot.PluginDeploy is not null;
+    public bool IsPluginDeployActive => Snapshot.PluginDeploy?.IsActive == true;
+    public string PluginDeploySummary => Snapshot.PluginDeploy?.SummaryDisplay ?? "";
+    public string PluginDeployBadge => Snapshot.PluginDeploy?.StateBadge ?? "";
+    public string PluginDeployError => Snapshot.PluginDeploy?.Error ?? "";
+
+    public async Task InspectPluginAsync()
+    {
+        if (_client is null) { ShowToast(L.Pick("请先连接控制端", "Connect to your controller first."), true); return; }
+        var url = PluginRepoUrlInput.Trim();
+        if (string.IsNullOrWhiteSpace(url)) { ShowToast(L.Pick("请输入仓库地址或清单链接", "Enter a repository or manifest URL."), true); return; }
+        IsInspectingPlugin = true;
+        PluginInspectError = null;
+        try
+        {
+            var json = await _client.InspectPluginAsync(url);
+            var preview = PluginInspectModel.FromJson(json);
+            PluginPreview = preview;
+            if (!string.IsNullOrWhiteSpace(preview.SharedRootId))
+                PluginRootIdInput = preview.SharedRootId;
+            ShowToast(L.Pick($"已解析插件：{preview.Name}", $"Inspected: {preview.Name}"));
+        }
+        catch (Exception ex)
+        {
+            PluginPreview = null;
+            PluginInspectError = FormatError(ex);
+            ShowToast(PluginInspectError, true);
+        }
+        finally
+        {
+            IsInspectingPlugin = false;
+        }
+    }
+
+    public async Task InstallPreviewPluginAsync(bool andDeploy)
+    {
+        if (_client is null || PluginPreview is null) return;
+        var rootId = string.IsNullOrWhiteSpace(PluginRootIdInput) ? null : PluginRootIdInput.Trim();
+        try
+        {
+            var installRes = await _client.InstallPluginAsync(new
+            {
+                url = PluginPreview.SourceUrl,
+                enabled = true,
+                auto_create_folders = PluginAutoFolders,
+                root_folder_id = rootId,
+                sync_workflows = true
+            });
+            var pid = PluginPreview.Id;
+            if (installRes.TryGetProperty("plugin", out var pObj) && pObj.TryGetProperty("id", out var idEl) && idEl.GetString() is { Length: > 0 } resolvedId)
+                pid = resolvedId;
+            ShowToast(L.Pick($"已导入插件「{PluginPreview.Name}」", $"Installed '{PluginPreview.Name}'."));
+            if (andDeploy)
+            {
+                var selectedIds = PluginPreviewModels.Where(m => m.IsSelected).Select(m => m.Id).ToList();
+                await _client.DeployPluginAsync(pid, new
+                {
+                    model_ids = selectedIds,
+                    sync_workflows = true,
+                    auto_create_folders = PluginAutoFolders,
+                    root_folder_id = rootId,
+                    auto_launch_cpu = PluginAutoCpu,
+                    auto_release_cpu = PluginAutoCpu
+                });
+                ShowToast(L.Pick("已启动一键下载部署任务", "One-click deploy started."));
+            }
+            PluginPreview = null;
+            PluginRepoUrlInput = "";
+            await RefreshStateAsync(silent: true);
+        }
+        catch (Exception ex)
+        {
+            ShowToast(FormatError(ex), true);
+        }
+    }
+
+    public async Task TogglePluginAsync(string pluginId, bool enabled)
+    {
+        if (_client is null) return;
+        try
+        {
+            await _client.TogglePluginAsync(pluginId, enabled);
+            await RefreshStateAsync(silent: true);
+            ShowToast(enabled ? L.Pick("已启用插件", "Plugin enabled.") : L.Pick("已停用插件", "Plugin disabled."));
+        }
+        catch (Exception ex) { ShowToast(FormatError(ex), true); }
+    }
+
+    public async Task UpdatePluginAsync(string pluginId)
+    {
+        if (_client is null) return;
+        try
+        {
+            await _client.UpdatePluginAsync(pluginId);
+            await RefreshStateAsync(silent: true);
+            ShowToast(L.Pick("已检查并同步插件最新配置", "Plugin updated."));
+        }
+        catch (Exception ex) { ShowToast(FormatError(ex), true); }
+    }
+
+    public async Task DeployPluginAsync(InstalledPluginModel plugin)
+    {
+        if (_client is null) return;
+        try
+        {
+            await _client.DeployPluginAsync(plugin.Id, new
+            {
+                model_ids = plugin.ModelIds,
+                sync_workflows = true,
+                auto_create_folders = true,
+                auto_launch_cpu = true,
+                auto_release_cpu = true
+            });
+            await RefreshStateAsync(silent: true);
+            ShowToast(L.Pick($"已开始补齐「{plugin.Name}」的缺失模型与工作流", $"Deploying '{plugin.Name}'..."));
+        }
+        catch (Exception ex) { ShowToast(FormatError(ex), true); }
+    }
+
+    public async Task UninstallPluginAsync(string pluginId)
+    {
+        if (_client is null) return;
+        try
+        {
+            await _client.UninstallPluginAsync(pluginId, deleteWorkflows: false);
+            await RefreshStateAsync(silent: true);
+            ShowToast(L.Pick("已卸载插件（网盘大模型已保留）", "Plugin uninstalled (Drive models kept)."));
+        }
+        catch (Exception ex) { ShowToast(FormatError(ex), true); }
+    }
+
+    public async Task CancelPluginJobAsync()
+    {
+        if (_client is null || Snapshot.PluginDeploy is null) return;
+        try
+        {
+            await _client.CancelPluginJobAsync(Snapshot.PluginDeploy.Id);
+            await RefreshStateAsync(silent: true);
+            ShowToast(L.Pick("已请求取消部署任务", "Cancellation requested."));
+        }
+        catch (Exception ex) { ShowToast(FormatError(ex), true); }
     }
 
     private void NotifyLoginProps()

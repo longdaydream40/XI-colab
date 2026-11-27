@@ -1,0 +1,81 @@
+from fastapi.testclient import TestClient
+from test_api import TOKEN, Accounts, StubBroker, StubColab, StubDrive
+
+from comfy_backend.__main__ import is_private_http_host
+from comfy_backend.api import create_api
+from comfy_backend.broker import broker_app
+from comfy_backend.controller import Controller
+from comfy_backend.store import Store
+
+
+def test_private_http_host_policy():
+    for allowed in (
+        "127.0.0.1",
+        "localhost",
+        "::1",
+        "100.64.0.1",
+        "100.100.10.20",
+        "100.127.255.254",
+        "10.0.0.5",
+        "172.16.0.10",
+        "172.31.255.1",
+        "192.168.1.50",
+    ):
+        assert is_private_http_host(allowed), allowed
+    for rejected in (
+        "0.0.0.0",
+        "100.63.255.255",
+        "100.128.0.1",
+        "172.15.0.1",
+        "172.32.0.1",
+        "169.254.169.254",
+        "203.0.113.10",
+        "example.com",
+    ):
+        assert not is_private_http_host(rejected), rejected
+
+
+def test_web_ui_served_same_origin_with_strict_security_headers(tmp_path):
+    ctl = Controller(Store(tmp_path / "state"), Accounts(), StubDrive(), StubColab(), StubBroker())
+    api = TestClient(create_api(ctl, TOKEN))
+
+    index = api.get("/")
+    assert index.status_code == 200
+    assert index.headers["content-type"].startswith("text/html")
+    assert "default-src 'self'" in index.headers["content-security-policy"]
+    assert "frame-src https://*.trycloudflare.com" in index.headers["content-security-policy"]
+    assert "unsafe-inline" not in index.headers["content-security-policy"]
+    assert "frame-ancestors 'none'" in index.headers["content-security-policy"]
+    assert index.headers["x-frame-options"] == "DENY"
+    assert index.headers["cache-control"] == "no-store"
+    assert "access-control-allow-origin" not in index.headers
+    assert "/web/styles.css" in index.text and "/web/app.js" in index.text
+    legacy = "easy" + "colab"
+    assert "/assets/xicolab.png" in index.text
+    assert "http://127.0.0.1:8765" in index.text
+    assert "plugin-url-input" in index.text and "tab-plugins" in index.text
+    assert legacy not in index.text.lower()
+
+    css = api.get("/web/styles.css")
+    assert css.status_code == 200
+    assert css.headers["content-type"].startswith("text/css")
+    assert "obsidian-luxe" in css.text and "peach-souffle" in css.text
+    assert legacy not in css.text.lower()
+
+    js = api.get("/web/app.js")
+    assert js.status_code == 200
+    assert "javascript" in js.headers["content-type"]
+    assert "/v1/state" in js.text and "/workbench" in js.text
+    assert "/v1/plugins/inspect" in js.text and "/v1/plugins/install" in js.text
+    assert legacy not in js.text.lower()
+
+    # Disallow arbitrary files or path traversal
+    assert api.get("/web/index.html").status_code == 404
+    assert api.get("/web/nonexistent.js").status_code == 404
+    assert api.get("/web/..%2Fapi.py").status_code == 404
+
+    # Static shell never weakens /v1/* auth or exposes broker routes
+    assert api.get("/v1/state").status_code == 401
+    broker = TestClient(broker_app(ctl.store, ctl.google))
+    assert broker.get("/").status_code == 404
+    assert broker.get("/web/app.js").status_code == 404

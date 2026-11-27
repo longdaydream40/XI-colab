@@ -2,17 +2,17 @@
 
 基于原生 HTML / CSS / JavaScript 构建的零打包依赖毛玻璃前端，由控制端 `python -m comfy_backend serve` 同源托管，与 Android / Windows 客户端功能和界面保持一致。
 
-## 直接使用（Tailscale 内网默认）
+## 直接使用
 
-启动控制端服务后，在任意同一 Tailscale 组网设备（电脑、平板或手机）的浏览器中直接访问：
+启动控制端服务后，在浏览器中直接打开控制端地址即可使用，无需额外构建或安装：
 
-```text
-http://100.126.201.48:8765/
-```
+- **本机访问**：`http://127.0.0.1:8765/`
+- **Tailscale / 局域网访问**：`http://<你的Tailscale或局域网IP>:8765/`
+- **公网反向代理**：`https://<你的域名>/`
 
 首次进入后，在 **设置与授权** 页面填入 `uv run python -m comfy_backend pair` 生成的配对令牌即可连接。
 
 ## 核心特性
 
-- **与安卓 / Windows 端 1:1 对齐**：深色 / 浅色双毛玻璃主题、中英文即时切换、多卡实例切换栏、CPU 无卡下载模式、一键粘贴 Civitai / Hugging Face 模型下载、全屏 ComfyUI 画布。
+- **与安卓 / Windows 端 1:1 对齐**：深色 / 浅色双毛玻璃主题、中英文即时切换、多卡实例切换栏、CPU 无卡下载模式、标准 ComfyUI 快捷目录模板、一键粘贴 Civitai / Hugging Face 模型下载、插件中心一键仓库部署与全屏 ComfyUI 画布。
 - **同源直连安全策略**：控制端通过 `/` 和 `/web/{styles.css,app.js}` 同源托管，采用严格 CSP（无内联脚本、`frame-ancestors 'none'`、`frame-src https://*.trycloudflare.com`），不引入 Cookie 或 CORS。

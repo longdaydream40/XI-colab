@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Xi.XIcolab;
 using Xi.XIcolab.Desktop.Localization;
 using Xi.XIcolab.Desktop.Models;
 
@@ -7,7 +8,40 @@ static void AssertTrue(bool cond, string message)
     if (!cond) throw new Exception("Assertion failed: " + message);
 }
 
+static bool AcceptsOrigin(string url)
+{
+    try
+    {
+        using var _ = new XIcolabClient(new string('a', 40), new Uri(url));
+        return true;
+    }
+    catch (ArgumentException)
+    {
+        return false;
+    }
+}
+
 Loc.Current.Language = AppLanguage.Zh;
+
+// 0. Server origin validator (HTTPS + loopback + Tailscale CGNAT + RFC1918 private LAN)
+AssertTrue(XIcolabClient.IsAllowedPrivateHttpHost("127.0.0.1"), "Loopback IP allowed");
+AssertTrue(XIcolabClient.IsAllowedPrivateHttpHost("localhost"), "Localhost allowed");
+AssertTrue(XIcolabClient.IsAllowedPrivateHttpHost("::1"), "IPv6 loopback allowed");
+AssertTrue(XIcolabClient.IsAllowedPrivateHttpHost("100.64.10.20"), "Tailscale CGNAT allowed");
+AssertTrue(XIcolabClient.IsAllowedPrivateHttpHost("192.168.1.5"), "RFC1918 192.168 allowed");
+AssertTrue(XIcolabClient.IsAllowedPrivateHttpHost("10.0.0.8"), "RFC1918 10/8 allowed");
+AssertTrue(XIcolabClient.IsAllowedPrivateHttpHost("172.16.5.2"), "RFC1918 172.16/12 allowed");
+AssertTrue(!XIcolabClient.IsAllowedPrivateHttpHost("203.0.113.10"), "Public IP rejected");
+AssertTrue(!XIcolabClient.IsAllowedPrivateHttpHost("100.128.0.1"), "Out-of-range 100.128 rejected");
+AssertTrue(!XIcolabClient.IsAllowedPrivateHttpHost("control.example.com"), "Public domain HTTP rejected");
+AssertTrue(AcceptsOrigin("http://127.0.0.1:8765"), "Loopback origin accepted");
+AssertTrue(AcceptsOrigin("http://localhost:8765"), "Localhost origin accepted");
+AssertTrue(AcceptsOrigin("http://100.64.10.20:8765"), "Tailscale origin accepted");
+AssertTrue(AcceptsOrigin("http://192.168.1.5:8765"), "Private LAN origin accepted");
+AssertTrue(AcceptsOrigin("https://control.example.com"), "HTTPS origin accepted");
+AssertTrue(!AcceptsOrigin("http://203.0.113.10:8765"), "Public IP HTTP origin rejected");
+AssertTrue(!AcceptsOrigin("http://control.example.com"), "Public domain HTTP origin rejected");
+AssertTrue(!AcceptsOrigin("https://user:pass@control.example.com"), "Userinfo origin rejected");
 
 // 1. Workbench WebView2 BasicAuthenticationRequested guard
 var wb = new Uri("https://demo-run.trycloudflare.com/");
@@ -24,12 +58,15 @@ AssertTrue(
     !WorkbenchAuthGuard.ShouldRespond("https://demo-run.trycloudflare.com/", "Basic realm=\"Other Realm\"", wb),
     "Wrong realm must be rejected");
 
-// 2. Krea 2 preset & mapping validation
-var krea = MappingsModel.CreateKrea2Preset("RootFolderId123456");
-AssertTrue(RequestValidation.ValidateMappings(krea) is null, "Krea 2 preset must pass validation");
-AssertTrue(krea.Folders.Count == 12, "Krea 2 preset has 12 categories");
-AssertTrue(krea.Folders["loras"].Relative == "models/loras", "loras relative path");
-AssertTrue(krea.Folders["diffusion_models"].Relative == "models/diffusion_models", "diffusion_models relative path");
+// 2. Standard ComfyUI preset & mapping validation
+var preset = MappingsModel.CreateStandardPreset("RootFolderId123456");
+AssertTrue(RequestValidation.ValidateMappings(preset) is null, "Standard preset must pass validation");
+AssertTrue(preset.Folders.Count == 11, "Standard preset has 11 categories");
+AssertTrue(!preset.Folders.ContainsKey("bundle"), "Standard preset does not include private bundle");
+AssertTrue(preset.BundleSha256 is null && preset.RequirementsSha256 is null, "Standard preset has no hardcoded digests");
+AssertTrue(preset.RequiredModels.Count == 0 && preset.RequiredNodes.Count == 0, "Standard preset has no private required models/nodes");
+AssertTrue(preset.Folders["loras"].Relative == "models/loras", "loras relative path");
+AssertTrue(preset.Folders["diffusion_models"].Relative == "models/diffusion_models", "diffusion_models relative path");
 
 // 3. Path, filename, and SHA-256 validators
 AssertTrue(RequestValidation.IsValidRelativePath("models/loras"), "Valid relative path");
@@ -138,4 +175,80 @@ AssertTrue(parsedEv.IsSoftNotice && parsedEv.FriendlyError.Length == 0, "94% tun
 AssertTrue(parsedEv.RawJson.Contains("waiting_public_tunnel"), "Raw JSON preserved for click-to-inspect");
 Loc.Current.Language = AppLanguage.Zh;
 
-Console.WriteLine("XIcolab Windows desktop model, multi-session, smart download, i18n and security guard tests PASSED.");
+// 7. Plugin protocol models & snapshot parsing
+using var inspectDoc = JsonDocument.Parse("""
+{
+  "manifest": {
+    "schema_version": 1,
+    "id": "starter-pack",
+    "name": "Starter Pack",
+    "version": "1.2.0",
+    "description": "Demo plugin",
+    "runtime": { "recommended_gpu": "L4" },
+    "workflows": [{ "path": "workflows/demo.json", "name": "Demo Flow" }],
+    "custom_nodes": [{ "name": "ComfyUI-Demo", "repo": "https://github.com/example/demo" }]
+  },
+  "source_url": "https://github.com/example/starter-pack",
+  "missing_categories": ["vae"],
+  "shared_root_id": "RootFolder123",
+  "can_auto_create_folders": true,
+  "warnings": [{ "code": "unpinned_node", "message": "Node unpinned" }],
+  "conflicts": [],
+  "models": [
+    { "id": "m1", "name": "Demo VAE", "target": "vae", "resolved_filename": "ae.safetensors", "required": true, "exists_on_drive": false }
+  ]
+}
+""");
+var inspect = PluginInspectModel.FromJson(inspectDoc.RootElement);
+AssertTrue(inspect.Id == "starter-pack" && inspect.Models.Count == 1, "Plugin inspect parsed");
+AssertTrue(inspect.CanAutoCreateFolders && !inspect.NeedsManualRootId, "Shared root auto-folder flag");
+AssertTrue(inspect.WarningsBanner.Contains("Node unpinned"), "Unpinned node security warning rendered");
+
+using var pluginStateDoc = JsonDocument.Parse("""
+{
+  "session": { "phase": "idle" },
+  "sessions": [],
+  "google": {},
+  "usage": {},
+  "secrets_configured": {},
+  "mappings": { "folders": {} },
+  "plugins": [
+    {
+      "id": "starter-pack",
+      "name": "Starter Pack",
+      "version": "1.2.0",
+      "enabled": true,
+      "recommended_gpu": "L4",
+      "custom_nodes_count": 1,
+      "models_count": 2,
+      "workflows_count": 1,
+      "unpinned_nodes_count": 1,
+      "models": [{ "id": "m1" }, { "id": "m2" }]
+    }
+  ],
+  "plugin_conflicts": [{ "code": "node_version_conflict", "target": "Demo", "message": "Conflict detected" }],
+  "plugin_deploy": {
+    "id": "0123456789abcdef0123456789abcdef",
+    "plugin_id": "starter-pack",
+    "plugin_name": "Starter Pack",
+    "state": "downloading",
+    "detail": "downloading_models",
+    "workflows_synced": 1,
+    "total_models": 2,
+    "completed_models": 1,
+    "skipped_models": 0,
+    "failed_models": 0,
+    "items": [
+      { "id": "m1", "name": "Demo VAE", "target": "vae", "filename": "ae.safetensors", "state": "downloading", "bytes": 250, "total_bytes": 1000 }
+    ]
+  }
+}
+""");
+var pSnap = ControlSnapshotModel.FromJson(pluginStateDoc.RootElement);
+AssertTrue(pSnap.Plugins.Count == 1 && pSnap.Plugins[0].Id == "starter-pack" && pSnap.Plugins[0].ModelIds.Count == 2, "Snapshot plugins parsed");
+AssertTrue(pSnap.PluginConflicts.Count == 1, "Snapshot plugin conflicts parsed");
+AssertTrue(pSnap.PluginDeploy is not null && pSnap.PluginDeploy.IsActive, "Active plugin deploy job parsed");
+AssertTrue(Math.Abs(pSnap.PluginDeploy!.Items[0].ProgressPercent - 25.0) < 0.01, "Plugin item progress parsed");
+AssertTrue(PhaseHelpers.FriendlyError("plugin_conflict").Contains("冲突"), "Plugin conflict friendly error");
+
+Console.WriteLine("XIcolab Windows desktop model, multi-session, smart download, plugin protocol, i18n and security guard tests PASSED.");

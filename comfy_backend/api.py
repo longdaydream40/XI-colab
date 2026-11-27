@@ -18,6 +18,10 @@ from .schema import (
     Feedback,
     Idle,
     Mappings,
+    PluginDeployRequest,
+    PluginInspectRequest,
+    PluginInstallRequest,
+    PluginToggleRequest,
     Problem,
     Secrets,
     Start,
@@ -35,7 +39,7 @@ WEB_ASSETS = {
 WEB_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; "
-        "connect-src 'self' https: http://100.126.201.48:* http://127.0.0.1:*; "
+        "connect-src 'self' https: http://127.0.0.1:* http://localhost:*; "
         "frame-src https://*.trycloudflare.com; "
         "frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     ),
@@ -43,6 +47,8 @@ WEB_HEADERS = {
 }
 
 SessionIdPath = Annotated[str, Field(pattern=r"^[0-9a-fA-F-]{36}$")]
+PluginIdPath = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{1,47}$")]
+JobIdPath = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 
 
 class LoginComplete(Strict):
@@ -188,12 +194,14 @@ def create_api(controller, api_key):
             "optional_preflight": True,
             "cpu_download_mode": True,
             "smart_downloads": True,
+            "plugin_protocol": 1,
             "max_parallel_sessions": MAX_PARALLEL_SESSIONS,
         }
 
     @api.get("/v1/state", dependencies=auth)
     def state():
         store = controller.store
+        plugin_state = controller.plugins_list()
         return {
             "session": controller.public(),
             "sessions": controller.all_public(),
@@ -204,6 +212,9 @@ def create_api(controller, api_key):
                 for k in ("civitai_key", "huggingface_token")
             },
             "mappings": controller.mappings(),
+            "plugins": plugin_state["items"],
+            "plugin_conflicts": plugin_state["conflicts"],
+            "plugin_deploy": plugin_state["active_job"],
             "archive_pending": len(store.get("outbox.json", {})),
             "server_time": stamp(),
         }
@@ -355,5 +366,41 @@ def create_api(controller, api_key):
         if not saved:
             raise Problem("archive_missing", "Archive receipt was not found.", 404)
         return {"id": archive_id, "state": "saved_to_drive", "saved_at": saved}
+
+    @api.get("/v1/plugins", dependencies=auth)
+    def list_plugins():
+        return controller.plugins_list()
+
+    @api.post("/v1/plugins/inspect", dependencies=auth)
+    def inspect_plugin(req: PluginInspectRequest):
+        return controller.plugin_inspect(req)
+
+    @api.post("/v1/plugins/install", dependencies=auth, status_code=201)
+    def install_plugin(req: PluginInstallRequest):
+        return controller.plugin_install(req)
+
+    @api.put("/v1/plugins/{plugin_id}", dependencies=auth)
+    def toggle_plugin(plugin_id: PluginIdPath, req: PluginToggleRequest):
+        return controller.plugin_toggle(plugin_id, req.enabled)
+
+    @api.post("/v1/plugins/{plugin_id}/update", dependencies=auth)
+    def update_plugin(plugin_id: PluginIdPath):
+        return controller.plugin_update(plugin_id)
+
+    @api.delete("/v1/plugins/{plugin_id}", dependencies=auth)
+    def uninstall_plugin(plugin_id: PluginIdPath, delete_workflows: bool = False):
+        return controller.plugin_uninstall(plugin_id, delete_workflows=delete_workflows)
+
+    @api.post("/v1/plugins/{plugin_id}/deploy", dependencies=auth, status_code=202)
+    def deploy_plugin(plugin_id: PluginIdPath, req: PluginDeployRequest):
+        return controller.plugin_deploy(plugin_id, req)
+
+    @api.get("/v1/plugins/jobs/{job_id}", dependencies=auth)
+    def plugin_deploy_job(job_id: JobIdPath):
+        return controller.plugin_job(job_id)
+
+    @api.post("/v1/plugins/jobs/{job_id}/cancel", dependencies=auth)
+    def cancel_plugin_deploy_job(job_id: JobIdPath):
+        return controller.plugin_job_cancel(job_id)
 
     return api

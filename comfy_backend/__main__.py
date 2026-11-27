@@ -1,6 +1,7 @@
 import argparse
 import fcntl
 import getpass
+import ipaddress
 import logging
 import os
 import re
@@ -19,8 +20,30 @@ from .drive import Drive
 from .google import Google
 from .store import Store
 
-DEFAULT_HOST = "100.126.201.48"
+DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
+_PRIVATE_HTTP_NETWORKS = (
+    ipaddress.IPv4Network("127.0.0.0/8"),
+    ipaddress.IPv4Network("100.64.0.0/10"),  # Tailscale CGNAT
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+)
+
+
+def is_private_http_host(host: str) -> bool:
+    normalized = host.strip().lower().strip("[]")
+    if normalized == "localhost":
+        return True
+    try:
+        addr = ipaddress.ip_address(normalized)
+    except ValueError:
+        return False
+    if addr.is_loopback:
+        return True
+    return isinstance(addr, ipaddress.IPv4Address) and any(
+        addr in net for net in _PRIVATE_HTTP_NETWORKS
+    )
 
 
 def paths():
@@ -45,8 +68,11 @@ def main():
     cli.add_argument("--tls-cert", default=os.getenv("XICOLAB_TLS_CERT"))
     cli.add_argument("--tls-key", default=os.getenv("XICOLAB_TLS_KEY"))
     args = cli.parse_args()
-    if args.host not in (DEFAULT_HOST, "127.0.0.1") and not (args.tls_cert and args.tls_key):
-        cli.error("Use the control host Tailscale IP, loopback, or configure a certificate and key.")
+    if not is_private_http_host(args.host) and not (args.tls_cert and args.tls_key):
+        cli.error(
+            "Bind to loopback (127.0.0.1), a Tailscale IP (100.64.0.0/10), a private LAN IP "
+            "(10/8, 172.16/12, 192.168/16), or configure --tls-cert and --tls-key."
+        )
     store = Store(args.state)
     with (store.path / "controller.lock").open("a") as lock:
         try:
