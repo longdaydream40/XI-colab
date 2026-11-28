@@ -1,28 +1,32 @@
 package app.xicolab.studio.ui.theme
 
-import android.os.Build
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,17 +34,24 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CheckboxColors
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SliderColors
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwitchColors
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -48,23 +59,28 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
+import app.xicolab.studio.model.RequestValidators
+import app.xicolab.studio.model.SessionPhase
 import app.xicolab.studio.security.AppThemeMode
 import app.xicolab.studio.ui.i18n.AppLanguage
 import app.xicolab.studio.ui.i18n.LocalAppLanguage
@@ -107,95 +123,174 @@ data class GlassPalette(
     val cardRadius: Dp,
     val controlRadius: Dp,
     val pillRadius: Dp
-)
+) {
+    /** Strong hairline for inputs, secondary buttons, and hovered borders. */
+    val borderStrong: Color
+        get() = if (isDark) Color(0xFF2E2E34) else Color(0xFFCCC8BF)
 
+    /** Secondary neutral surface (surface-2): wells, chips, segmented tracks, notice bg. */
+    val surfaceSubtle: Color
+        get() = if (isDark) Color(0xFF18181B) else Color(0xFFEFEDE8)
+
+    /** Selected/pressed neutral surface (surface-3). */
+    val surfaceSelected: Color
+        get() = accentSoftBg
+
+    /** Brand-red soft halo for active stepper indicator. */
+    val brandSoft: Color
+        get() = if (isDark) Color(0x1FE5484D) else Color(0x14DC2626)
+
+    /** Terminal/raw log surface stays dark in both themes. */
+    val terminalBg: Color
+        get() = if (isDark) Color(0xFF070708) else Color(0xFF0C0A09)
+
+    val terminalFg: Color
+        get() = if (isDark) Color(0xFFD4D4D8) else Color(0xFFE7E5E4)
+}
+
+/** Dark · Graphite ("obsidian-luxe" wire key preserved). */
 val ObsidianLuxePalette = GlassPalette(
     mode = AppThemeMode.OBSIDIAN_LUXE,
     isDark = true,
-    bgTop = Color(0xFF070B13),
-    bgMid = Color(0xFF0E1525),
-    bgBottom = Color(0xFF090E1A),
-    orbPrimary = Color(0xFF3B82F6),
-    orbSecondary = Color(0xFFD9B26F),
-    orbTertiary = Color(0xFF6366F1),
-    glassSurfaceTop = Color(0xBD1A2439),
-    glassSurfaceBottom = Color(0xA611192A),
-    glassElevatedTop = Color(0xE0212D46),
-    glassElevatedBottom = Color(0xD4162035),
-    glassRailBg = Color(0xCC111829),
-    glassInputBg = Color(0xCC0C1220),
-    glassBorderTop = Color(0x38FFFFFF),
-    glassBorderBottom = Color(0x28D9B26F),
-    glassShadow = Color(0x55000000),
-    textPrimary = Color(0xFFF5F7FC),
-    textSecondary = Color(0xFFC2CEE3),
-    textMuted = Color(0xFF8A9AB8),
-    accentPrimary = Color(0xFFE3BC75),
-    onAccentPrimary = Color(0xFF13161E),
-    accentSecondary = Color(0xFF6BB4FF),
-    accentSoftBg = Color(0x2AE3BC75),
-    success = Color(0xFF34D399),
-    successSoft = Color(0x2434D399),
-    warning = Color(0xFFFBBF24),
-    warningSoft = Color(0x26FBBF24),
-    danger = Color(0xFFFB7185),
-    dangerSoft = Color(0x26FB7185),
-    info = Color(0xFF60A5FA),
-    infoSoft = Color(0x2460A5FA),
-    cardRadius = 18.dp,
-    controlRadius = 12.dp,
-    pillRadius = 14.dp
+    bgTop = Color(0xFF0A0A0B),
+    bgMid = Color(0xFF0A0A0B),
+    bgBottom = Color(0xFF0A0A0B),
+    orbPrimary = Color.Transparent,
+    orbSecondary = Color.Transparent,
+    orbTertiary = Color.Transparent,
+    glassSurfaceTop = Color(0xFF121214),
+    glassSurfaceBottom = Color(0xFF121214),
+    glassElevatedTop = Color(0xFF121214),
+    glassElevatedBottom = Color(0xFF18181B),
+    glassRailBg = Color(0xFF0F0F11),
+    glassInputBg = Color(0xFF18181B),
+    glassBorderTop = Color(0xFF232327),
+    glassBorderBottom = Color(0xFF232327),
+    glassShadow = Color.Transparent,
+    textPrimary = Color(0xFFEDEDEF),
+    textSecondary = Color(0xFFA1A1AA),
+    textMuted = Color(0xFF71717A),
+    accentPrimary = Color(0xFFEDEDEF),
+    onAccentPrimary = Color(0xFF0A0A0B),
+    accentSecondary = Color(0xFFE5484D),
+    accentSoftBg = Color(0xFF1F1F23),
+    success = Color(0xFF3DD68C),
+    successSoft = Color(0x1F3DD68C),
+    warning = Color(0xFFF5A524),
+    warningSoft = Color(0x1FF5A524),
+    danger = Color(0xFFFF6369),
+    dangerSoft = Color(0x1FFF6369),
+    info = Color(0xFF70B8FF),
+    infoSoft = Color(0x1F70B8FF),
+    cardRadius = 12.dp,
+    controlRadius = 6.dp,
+    pillRadius = 999.dp
 )
 
+/** Light · Paper ("peach-souffle" wire key preserved, warm paper toned-down palette). */
 val PeachSoufflePalette = GlassPalette(
     mode = AppThemeMode.PEACH_SOUFFLE,
     isDark = false,
-    bgTop = Color(0xFFFFF6FA),
-    bgMid = Color(0xFFFFF1F6),
-    bgBottom = Color(0xFFF1F7FF),
-    orbPrimary = Color(0xFFFF9EC7),
-    orbSecondary = Color(0xFFFFC796),
-    orbTertiary = Color(0xFFB5C7FF),
-    glassSurfaceTop = Color(0xD6FFFFFF),
-    glassSurfaceBottom = Color(0xB8FFF7FB),
-    glassElevatedTop = Color(0xF0FFFFFF),
-    glassElevatedBottom = Color(0xE0FFF9FC),
-    glassRailBg = Color(0xDCFFFBFD),
-    glassInputBg = Color(0xEBFFFFFF),
-    glassBorderTop = Color(0xF5FFFFFF),
-    glassBorderBottom = Color(0x70F3B8D3),
-    glassShadow = Color(0x22D66A9E),
-    textPrimary = Color(0xFF351F34),
-    textSecondary = Color(0xFF674864),
-    textMuted = Color(0xFF8D6C8A),
-    accentPrimary = Color(0xFFEA5B91),
-    onAccentPrimary = Color(0xFFFFFFFF),
-    accentSecondary = Color(0xFF8B6CF5),
-    accentSoftBg = Color(0x24EA5B91),
-    success = Color(0xFF139E7C),
-    successSoft = Color(0x20139E7C),
-    warning = Color(0xFFD97706),
-    warningSoft = Color(0x22D97706),
-    danger = Color(0xFFE11D48),
-    dangerSoft = Color(0x20E11D48),
-    info = Color(0xFF3B82F6),
-    infoSoft = Color(0x203B82F6),
-    cardRadius = 24.dp,
-    controlRadius = 16.dp,
-    pillRadius = 22.dp
+    bgTop = Color(0xFFF1F0EC),
+    bgMid = Color(0xFFF1F0EC),
+    bgBottom = Color(0xFFF1F0EC),
+    orbPrimary = Color.Transparent,
+    orbSecondary = Color.Transparent,
+    orbTertiary = Color.Transparent,
+    glassSurfaceTop = Color(0xFFFAF9F6),
+    glassSurfaceBottom = Color(0xFFFAF9F6),
+    glassElevatedTop = Color(0xFFFAF9F6),
+    glassElevatedBottom = Color(0xFFEFEDE8),
+    glassRailBg = Color(0xFFEBE9E4),
+    glassInputBg = Color(0xFFFDFCFA),
+    glassBorderTop = Color(0xFFDEDBD4),
+    glassBorderBottom = Color(0xFFDEDBD4),
+    glassShadow = Color(0x0D1C1917),
+    textPrimary = Color(0xFF1C1917),
+    textSecondary = Color(0xFF534D48),
+    textMuted = Color(0xFF6F6862),
+    accentPrimary = Color(0xFF1C1917),
+    onAccentPrimary = Color(0xFFFAFAF9),
+    accentSecondary = Color(0xFFDC2626),
+    accentSoftBg = Color(0xFFE5E3DD),
+    success = Color(0xFF15803D),
+    successSoft = Color(0x1415803D),
+    warning = Color(0xFFB45309),
+    warningSoft = Color(0x14B45309),
+    danger = Color(0xFFDC2626),
+    dangerSoft = Color(0x14DC2626),
+    info = Color(0xFF1D4ED8),
+    infoSoft = Color(0x141D4ED8),
+    cardRadius = 12.dp,
+    controlRadius = 6.dp,
+    pillRadius = 999.dp
 )
 
 val LocalGlassPalette = staticCompositionLocalOf { ObsidianLuxePalette }
 
 private val ReadableTypography = Typography(
-    headlineSmall = TextStyle(fontSize = 22.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold),
-    titleLarge = TextStyle(fontSize = 18.sp, lineHeight = 25.sp, fontWeight = FontWeight.Bold),
-    titleMedium = TextStyle(fontSize = 16.sp, lineHeight = 23.sp, fontWeight = FontWeight.SemiBold),
-    bodyLarge = TextStyle(fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Normal),
-    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Normal),
-    bodySmall = TextStyle(fontSize = 12.5.sp, lineHeight = 18.sp, fontWeight = FontWeight.Normal),
-    labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 19.sp, fontWeight = FontWeight.SemiBold),
-    labelMedium = TextStyle(fontSize = 12.5.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium)
+    headlineSmall = TextStyle(
+        fontSize = 20.sp,
+        lineHeight = 28.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.2).sp,
+        fontFeatureSettings = "tnum"
+    ),
+    titleLarge = TextStyle(
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.1).sp,
+        fontFeatureSettings = "tnum"
+    ),
+    titleMedium = TextStyle(
+        fontSize = 14.5.sp,
+        lineHeight = 20.sp,
+        fontWeight = FontWeight.SemiBold,
+        fontFeatureSettings = "tnum"
+    ),
+    titleSmall = TextStyle(
+        fontSize = 13.5.sp,
+        lineHeight = 19.sp,
+        fontWeight = FontWeight.SemiBold,
+        fontFeatureSettings = "tnum"
+    ),
+    bodyLarge = TextStyle(
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        fontWeight = FontWeight.Normal,
+        fontFeatureSettings = "tnum"
+    ),
+    bodyMedium = TextStyle(
+        fontSize = 13.sp,
+        lineHeight = 19.sp,
+        fontWeight = FontWeight.Normal,
+        fontFeatureSettings = "tnum"
+    ),
+    bodySmall = TextStyle(
+        fontSize = 12.sp,
+        lineHeight = 17.sp,
+        fontWeight = FontWeight.Normal,
+        fontFeatureSettings = "tnum"
+    ),
+    labelLarge = TextStyle(
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        fontWeight = FontWeight.Medium,
+        fontFeatureSettings = "tnum"
+    ),
+    labelMedium = TextStyle(
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        fontWeight = FontWeight.Medium,
+        fontFeatureSettings = "tnum"
+    ),
+    labelSmall = TextStyle(
+        fontSize = 11.sp,
+        lineHeight = 15.sp,
+        fontWeight = FontWeight.Medium,
+        fontFeatureSettings = "tnum"
+    )
 )
 
 @Composable
@@ -214,9 +309,12 @@ fun XIcolabGlassTheme(
             onPrimary = palette.onAccentPrimary,
             secondary = palette.accentSecondary,
             background = palette.bgTop,
-            surface = palette.glassElevatedTop,
+            surface = palette.glassSurfaceTop,
+            surfaceVariant = palette.surfaceSubtle,
+            outline = palette.glassBorderTop,
             onBackground = palette.textPrimary,
             onSurface = palette.textPrimary,
+            onSurfaceVariant = palette.textSecondary,
             error = palette.danger
         )
     } else {
@@ -225,9 +323,12 @@ fun XIcolabGlassTheme(
             onPrimary = palette.onAccentPrimary,
             secondary = palette.accentSecondary,
             background = palette.bgTop,
-            surface = palette.glassElevatedTop,
+            surface = palette.glassSurfaceTop,
+            surfaceVariant = palette.surfaceSubtle,
+            outline = palette.glassBorderTop,
             onBackground = palette.textPrimary,
             onSurface = palette.textPrimary,
+            onSurfaceVariant = palette.textSecondary,
             error = palette.danger
         )
     }
@@ -250,69 +351,13 @@ fun AmbientGlassBackdrop(
     content: @Composable () -> Unit
 ) {
     val pal = LocalGlassPalette.current
-    val transition = rememberInfiniteTransition(label = "glass_ambient")
-    val drift by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 16000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "orb_drift"
-    )
-    val bgTop by animateColorAsState(pal.bgTop, tween(450), label = "bgTop")
-    val bgMid by animateColorAsState(pal.bgMid, tween(450), label = "bgMid")
-    val bgBottom by animateColorAsState(pal.bgBottom, tween(450), label = "bgBottom")
-    val orb1 by animateColorAsState(pal.orbPrimary, tween(450), label = "orb1")
-    val orb2 by animateColorAsState(pal.orbSecondary, tween(450), label = "orb2")
-    val orb3 by animateColorAsState(pal.orbTertiary, tween(450), label = "orb3")
-
-    val blurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        Modifier.fillMaxSize().blur(64.dp)
-    } else {
-        Modifier.fillMaxSize()
-    }
+    val bgColor by animateColorAsState(pal.bgTop, tween(durationMillis = 150), label = "bgSolid")
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(bgTop, bgMid, bgBottom)))
+            .background(bgColor)
     ) {
-        Canvas(modifier = blurModifier) {
-            val w = size.width
-            val h = size.height
-            val alpha1 = if (pal.isDark) 0.28f else 0.44f
-            val alpha2 = if (pal.isDark) 0.22f else 0.42f
-            val alpha3 = if (pal.isDark) 0.22f else 0.36f
-
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(orb1.copy(alpha = alpha1), Color.Transparent),
-                    center = Offset(w * (0.14f + 0.08f * drift), h * (0.15f + 0.05f * drift)),
-                    radius = maxOf(w, h) * 0.46f
-                ),
-                radius = maxOf(w, h) * 0.46f,
-                center = Offset(w * (0.14f + 0.08f * drift), h * (0.15f + 0.05f * drift))
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(orb2.copy(alpha = alpha2), Color.Transparent),
-                    center = Offset(w * (0.86f - 0.07f * drift), h * (0.24f + 0.09f * drift)),
-                    radius = maxOf(w, h) * 0.44f
-                ),
-                radius = maxOf(w, h) * 0.44f,
-                center = Offset(w * (0.86f - 0.07f * drift), h * (0.24f + 0.09f * drift))
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(orb3.copy(alpha = alpha3), Color.Transparent),
-                    center = Offset(w * (0.50f + 0.09f * drift), h * (0.85f - 0.06f * drift)),
-                    radius = maxOf(w, h) * 0.48f
-                ),
-                radius = maxOf(w, h) * 0.48f,
-                center = Offset(w * (0.50f + 0.09f * drift), h * (0.85f - 0.06f * drift))
-            )
-        }
         content()
     }
 }
@@ -321,23 +366,28 @@ fun AmbientGlassBackdrop(
 fun GlassCard(
     modifier: Modifier = Modifier,
     elevated: Boolean = false,
-    contentPadding: PaddingValues = PaddingValues(18.dp),
+    contentPadding: PaddingValues = PaddingValues(16.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
     val pal = LocalGlassPalette.current
     val shape = RoundedCornerShape(pal.cardRadius)
-    val fillBrush = Brush.verticalGradient(
-        if (elevated) listOf(pal.glassElevatedTop, pal.glassElevatedBottom)
-        else listOf(pal.glassSurfaceTop, pal.glassSurfaceBottom)
-    )
-    val borderBrush = Brush.linearGradient(listOf(pal.glassBorderTop, pal.glassBorderBottom))
+    val shadowMod = if (!pal.isDark) {
+        Modifier.shadow(
+            elevation = 1.dp,
+            shape = shape,
+            ambientColor = pal.glassShadow,
+            spotColor = pal.glassShadow
+        )
+    } else {
+        Modifier
+    }
 
     Column(
         modifier = modifier
-            .shadow(if (elevated) 14.dp else 8.dp, shape, ambientColor = pal.glassShadow, spotColor = pal.glassShadow)
+            .then(shadowMod)
             .clip(shape)
-            .background(fillBrush)
-            .border(width = 1.dp, brush = borderBrush, shape = shape)
+            .background(pal.glassSurfaceTop)
+            .border(width = 1.dp, color = pal.glassBorderTop, shape = shape)
             .padding(contentPadding),
         content = content
     )
@@ -356,32 +406,60 @@ fun GlassSectionHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            if (icon != null) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(pal.controlRadius))
-                        .background(pal.accentSoftBg)
-                        .border(1.dp, pal.accentPrimary.copy(alpha = 0.28f), RoundedCornerShape(pal.controlRadius)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(icon, contentDescription = null, tint = pal.accentPrimary, modifier = Modifier.size(20.dp))
-                }
-                Spacer(Modifier.width(12.dp))
-            }
-            Column {
-                Text(title, style = MaterialTheme.typography.titleMedium, color = pal.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (!subtitle.isNullOrBlank()) {
-                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = pal.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = pal.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = pal.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
         if (trailing != null) {
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
             trailing()
         }
     }
+}
+
+@Composable
+fun StatusDot(
+    color: Color,
+    modifier: Modifier = Modifier,
+    pulse: Boolean = false,
+    size: Dp = 6.dp
+) {
+    val dotAlpha = if (pulse) {
+        val transition = rememberInfiniteTransition(label = "status_dot")
+        val a by transition.animateFloat(
+            initialValue = 1f,
+            targetValue = 0.45f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1000, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "dot_pulse"
+        )
+        a
+    } else {
+        1f
+    }
+    Box(
+        modifier = modifier
+            .size(size)
+            .alpha(dotAlpha)
+            .clip(CircleShape)
+            .background(color)
+    )
 }
 
 @Composable
@@ -390,22 +468,32 @@ fun GlassBadge(
     accentColor: Color,
     backgroundColor: Color,
     modifier: Modifier = Modifier,
-    dot: Boolean = false
+    dot: Boolean = false,
+    pulse: Boolean = false
 ) {
     val pal = LocalGlassPalette.current
+    val pillShape = RoundedCornerShape(pal.pillRadius)
+    val bg = if (backgroundColor == pal.glassInputBg) Color.Transparent else backgroundColor
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(pal.pillRadius))
-            .background(backgroundColor)
-            .border(1.dp, accentColor.copy(alpha = 0.35f), RoundedCornerShape(pal.pillRadius))
-            .padding(horizontal = 10.dp, vertical = 5.dp),
+            .clip(pillShape)
+            .background(bg)
+            .border(1.dp, pal.borderStrong, pillShape)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (dot) {
-            Box(Modifier.size(7.dp).clip(CircleShape).background(accentColor))
+            StatusDot(color = accentColor, pulse = pulse, size = 6.dp)
             Spacer(Modifier.width(6.dp))
         }
-        Text(text, color = accentColor, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(
+            text = text,
+            color = accentColor,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -420,22 +508,31 @@ fun GlassPrimaryButton(
     contentColor: Color? = null
 ) {
     val pal = LocalGlassPalette.current
+    val fill = containerColor ?: pal.accentPrimary
+    val fg = contentColor ?: pal.onAccentPrimary
     Button(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.height(46.dp),
+        modifier = modifier.height(40.dp),
         shape = RoundedCornerShape(pal.controlRadius),
+        elevation = ButtonDefaults.buttonElevation(
+            defaultElevation = 0.dp,
+            pressedElevation = 0.dp,
+            focusedElevation = 0.dp,
+            hoveredElevation = 0.dp,
+            disabledElevation = 0.dp
+        ),
         colors = ButtonDefaults.buttonColors(
-            containerColor = containerColor ?: pal.accentPrimary,
-            contentColor = contentColor ?: pal.onAccentPrimary,
-            disabledContainerColor = pal.textMuted.copy(alpha = 0.22f),
+            containerColor = fill,
+            contentColor = fg,
+            disabledContainerColor = pal.surfaceSelected,
             disabledContentColor = pal.textMuted
         ),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
+            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
         }
         Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
@@ -451,25 +548,57 @@ fun GlassSecondaryButton(
     tint: Color? = null
 ) {
     val pal = LocalGlassPalette.current
+    val isDanger = tint == pal.danger
     val fg = tint ?: pal.textPrimary
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.height(44.dp),
+        modifier = modifier.height(38.dp),
         shape = RoundedCornerShape(pal.controlRadius),
-        border = BorderStroke(1.dp, if (enabled) fg.copy(alpha = 0.28f) else pal.textMuted.copy(alpha = 0.18f)),
+        border = BorderStroke(1.dp, if (enabled) pal.borderStrong else pal.glassBorderTop),
         colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = pal.glassInputBg.copy(alpha = 0.65f),
+            containerColor = if (isDanger) Color.Transparent else pal.glassSurfaceTop,
             contentColor = fg,
-            disabledContentColor = pal.textMuted
+            disabledContainerColor = Color.Transparent,
+            disabledContentColor = pal.textMuted.copy(alpha = 0.55f)
         ),
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(17.dp))
+            Icon(icon, contentDescription = null, modifier = Modifier.size(15.dp))
             Spacer(Modifier.width(6.dp))
         }
         Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+fun GlassGhostButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    icon: ImageVector? = null,
+    tint: Color? = null
+) {
+    val pal = LocalGlassPalette.current
+    val fg = tint ?: pal.textSecondary
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = modifier.height(34.dp),
+        shape = RoundedCornerShape(pal.controlRadius),
+        colors = ButtonDefaults.textButtonColors(
+            contentColor = fg,
+            disabledContentColor = pal.textMuted.copy(alpha = 0.5f)
+        ),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(15.dp))
+            Spacer(Modifier.width(5.dp))
+        }
+        Text(text, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -498,25 +627,27 @@ fun GlassTextField(
         singleLine = singleLine,
         minLines = minLines,
         maxLines = maxLines,
-        label = { Text(label) },
-        placeholder = placeholder?.let { { Text(it, color = pal.textMuted) } },
-        supportingText = supportingText?.let { { Text(it, color = pal.textMuted, fontSize = 11.5.sp) } },
+        textStyle = MaterialTheme.typography.bodyMedium,
+        label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+        placeholder = placeholder?.let { { Text(it, style = MaterialTheme.typography.bodyMedium, color = pal.textMuted) } },
+        supportingText = supportingText?.let { { Text(it, style = MaterialTheme.typography.labelSmall, color = pal.textMuted) } },
         trailingIcon = trailingIcon,
         visualTransformation = visualTransformation,
         keyboardOptions = keyboardOptions,
         shape = RoundedCornerShape(pal.controlRadius),
         colors = OutlinedTextFieldDefaults.colors(
             focusedContainerColor = pal.glassInputBg,
-            unfocusedContainerColor = pal.glassInputBg.copy(alpha = 0.82f),
-            disabledContainerColor = pal.glassInputBg.copy(alpha = 0.45f),
-            focusedBorderColor = pal.accentPrimary,
-            unfocusedBorderColor = pal.glassBorderTop,
+            unfocusedContainerColor = pal.glassInputBg,
+            disabledContainerColor = pal.surfaceSubtle,
+            focusedBorderColor = pal.accentSecondary,
+            unfocusedBorderColor = pal.borderStrong,
+            disabledBorderColor = pal.glassBorderTop,
             focusedTextColor = pal.textPrimary,
             unfocusedTextColor = pal.textPrimary,
-            disabledTextColor = pal.textSecondary,
-            focusedLabelColor = pal.accentPrimary,
-            unfocusedLabelColor = pal.textSecondary,
-            cursorColor = pal.accentPrimary
+            disabledTextColor = pal.textMuted,
+            focusedLabelColor = pal.textSecondary,
+            unfocusedLabelColor = pal.textMuted,
+            cursorColor = pal.textPrimary
         )
     )
 }
@@ -529,28 +660,32 @@ fun ThemeSwitcherPill(
     compact: Boolean = false
 ) {
     val pal = LocalGlassPalette.current
-    val shape = RoundedCornerShape(pal.pillRadius)
+    val trackShape = RoundedCornerShape(pal.controlRadius)
     Surface(
         modifier = modifier,
-        shape = shape,
-        color = pal.glassInputBg.copy(alpha = 0.85f),
+        shape = trackShape,
+        color = pal.surfaceSubtle,
         border = BorderStroke(1.dp, pal.glassBorderTop)
     ) {
         Row(
-            modifier = Modifier.padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             ThemeChipItem(
                 selected = current == AppThemeMode.OBSIDIAN_LUXE,
                 label = t("深色", "Dark"),
-                icon = Icons.Rounded.AutoAwesome,
+                icon = Icons.Rounded.DarkMode,
+                compact = compact,
+                modifier = if (compact) Modifier else Modifier.weight(1f, fill = false),
                 onClick = { onSelect(AppThemeMode.OBSIDIAN_LUXE) }
             )
             ThemeChipItem(
                 selected = current == AppThemeMode.PEACH_SOUFFLE,
                 label = t("浅色", "Light"),
-                icon = Icons.Rounded.Favorite,
+                icon = Icons.Rounded.LightMode,
+                compact = compact,
+                modifier = if (compact) Modifier else Modifier.weight(1f, fill = false),
                 onClick = { onSelect(AppThemeMode.PEACH_SOUFFLE) }
             )
         }
@@ -562,29 +697,380 @@ private fun ThemeChipItem(
     selected: Boolean,
     label: String,
     icon: ImageVector,
+    compact: Boolean,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val pal = LocalGlassPalette.current
-    val chipShape = RoundedCornerShape(pal.controlRadius)
-    val bg = if (selected) pal.accentPrimary else Color.Transparent
-    val fg = if (selected) pal.onAccentPrimary else pal.textSecondary
+    val chipShape = RoundedCornerShape(4.dp)
+    val bg = when {
+        !selected -> Color.Transparent
+        pal.isDark -> pal.surfaceSelected
+        else -> pal.glassSurfaceTop
+    }
+    val fg = if (selected) pal.textPrimary else pal.textMuted
+    val shadowMod = if (selected && !pal.isDark) {
+        Modifier.shadow(1.dp, chipShape, ambientColor = pal.glassShadow, spotColor = pal.glassShadow)
+    } else {
+        Modifier
+    }
     Row(
-        modifier = Modifier
+        modifier = modifier
+            .then(shadowMod)
             .clip(chipShape)
             .background(bg)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
+        horizontalArrangement = Arrangement.Center
     ) {
-        Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(15.dp))
+        Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(13.dp))
+        Spacer(Modifier.width(4.dp))
         Text(
             text = label,
             color = fg,
             style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            fontWeight = FontWeight.Medium,
             maxLines = 1,
             softWrap = false
         )
     }
+}
+
+/**
+ * Plain mono mount tag with quiet ro/rw suffix, no border.
+ */
+@Composable
+fun QuietMountChip(mount: String, modifier: Modifier = Modifier) {
+    val pal = LocalGlassPalette.current
+    val cleaned = mount.trim()
+    val parts = cleaned.split(":", " ").filter { it.isNotBlank() }
+    val name = parts.firstOrNull().orEmpty().removeSuffix(")")
+    val explicitMode = parts.getOrNull(1)?.trim('(', ')')?.lowercase()
+    val isWritable = when (explicitMode) {
+        "rw", "write", "writable" -> true
+        "ro", "read", "readonly" -> false
+        else -> name in RequestValidators.WRITABLE_CATEGORIES
+    }
+    val suffix = if (isWritable) "rw" else "ro"
+
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(pal.surfaceSubtle)
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Text(
+            text = name,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 11.5.sp,
+            color = pal.textSecondary,
+            maxLines = 1
+        )
+        Text(
+            text = suffix,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 10.5.sp,
+            color = if (isWritable) pal.textSecondary else pal.textMuted,
+            maxLines = 1
+        )
+    }
+}
+
+/**
+ * 5-step minimal lifecycle indicator: 8dp dots + 1dp connecting line.
+ * Completed = solid textPrimary, active = brand red with soft halo, pending = hollow borderStrong.
+ */
+@Composable
+fun LifecycleStepper(phase: SessionPhase, en: Boolean, modifier: Modifier = Modifier) {
+    val pal = LocalGlassPalette.current
+    val steps = listOf(
+        if (en) "Queue" else "排队",
+        if (en) "Alloc" else "分配",
+        if (en) "Boot" else "启动",
+        if (en) "Run" else "运行中",
+        if (en) "Release" else "回收"
+    )
+    val activeIdx = when (phase) {
+        SessionPhase.IDLE -> -1
+        SessionPhase.QUEUED -> 0
+        SessionPhase.ALLOCATING -> 1
+        SessionPhase.BOOTING -> 2
+        SessionPhase.RUNNING -> 3
+        SessionPhase.STOPPING, SessionPhase.RELEASE_PENDING -> 4
+        SessionPhase.STOPPED -> 5
+        SessionPhase.FAILED -> 2
+    }
+    val isError = phase == SessionPhase.FAILED
+
+    Row(modifier = modifier.fillMaxWidth()) {
+        steps.forEachIndexed { idx, label ->
+            val done = idx < activeIdx
+            val active = idx == activeIdx
+            val dotColor = when {
+                active && isError -> pal.danger
+                active -> pal.accentSecondary
+                done -> pal.textPrimary
+                else -> Color.Transparent
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(1.dp)
+                            .background(
+                                when {
+                                    idx == 0 -> Color.Transparent
+                                    idx <= activeIdx -> pal.borderStrong
+                                    else -> pal.glassBorderTop
+                                }
+                            )
+                    )
+                    Box(
+                        modifier = Modifier.size(16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (active) {
+                            Box(
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isError) pal.dangerSoft else pal.brandSoft)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(if (done || active) dotColor else pal.glassSurfaceTop)
+                                .then(
+                                    if (!done && !active) Modifier.border(1.dp, pal.borderStrong, CircleShape)
+                                    else Modifier
+                                )
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(1.dp)
+                            .background(
+                                when {
+                                    idx == steps.lastIndex -> Color.Transparent
+                                    idx < activeIdx -> pal.borderStrong
+                                    else -> pal.glassBorderTop
+                                }
+                            )
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (active) pal.textPrimary else pal.textMuted,
+                    fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Slim 4dp monochrome slider with 14dp circular thumb, matching Web v2 Quiet Precision controls.
+ */
+@Composable
+fun MonochromeSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    valueRange: ClosedFloatingPointRange<Float>,
+    stepSize: Float = 1f,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val pal = LocalGlassPalette.current
+    val latestOnChange by rememberUpdatedState(onValueChange)
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(1f)
+    val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+    val thumbSize = 14.dp
+    val density = LocalDensity.current
+
+    fun snapFromFraction(f: Float): Float {
+        val raw = valueRange.start + f.coerceIn(0f, 1f) * span
+        val snapped = if (stepSize > 0f) {
+            ((raw - valueRange.start) / stepSize).roundToInt() * stepSize + valueRange.start
+        } else {
+            raw
+        }
+        return snapped.coerceIn(valueRange.start, valueRange.endInclusive)
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(32.dp)
+            .alpha(if (enabled) 1f else 0.45f),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        val totalWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+        val thumbPx = with(density) { thumbSize.toPx() }
+        val usablePx = (totalWidthPx - thumbPx).coerceAtLeast(1f)
+
+        val gestureMod = if (enabled) {
+            Modifier
+                .fillMaxSize()
+                .pointerInput(valueRange, stepSize, totalWidthPx) {
+                    detectTapGestures { pos ->
+                        val frac = ((pos.x - thumbPx / 2f) / usablePx).coerceIn(0f, 1f)
+                        latestOnChange(snapFromFraction(frac))
+                    }
+                }
+                .pointerInput(valueRange, stepSize, totalWidthPx) {
+                    detectHorizontalDragGestures { change, _ ->
+                        change.consume()
+                        val frac = ((change.position.x - thumbPx / 2f) / usablePx).coerceIn(0f, 1f)
+                        latestOnChange(snapFromFraction(frac))
+                    }
+                }
+        } else {
+            Modifier.fillMaxSize()
+        }
+
+        Box(modifier = gestureMod, contentAlignment = Alignment.CenterStart) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(pal.surfaceSelected)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction)
+                        .fillMaxHeight()
+                        .background(pal.textSecondary)
+                )
+            }
+            val thumbOffsetDp = with(density) { (usablePx * fraction).toDp() }
+            Box(
+                modifier = Modifier
+                    .offset(x = thumbOffsetDp)
+                    .size(thumbSize)
+                    .clip(CircleShape)
+                    .background(pal.textPrimary)
+                    .border(2.dp, pal.glassSurfaceTop, CircleShape)
+            )
+        }
+    }
+}
+
+/**
+ * Single bordered table container for rows separated by 1dp hairlines (no boxes-inside-boxes).
+ */
+@Composable
+fun MonochromeListContainer(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val pal = LocalGlassPalette.current
+    val shape = RoundedCornerShape(8.dp)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(pal.glassSurfaceTop)
+            .border(1.dp, pal.glassBorderTop, shape),
+        content = content
+    )
+}
+
+/**
+ * Quiet left-border notice strip on surface-2, avoiding loud tinted boxes.
+ */
+@Composable
+fun FlatNoticeStrip(
+    text: String,
+    toneColor: Color,
+    icon: ImageVector? = null,
+    modifier: Modifier = Modifier
+) {
+    val pal = LocalGlassPalette.current
+    val shape = RoundedCornerShape(pal.controlRadius)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min)
+            .clip(shape)
+            .background(pal.surfaceSubtle)
+            .border(1.dp, pal.glassBorderTop, shape),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .width(2.5.dp)
+                .fillMaxHeight()
+                .background(toneColor)
+        )
+        Row(
+            modifier = Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (icon != null) {
+                Icon(icon, contentDescription = null, tint = toneColor, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(8.dp))
+            }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodySmall,
+                color = pal.textSecondary
+            )
+        }
+    }
+}
+
+@Composable
+fun monochromeSwitchColors(): SwitchColors {
+    val pal = LocalGlassPalette.current
+    return SwitchDefaults.colors(
+        checkedThumbColor = pal.onAccentPrimary,
+        checkedTrackColor = pal.accentPrimary,
+        checkedBorderColor = Color.Transparent,
+        uncheckedThumbColor = pal.textSecondary,
+        uncheckedTrackColor = pal.surfaceSubtle,
+        uncheckedBorderColor = pal.borderStrong,
+        disabledCheckedThumbColor = pal.onAccentPrimary.copy(alpha = 0.5f),
+        disabledCheckedTrackColor = pal.accentPrimary.copy(alpha = 0.3f)
+    )
+}
+
+@Composable
+fun monochromeCheckboxColors(): CheckboxColors {
+    val pal = LocalGlassPalette.current
+    return CheckboxDefaults.colors(
+        checkedColor = pal.accentPrimary,
+        checkmarkColor = pal.onAccentPrimary,
+        uncheckedColor = pal.borderStrong,
+        disabledCheckedColor = pal.accentPrimary.copy(alpha = 0.35f),
+        disabledUncheckedColor = pal.glassBorderTop
+    )
+}
+
+@Composable
+fun monochromeSliderColors(): SliderColors {
+    val pal = LocalGlassPalette.current
+    return SliderDefaults.colors(
+        thumbColor = pal.textPrimary,
+        activeTrackColor = pal.textSecondary,
+        inactiveTrackColor = pal.surfaceSelected,
+        activeTickColor = Color.Transparent,
+        inactiveTickColor = Color.Transparent
+    )
 }

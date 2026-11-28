@@ -23,7 +23,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Delete
@@ -53,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,13 +60,15 @@ import androidx.compose.ui.unit.sp
 import app.xicolab.studio.model.HumanLabels
 import app.xicolab.studio.model.RequestValidators
 import app.xicolab.studio.ui.i18n.t
-import app.xicolab.studio.ui.theme.GlassBadge
 import app.xicolab.studio.ui.theme.GlassCard
+import app.xicolab.studio.ui.theme.GlassGhostButton
 import app.xicolab.studio.ui.theme.GlassPrimaryButton
 import app.xicolab.studio.ui.theme.GlassSecondaryButton
 import app.xicolab.studio.ui.theme.GlassSectionHeader
 import app.xicolab.studio.ui.theme.GlassTextField
 import app.xicolab.studio.ui.theme.LocalGlassPalette
+import app.xicolab.studio.ui.theme.MonochromeListContainer
+import app.xicolab.studio.ui.theme.StatusDot
 import app.xicolab.studio.viewmodel.ComfyUiState
 import app.xicolab.studio.viewmodel.ComfyViewModel
 
@@ -88,13 +90,13 @@ fun MappingsScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean) 
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(scroll)
-            .padding(horizontal = if (isWideLayout) 22.dp else 14.dp, vertical = 14.dp),
+            .padding(horizontal = if (isWideLayout) 24.dp else 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         if (locked) {
             val pal = LocalGlassPalette.current
             InlineNoticeBox(
-                t("当前有运行中的实例，目录配置暂时锁定。停止全部实例后即可修改。", "Folder mappings are locked while an instance is active. Stop active instances to edit."),
+                t("有运行中的实例，目录配置暂时锁定。停止全部实例后即可修改。", "Folder mappings are locked while an instance is active."),
                 pal.warning, pal.warningSoft, Icons.Rounded.Lock
             )
         }
@@ -124,7 +126,7 @@ fun MappingsScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean) 
             BundleAndChecksCard(ui, vm, locked)
             PreflightDetailCard(ui, en)
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
     }
 
     if (showAddCategoryDialog) {
@@ -158,9 +160,15 @@ fun MappingsScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean) 
         val pal = LocalGlassPalette.current
         AlertDialog(
             onDismissRequest = { showCompactDriveDialog = false; vm.setDrivePickerTarget(null) },
-            containerColor = pal.glassElevatedTop,
+            containerColor = pal.glassSurfaceTop,
             titleContentColor = pal.textPrimary,
-            title = { Text(t("选择 Google Drive 文件夹", "Pick Drive Folder"), fontWeight = FontWeight.Bold) },
+            title = {
+                Text(
+                    t("选择 Google Drive 文件夹", "Pick Drive Folder"),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
             text = {
                 Box(modifier = Modifier.heightIn(max = 420.dp)) {
                     DriveBrowserCard(ui, vm, embeddedInDialog = true) { folderId ->
@@ -173,7 +181,7 @@ fun MappingsScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean) 
             },
             confirmButton = {
                 TextButton(onClick = { showCompactDriveDialog = false; vm.setDrivePickerTarget(null) }) {
-                    Text(t("关闭", "Close"), color = pal.accentPrimary)
+                    Text(t("关闭", "Close"), color = pal.textSecondary)
                 }
             }
         )
@@ -181,17 +189,22 @@ fun MappingsScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean) 
 }
 
 @Composable
-private fun StandardPresetCard(rootId: String, onRootIdChange: (String) -> Unit, locked: Boolean, onPickFromBrowser: () -> Unit, onApply: () -> Unit) {
+private fun StandardPresetCard(
+    rootId: String,
+    onRootIdChange: (String) -> Unit,
+    locked: Boolean,
+    onPickFromBrowser: () -> Unit,
+    onApply: () -> Unit
+) {
     GlassCard {
         GlassSectionHeader(
             title = t("快捷目录模板", "Quick Folder Preset"),
-            subtitle = t("选择网盘根目录，一键配置常用模型与工作流目录。", "Pick a root folder in Google Drive to configure standard ComfyUI folders."),
-            icon = Icons.Rounded.AutoAwesome
+            subtitle = t("选择网盘根目录，一键映射标准目录", "Pick a Drive root folder to map standard folders")
         )
         Spacer(Modifier.height(12.dp))
         GlassTextField(value = rootId, onValueChange = onRootIdChange, label = t("根目录 ID", "Root Folder ID"), enabled = !locked)
         Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             GlassSecondaryButton(text = t("浏览网盘", "Browse Drive"), icon = Icons.Rounded.FolderOpen, enabled = !locked, onClick = onPickFromBrowser)
             GlassPrimaryButton(text = t("套用模板", "Apply Preset"), enabled = !locked && rootId.isNotBlank(), onClick = onApply, modifier = Modifier.weight(1f))
         }
@@ -199,57 +212,88 @@ private fun StandardPresetCard(rootId: String, onRootIdChange: (String) -> Unit,
 }
 
 @Composable
-private fun FolderMappingsListCard(ui: ComfyUiState, vm: ComfyViewModel, locked: Boolean, onAddClick: () -> Unit, onEditCategory: (String) -> Unit, onPickDriveForCategory: (String) -> Unit) {
+private fun FolderMappingsListCard(
+    ui: ComfyUiState,
+    vm: ComfyViewModel,
+    locked: Boolean,
+    onAddClick: () -> Unit,
+    onEditCategory: (String) -> Unit,
+    onPickDriveForCategory: (String) -> Unit
+) {
     val pal = LocalGlassPalette.current
     val en = ui.language.isEn
     val folders = ui.mappingsDraft.folders
 
-    GlassCard(elevated = true) {
+    GlassCard {
         GlassSectionHeader(
             title = t("云盘目录映射 (${folders.size})", "Folder Mappings (${folders.size})"),
-            subtitle = t("配置模型、工作流与输出目录。", "Map folders for models, workflows, and outputs."),
-            icon = Icons.Rounded.Folder,
+            subtitle = t("模型、工作流与输出目录", "Models, workflows, and output folders"),
             trailing = { GlassSecondaryButton(text = t("新增", "Add"), icon = Icons.Rounded.Add, enabled = !locked, onClick = onAddClick) }
         )
         Spacer(Modifier.height(12.dp))
         if (folders.isEmpty()) {
-            Text(t("暂未配置目录，请点上方套用模板或新增分类。", "No folders mapped yet. Apply a preset or add one."), style = MaterialTheme.typography.bodyMedium, color = pal.textSecondary)
+            Text(
+                t("暂未配置目录，可套用模板或手动新增。", "No folders mapped yet. Apply a preset or add one."),
+                style = MaterialTheme.typography.bodySmall,
+                color = pal.textMuted
+            )
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                folders.toSortedMap().forEach { (kind, binding) ->
+            MonochromeListContainer {
+                folders.toSortedMap().entries.forEachIndexed { idx, (kind, binding) ->
+                    if (idx > 0) HorizontalDivider(color = pal.glassBorderTop, thickness = 1.dp)
                     val resolved = ui.preflight?.folders?.get(kind)
                     val err = ui.preflight?.errors?.get(kind)
+                    val isWritable = kind in RequestValidators.WRITABLE_CATEGORIES
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(pal.controlRadius))
-                            .background(pal.glassInputBg.copy(alpha = 0.72f))
-                            .border(1.dp, when { err != null -> pal.danger.copy(alpha = 0.55f); resolved != null -> pal.success.copy(alpha = 0.4f); else -> pal.glassBorderTop.copy(alpha = 0.65f) }, RoundedCornerShape(pal.controlRadius))
                             .clickable(enabled = !locked) { onEditCategory(kind) }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(HumanLabels.categoryLabel(kind, en), style = MaterialTheme.typography.labelLarge, color = pal.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (kind in RequestValidators.WRITABLE_CATEGORIES) {
-                                    GlassBadge(t("可写", "Write"), pal.info, pal.infoSoft)
+                                if (err != null || resolved != null) {
+                                    StatusDot(color = if (err != null) pal.danger else pal.success, size = 6.dp)
                                 }
+                                Text(
+                                    text = HumanLabels.categoryLabel(kind, en),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = pal.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (isWritable) "rw" else "ro",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.5.sp,
+                                    color = if (isWritable) pal.textSecondary else pal.textMuted
+                                )
                             }
-                            Spacer(Modifier.height(3.dp))
                             Text(
-                                text = "ID: ${binding.folderId}" + if (binding.relative.isNotBlank()) " / ${binding.relative}" else "",
-                                style = MaterialTheme.typography.bodySmall, color = pal.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis
+                                text = binding.folderId + if (binding.relative.isNotBlank()) " / ${binding.relative}" else "",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.5.sp,
+                                color = pal.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            if (err != null) Text(HumanLabels.friendlyError(null, err, en), style = MaterialTheme.typography.bodySmall, color = pal.warning)
-                            else if (resolved != null) Text("${resolved.name} (${if (resolved.writable) t("可写", "Writable") else t("只读", "Read-only")})", style = MaterialTheme.typography.bodySmall, color = pal.success)
+                            if (err != null) {
+                                Text(HumanLabels.friendlyError(null, err, en), style = MaterialTheme.typography.labelSmall, color = pal.warning)
+                            } else if (resolved != null) {
+                                Text(
+                                    "${resolved.name} · ${if (resolved.writable) t("可写", "Writable") else t("只读", "Read-only")}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = pal.success
+                                )
+                            }
                         }
                         if (!locked) {
-                            IconButton(onClick = { onPickDriveForCategory(kind) }, modifier = Modifier.size(34.dp)) {
-                                Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = pal.accentPrimary, modifier = Modifier.size(19.dp))
+                            IconButton(onClick = { onPickDriveForCategory(kind) }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = pal.textSecondary, modifier = Modifier.size(17.dp))
                             }
-                            IconButton(onClick = { vm.removeFolderMapping(kind) }, modifier = Modifier.size(34.dp)) {
-                                Icon(Icons.Rounded.Delete, contentDescription = null, tint = pal.danger, modifier = Modifier.size(19.dp))
+                            IconButton(onClick = { vm.removeFolderMapping(kind) }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Rounded.Delete, contentDescription = null, tint = pal.danger, modifier = Modifier.size(17.dp))
                             }
                         }
                     }
@@ -257,7 +301,7 @@ private fun FolderMappingsListCard(ui: ComfyUiState, vm: ComfyViewModel, locked:
             }
         }
         Spacer(Modifier.height(14.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (ui.mappingsDirty) {
                 GlassSecondaryButton(text = t("还原", "Reset"), enabled = !locked && !ui.isSavingMappings, onClick = { vm.resetMappingsDraft() })
             }
@@ -288,7 +332,7 @@ private fun BundleAndChecksCard(ui: ComfyUiState, vm: ComfyViewModel, locked: Bo
     var reqModelFiles by remember(draft.requiredModels, reqModelCat) { mutableStateOf(draft.requiredModels[reqModelCat].orEmpty().joinToString("\n")) }
 
     GlassCard {
-        GlassSectionHeader(title = t("镜像包与预热清单（可选）", "Bundle & Preload (Optional)"), icon = Icons.Rounded.Tune)
+        GlassSectionHeader(title = t("镜像包与预热清单（可选）", "Bundle & Preload (Optional)"))
         Spacer(Modifier.height(12.dp))
         GlassTextField(draft.bundleSha256.orEmpty(), { vm.updateBundleDigests(it, draft.requirementsSha256.orEmpty()) }, t("镜像包 SHA-256（可选）", "Bundle SHA-256 (optional)"), enabled = !locked)
         Spacer(Modifier.height(10.dp))
@@ -301,7 +345,7 @@ private fun BundleAndChecksCard(ui: ComfyUiState, vm: ComfyViewModel, locked: Bo
             singleLine = false, minLines = 2, maxLines = 3, enabled = !locked
         )
         Spacer(Modifier.height(12.dp))
-        Text(t("启动预热模型（按分类）", "Preload Models by Category"), style = MaterialTheme.typography.labelMedium, color = pal.textSecondary)
+        Text(t("启动预热模型（按分类）", "Preload Models by Category"), style = MaterialTheme.typography.labelSmall, color = pal.textMuted)
         Spacer(Modifier.height(6.dp))
         val modelCats = remember(draft.folders.keys, ui.capabilities.modelCategories) {
             (draft.folders.keys.filter { it in ui.capabilities.modelCategories } + listOf("loras", "diffusion_models", "text_encoders", "vae", "upscale_models")).distinct()
@@ -310,11 +354,19 @@ private fun BundleAndChecksCard(ui: ComfyUiState, vm: ComfyViewModel, locked: Bo
             modelCats.forEach { cat ->
                 val count = draft.requiredModels[cat]?.size ?: 0
                 val selected = cat == reqModelCat
+                val chipShape = RoundedCornerShape(4.dp)
                 Text(
                     text = if (count > 0) "$cat ($count)" else cat,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (selected) pal.onAccentPrimary else pal.textSecondary,
-                    modifier = Modifier.clip(RoundedCornerShape(pal.pillRadius)).background(if (selected) pal.accentPrimary else pal.glassInputBg).clickable { reqModelCat = cat }.padding(horizontal = 10.dp, vertical = 6.dp)
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.5.sp,
+                    color = if (selected) pal.textPrimary else pal.textSecondary,
+                    fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                    modifier = Modifier
+                        .clip(chipShape)
+                        .background(if (selected) pal.surfaceSelected else pal.surfaceSubtle)
+                        .then(if (selected) Modifier.border(1.dp, pal.borderStrong, chipShape) else Modifier)
+                        .clickable { reqModelCat = cat }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }
         }
@@ -329,38 +381,60 @@ private fun BundleAndChecksCard(ui: ComfyUiState, vm: ComfyViewModel, locked: Bo
 }
 
 @Composable
-private fun DriveBrowserCard(ui: ComfyUiState, vm: ComfyViewModel, embeddedInDialog: Boolean = false, onSelectFolder: (String) -> Unit) {
+private fun DriveBrowserCard(
+    ui: ComfyUiState,
+    vm: ComfyViewModel,
+    embeddedInDialog: Boolean = false,
+    onSelectFolder: (String) -> Unit
+) {
     val pal = LocalGlassPalette.current
     val content: @Composable () -> Unit = {
         if (!embeddedInDialog) {
             GlassSectionHeader(
                 title = t("Google Drive 浏览器", "Google Drive Browser"),
                 subtitle = t("浏览并点选需要绑定的文件夹", "Browse and pick folders to map"),
-                icon = Icons.Rounded.FolderOpen,
                 trailing = {
-                    GlassSecondaryButton(text = t("刷新", "Refresh"), icon = Icons.Rounded.Refresh, onClick = {
-                        val current = ui.driveStack.lastOrNull()?.id ?: "root"
-                        vm.browseDriveFolder(current, resetStack = current == "root")
-                    })
+                    GlassGhostButton(
+                        text = t("刷新", "Refresh"),
+                        icon = Icons.Rounded.Refresh,
+                        onClick = {
+                            val current = ui.driveStack.lastOrNull()?.id ?: "root"
+                            vm.browseDriveFolder(current, resetStack = current == "root")
+                        }
+                    )
                 }
             )
             Spacer(Modifier.height(10.dp))
         }
-        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             ui.driveStack.forEachIndexed { idx, crumb ->
-                if (idx > 0) Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = pal.textMuted, modifier = Modifier.size(16.dp))
+                if (idx > 0) {
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = pal.textMuted, modifier = Modifier.size(15.dp))
+                }
+                val isLast = idx == ui.driveStack.lastIndex
                 Text(
                     crumb.name,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = if (idx == ui.driveStack.lastIndex) pal.accentPrimary else pal.textSecondary,
-                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { vm.navigateDriveBreadcrumb(idx) }.padding(horizontal = 6.dp, vertical = 4.dp)
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isLast) pal.textPrimary else pal.textMuted,
+                    fontWeight = if (isLast) FontWeight.Medium else FontWeight.Normal,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable { vm.navigateDriveBreadcrumb(idx) }
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
                 )
             }
         }
         val currentFolder = ui.driveStack.lastOrNull()
         if (currentFolder != null && currentFolder.id != "root") {
             Spacer(Modifier.height(6.dp))
-            GlassPrimaryButton(text = t("选用当前目录「${currentFolder.name}」", "Select '${currentFolder.name}'"), onClick = { onSelectFolder(currentFolder.id) }, modifier = Modifier.fillMaxWidth())
+            GlassPrimaryButton(
+                text = t("选用当前目录「${currentFolder.name}」", "Select '${currentFolder.name}'"),
+                onClick = { onSelectFolder(currentFolder.id) },
+                modifier = Modifier.fillMaxWidth()
+            )
         }
         Spacer(Modifier.height(10.dp))
         if (ui.driveError != null) {
@@ -369,40 +443,54 @@ private fun DriveBrowserCard(ui: ComfyUiState, vm: ComfyViewModel, embeddedInDia
         }
         if (ui.isLoadingDrive && ui.driveItems.isEmpty()) {
             Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = pal.accentPrimary, modifier = Modifier.size(28.dp))
+                CircularProgressIndicator(color = pal.textPrimary, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
             }
         } else if (ui.driveItems.isEmpty()) {
             Text(
                 if (ui.snapshot.google.drive == null) t("请先在设置页完成 Google Drive 授权。", "Authorize Google Drive in Settings first.")
                 else t("此目录下没有子文件夹。", "No subfolders here."),
-                style = MaterialTheme.typography.bodySmall, color = pal.textMuted
+                style = MaterialTheme.typography.bodySmall,
+                color = pal.textMuted
             )
         } else {
-            Column(modifier = if (embeddedInDialog) Modifier.verticalScroll(rememberScrollState()) else Modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                ui.driveItems.forEach { item ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(pal.controlRadius))
-                            .background(pal.glassInputBg.copy(alpha = 0.72f))
-                            .border(1.dp, pal.glassBorderTop.copy(alpha = 0.6f), RoundedCornerShape(pal.controlRadius))
-                            .clickable { vm.browseDriveFolder(item.id, folderName = item.name) }
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Rounded.Folder, contentDescription = null, tint = pal.accentPrimary, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(item.name, style = MaterialTheme.typography.bodyMedium, color = pal.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(if (item.writable) t("可写", "Writable") else t("只读", "Read-only"), style = MaterialTheme.typography.bodySmall, color = if (item.writable) pal.success else pal.textMuted, fontSize = 11.5.sp)
-                        }
-                        TextButton(onClick = { onSelectFolder(item.id) }) {
-                            Text(t("选择", "Select"), color = pal.accentPrimary, fontWeight = FontWeight.Bold)
+            Column(
+                modifier = if (embeddedInDialog) Modifier.verticalScroll(rememberScrollState()) else Modifier,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                MonochromeListContainer {
+                    ui.driveItems.forEachIndexed { idx, item ->
+                        if (idx > 0) HorizontalDivider(color = pal.glassBorderTop, thickness = 1.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { vm.browseDriveFolder(item.id, folderName = item.name) }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Folder, contentDescription = null, tint = pal.textSecondary, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(item.name, style = MaterialTheme.typography.bodyMedium, color = pal.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    text = if (item.writable) "rw" else "ro",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    color = if (item.writable) pal.textSecondary else pal.textMuted
+                                )
+                            }
+                            TextButton(onClick = { onSelectFolder(item.id) }) {
+                                Text(t("选择", "Select"), style = MaterialTheme.typography.labelMedium, color = pal.textPrimary)
+                            }
                         }
                     }
                 }
                 if (ui.driveNextPage != null) {
-                    GlassSecondaryButton(text = if (ui.isLoadingDrive) "…" else t("加载更多", "Load More"), enabled = !ui.isLoadingDrive, onClick = { vm.loadMoreDriveFolders() }, modifier = Modifier.fillMaxWidth())
+                    GlassSecondaryButton(
+                        text = if (ui.isLoadingDrive) "…" else t("加载更多", "Load More"),
+                        enabled = !ui.isLoadingDrive,
+                        onClick = { vm.loadMoreDriveFolders() },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }
@@ -415,10 +503,14 @@ private fun PreflightDetailCard(ui: ComfyUiState, en: Boolean) {
     val pal = LocalGlassPalette.current
     val preflight = ui.preflight
     GlassCard {
-        GlassSectionHeader(title = t("目录检查结果", "Check Result"), icon = Icons.Rounded.CheckCircle)
+        GlassSectionHeader(title = t("目录检查结果", "Check Result"))
         Spacer(Modifier.height(12.dp))
         if (preflight == null) {
-            Text(t("点击「检查」可验证各目录权限是否正常。", "Tap Check to verify your Drive folders and permissions."), style = MaterialTheme.typography.bodyMedium, color = pal.textSecondary)
+            Text(
+                t("点击「检查」验证目录权限。", "Tap Check to verify Drive folders and permissions."),
+                style = MaterialTheme.typography.bodySmall,
+                color = pal.textMuted
+            )
         } else {
             val remaining = ui.preflightRemainingSec
             if (preflight.ok) {
@@ -435,17 +527,36 @@ private fun PreflightDetailCard(ui: ComfyUiState, en: Boolean) {
             if (preflight.errors.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    preflight.errors.forEach { (k, msg) -> Text("• [$k] ${HumanLabels.friendlyError(null, msg, en)}", style = MaterialTheme.typography.bodySmall, color = pal.warning) }
+                    preflight.errors.forEach { (k, msg) ->
+                        Text("· [$k] ${HumanLabels.friendlyError(null, msg, en)}", style = MaterialTheme.typography.bodySmall, color = pal.warning)
+                    }
                 }
             }
             if (preflight.folders.isNotEmpty()) {
                 Spacer(Modifier.height(10.dp))
-                HorizontalDivider(color = pal.glassBorderTop.copy(alpha = 0.5f))
-                Spacer(Modifier.height(8.dp))
-                preflight.folders.forEach { (k, f) ->
-                    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("$k -> ${f.name}", style = MaterialTheme.typography.bodySmall, color = pal.textPrimary, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(if (f.writable) t("可写", "Writable") else t("只读", "Read-only"), style = MaterialTheme.typography.labelMedium, color = if (f.writable) pal.success else pal.textMuted)
+                MonochromeListContainer {
+                    preflight.folders.entries.forEachIndexed { idx, (k, f) ->
+                        if (idx > 0) HorizontalDivider(color = pal.glassBorderTop, thickness = 1.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(k, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, color = pal.textSecondary)
+                                Text(f.name, style = MaterialTheme.typography.bodySmall, color = pal.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Text(
+                                text = if (f.writable) "rw" else "ro",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                color = if (f.writable) pal.success else pal.textMuted
+                            )
+                        }
                     }
                 }
             }
@@ -472,9 +583,15 @@ private fun EditCategoryMappingDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = pal.glassElevatedTop,
+        containerColor = pal.glassSurfaceTop,
         titleContentColor = pal.textPrimary,
-        title = { Text(if (lockCategory) t("编辑：$category", "Edit: $category") else t("新增目录映射", "Add Folder Mapping"), fontWeight = FontWeight.Bold) },
+        title = {
+            Text(
+                if (lockCategory) t("编辑：$category", "Edit: $category") else t("新增目录映射", "Add Folder Mapping"),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (!lockCategory) {

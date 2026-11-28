@@ -30,7 +30,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Brush
@@ -61,8 +60,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.xicolab.studio.model.HumanLabels
 import app.xicolab.studio.model.SessionPhase
@@ -99,25 +100,25 @@ fun WorkbenchScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean)
             modifier = Modifier.fillMaxSize().padding(if (isWideLayout) 28.dp else 16.dp),
             contentAlignment = Alignment.Center
         ) {
-            GlassCard(elevated = true, modifier = Modifier.fillMaxWidth(if (isWideLayout) 0.62f else 1f)) {
+            GlassCard(modifier = Modifier.fillMaxWidth(if (isWideLayout) 0.56f else 1f)) {
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.Rounded.Brush, contentDescription = null, tint = pal.accentPrimary, modifier = Modifier.size(44.dp))
+                    Icon(Icons.Rounded.Brush, contentDescription = null, tint = pal.textMuted, modifier = Modifier.size(34.dp))
                     Text(t("画布尚未就绪", "Canvas Not Ready"), style = MaterialTheme.typography.titleLarge, color = pal.textPrimary)
                     Text(
                         text = if (session.isCpuDownloadOnly) {
-                            t("当前选中的是 CPU 无卡下载实例（无 ComfyUI 画布）。请切换到 GPU 实例或在实例页启动 GPU。", "The selected instance is in CPU Download Mode. Switch to or launch a GPU instance to use Canvas.")
+                            t("当前为 CPU 无卡下载实例，请切换到 GPU 实例使用画布。", "Selected instance is in CPU mode. Switch to a GPU instance for Canvas.")
                         } else {
                             t("当前状态：${session.phase.label(false)} · ${HumanLabels.detailLabel(session.detail, false)}", "Status: ${session.phase.label(true)} · ${HumanLabels.detailLabel(session.detail, true)}")
                         },
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = pal.textSecondary
                     )
                     Spacer(Modifier.height(4.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         GlassPrimaryButton(text = t("前往实例页", "Go to Instances"), onClick = { vm.selectDestination(AppDestination.DASHBOARD) })
                         GlassSecondaryButton(text = t("刷新", "Refresh"), icon = Icons.Rounded.Refresh, onClick = { vm.refreshStateOnce(silent = false) })
                     }
@@ -129,7 +130,7 @@ fun WorkbenchScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean)
 
     val workbench = ui.workbench
     val fullscreen = ui.workbenchFullscreen
-    val outerPadH = if (fullscreen) 0.dp else if (isWideLayout) 16.dp else 10.dp
+    val outerPadH = if (fullscreen) 0.dp else if (isWideLayout) 16.dp else 12.dp
     val outerPadV = if (fullscreen) 0.dp else 10.dp
 
     Column(
@@ -137,32 +138,42 @@ fun WorkbenchScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean)
         verticalArrangement = Arrangement.spacedBy(if (fullscreen) 0.dp else 8.dp)
     ) {
         if (!fullscreen) {
-            GlassCard(elevated = true, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+            GlassCard(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        GlassBadge(session.displayGpuLabel(en), pal.success, pal.successSoft, dot = true)
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        GlassBadge(session.displayGpuLabel(en), pal.success, pal.successSoft, dot = true, pulse = true)
                         if (workbench != null) {
                             Text(
                                 text = if (maskUrl) "https://••••••.trycloudflare.com" else workbench.url.toString(),
-                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.5.sp,
                                 color = pal.textSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
-                            IconButton(onClick = { maskUrl = !maskUrl }, modifier = Modifier.size(32.dp)) {
-                                Icon(if (maskUrl) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff, contentDescription = null, tint = pal.textSecondary, modifier = Modifier.size(18.dp))
+                            IconButton(onClick = { maskUrl = !maskUrl }, modifier = Modifier.size(30.dp)) {
+                                Icon(
+                                    if (maskUrl) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                                    contentDescription = null,
+                                    tint = pal.textMuted,
+                                    modifier = Modifier.size(16.dp)
+                                )
                             }
                         }
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        IconButton(onClick = { webViewRef?.reload() ?: vm.loadWorkbench() }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = t("刷新", "Reload"), tint = pal.textPrimary, modifier = Modifier.size(20.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        IconButton(onClick = { webViewRef?.reload() ?: vm.loadWorkbench() }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = t("刷新", "Reload"), tint = pal.textSecondary, modifier = Modifier.size(18.dp))
                         }
                         if (workbench != null) {
                             IconButton(
@@ -170,25 +181,25 @@ fun WorkbenchScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean)
                                     copyWorkbenchPassword(context, workbench)
                                     vm.showToast(if (en) "Password copied (user: ${workbench.username})" else "已复制密码（账号：${workbench.username}）")
                                 },
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier.size(34.dp)
                             ) {
-                                Icon(Icons.Rounded.ContentCopy, contentDescription = t("复制密码", "Copy Password"), tint = pal.textPrimary, modifier = Modifier.size(19.dp))
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = t("复制密码", "Copy Password"), tint = pal.textSecondary, modifier = Modifier.size(17.dp))
                             }
                             IconButton(
                                 onClick = {
                                     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(workbench.url.toString()))
                                     runCatching { context.startActivity(intent) }
                                 },
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier.size(34.dp)
                             ) {
-                                Icon(Icons.Rounded.OpenInBrowser, contentDescription = t("浏览器打开", "Open in Browser"), tint = pal.textPrimary, modifier = Modifier.size(20.dp))
+                                Icon(Icons.Rounded.OpenInBrowser, contentDescription = t("浏览器打开", "Open in Browser"), tint = pal.textSecondary, modifier = Modifier.size(18.dp))
                             }
                         }
-                        IconButton(onClick = { vm.setWorkbenchFullscreen(true) }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Rounded.Fullscreen, contentDescription = t("全屏", "Fullscreen"), tint = pal.accentPrimary, modifier = Modifier.size(21.dp))
+                        IconButton(onClick = { vm.setWorkbenchFullscreen(true) }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.Fullscreen, contentDescription = t("全屏", "Fullscreen"), tint = pal.textPrimary, modifier = Modifier.size(19.dp))
                         }
-                        IconButton(onClick = { vm.stopSession() }, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Rounded.Stop, contentDescription = t("停止", "Stop"), tint = pal.danger, modifier = Modifier.size(20.dp))
+                        IconButton(onClick = { vm.stopSession() }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Rounded.Stop, contentDescription = t("停止", "Stop"), tint = pal.danger, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
@@ -200,21 +211,21 @@ fun WorkbenchScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean)
             modifier = Modifier
                 .fillMaxSize()
                 .clip(frameShape)
-                .background(pal.glassElevatedBottom)
+                .background(pal.glassSurfaceTop)
                 .then(if (fullscreen) Modifier else Modifier.border(1.dp, pal.glassBorderTop, frameShape)),
             contentAlignment = Alignment.Center
         ) {
             when {
                 ui.isLoadingWorkbench -> {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        CircularProgressIndicator(color = pal.accentPrimary)
-                        Text(t("正在连接 ComfyUI 画布…", "Connecting to ComfyUI canvas..."), style = MaterialTheme.typography.bodyMedium, color = pal.textSecondary)
+                        CircularProgressIndicator(color = pal.textPrimary, strokeWidth = 2.dp, modifier = Modifier.size(26.dp))
+                        Text(t("正在连接 ComfyUI 画布…", "Connecting to ComfyUI canvas..."), style = MaterialTheme.typography.bodySmall, color = pal.textSecondary)
                     }
                 }
                 workbench == null -> {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Icon(Icons.Rounded.Shield, contentDescription = null, tint = pal.warning, modifier = Modifier.size(36.dp))
-                        Text(ui.workbenchError ?: t("未能加载画布", "Failed to load canvas"), color = pal.textPrimary)
+                        Icon(Icons.Rounded.Shield, contentDescription = null, tint = pal.warning, modifier = Modifier.size(30.dp))
+                        Text(ui.workbenchError ?: t("未能加载画布", "Failed to load canvas"), style = MaterialTheme.typography.bodyMedium, color = pal.textPrimary)
                         GlassPrimaryButton(text = t("重试", "Retry"), onClick = { vm.loadWorkbench() })
                     }
                 }
@@ -226,26 +237,30 @@ fun WorkbenchScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean)
                     )
                     if (pageProgress < 100) {
                         Box(modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)) {
-                            GlassBadge(t("画布加载中 $pageProgress%", "Loading $pageProgress%"), pal.accentPrimary, pal.glassElevatedTop)
+                            GlassBadge(
+                                text = t("加载中 $pageProgress%", "Loading $pageProgress%"),
+                                accentColor = pal.textSecondary,
+                                backgroundColor = pal.glassSurfaceTop
+                            )
                         }
                     }
                     if (fullscreen) {
                         Surface(
-                            shape = CircleShape,
-                            color = pal.glassElevatedTop.copy(alpha = 0.88f),
-                            shadowElevation = 8.dp,
-                            border = BorderStroke(1.dp, pal.glassBorderTop),
+                            shape = RoundedCornerShape(pal.pillRadius),
+                            color = pal.glassSurfaceTop,
+                            shadowElevation = 6.dp,
+                            border = BorderStroke(1.dp, pal.borderStrong),
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
                                 .padding(12.dp)
                                 .clickable { vm.setWorkbenchFullscreen(false) }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(Icons.Rounded.FullscreenExit, contentDescription = null, tint = pal.accentPrimary, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.FullscreenExit, contentDescription = null, tint = pal.textPrimary, modifier = Modifier.size(16.dp))
                                 Text(t("退出全屏", "Exit Fullscreen"), style = MaterialTheme.typography.labelMedium, color = pal.textPrimary)
                             }
                         }

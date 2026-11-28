@@ -6,27 +6,29 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudDownload
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -39,11 +41,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.xicolab.studio.model.DownloadLinkParser
 import app.xicolab.studio.model.DownloadTaskState
 import app.xicolab.studio.model.HumanLabels
@@ -57,6 +61,8 @@ import app.xicolab.studio.ui.theme.GlassSecondaryButton
 import app.xicolab.studio.ui.theme.GlassSectionHeader
 import app.xicolab.studio.ui.theme.GlassTextField
 import app.xicolab.studio.ui.theme.LocalGlassPalette
+import app.xicolab.studio.ui.theme.MonochromeListContainer
+import app.xicolab.studio.ui.theme.StatusDot
 import app.xicolab.studio.viewmodel.AppDestination
 import app.xicolab.studio.viewmodel.ComfyUiState
 import app.xicolab.studio.viewmodel.ComfyViewModel
@@ -88,13 +94,13 @@ fun DownloadsScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean)
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(scroll)
-            .padding(horizontal = if (isWideLayout) 22.dp else 14.dp, vertical = 14.dp),
+            .padding(horizontal = if (isWideLayout) 24.dp else 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         if (!isRunning) {
             val pal = LocalGlassPalette.current
             InlineNoticeBox(
-                text = t("请先启动一台运行中的实例（推荐在实例页选「CPU 无卡下载模式」省算力高速下模型）。", "Start an instance first (CPU Download Mode is recommended for low-cost fast downloads)."),
+                text = t("请先启动一台运行中的实例（推荐 CPU 无卡下载模式以降低算力消耗）。", "Start an instance first. CPU Download Mode is recommended for lower compute cost."),
                 color = pal.info,
                 bg = pal.infoSoft,
                 icon = Icons.Rounded.CloudDownload
@@ -106,18 +112,17 @@ fun DownloadsScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean)
             var targetExpanded by remember { mutableStateOf(false) }
             var formatExpanded by remember { mutableStateOf(false) }
 
-            GlassCard(elevated = true) {
+            GlassCard {
                 GlassSectionHeader(
-                    title = t("一键下载模型到网盘", "Download Models to Drive"),
-                    subtitle = t("直接粘贴 Civitai 页面链接 / 下载链接、Hugging Face 链接或 HTTPS 直链，自动识别来源并直写 Google Drive。", "Paste any Civitai, Hugging Face, or direct HTTPS model link. Your runtime downloads and verifies it straight to Drive."),
-                    icon = Icons.Rounded.Download
+                    title = t("下载模型到网盘", "Download Models to Drive"),
+                    subtitle = t("粘贴 Civitai、Hugging Face 或 HTTPS 链接直写网盘", "Paste Civitai, Hugging Face, or direct HTTPS links to Drive")
                 )
                 Spacer(Modifier.height(14.dp))
 
                 GlassTextField(
                     value = urlInput,
                     onValueChange = { urlInput = it },
-                    label = t("粘贴模型链接（Civitai / Hugging Face / HTTPS）", "Paste Model Link (Civitai, Hugging Face, HTTPS)"),
+                    label = t("模型链接（Civitai / Hugging Face / HTTPS）", "Model Link (Civitai, Hugging Face, HTTPS)"),
                     placeholder = "https://civitai.com/models/...  or  https://huggingface.co/..."
                 )
 
@@ -131,39 +136,44 @@ fun DownloadsScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean)
                     )
                 }
 
-                // Inline quick Civitai API Key helper when needed
                 if (parsed.needsCivitaiKey && !ui.snapshot.secretsConfigured.civitaiKey) {
                     Spacer(Modifier.height(10.dp))
-                    Column(
+                    val noticeShape = RoundedCornerShape(pal.controlRadius)
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(pal.controlRadius))
-                            .background(pal.warningSoft)
-                            .border(1.dp, pal.warning.copy(alpha = 0.4f), RoundedCornerShape(pal.controlRadius))
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .height(IntrinsicSize.Min)
+                            .clip(noticeShape)
+                            .background(pal.surfaceSubtle)
+                            .border(1.dp, pal.glassBorderTop, noticeShape)
                     ) {
-                        Text(
-                            t("下载 Civitai 模型需要先保存 API Key（在 civitai.com/user/account → API Keys 生成）", "Civitai downloads require an API Key (civitai.com/user/account → API Keys)"),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = pal.textPrimary
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            GlassTextField(
-                                value = quickCivitaiKey,
-                                onValueChange = { quickCivitaiKey = it },
-                                label = "Civitai API Key",
-                                visualTransformation = PasswordVisualTransformation(),
-                                modifier = Modifier.weight(1f)
+                        Box(modifier = Modifier.width(2.5.dp).fillMaxHeight().background(pal.warning))
+                        Column(
+                            modifier = Modifier.weight(1f).padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                t("下载 Civitai 模型需先保存 API Key（civitai.com/user/account 的 API Keys）", "Civitai downloads require an API Key (civitai.com/user/account, API Keys)"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = pal.textSecondary
                             )
-                            GlassPrimaryButton(
-                                text = t("保存", "Save"),
-                                enabled = quickCivitaiKey.isNotBlank() && !ui.isSavingSecrets,
-                                onClick = {
-                                    vm.saveSecret(civitaiKey = quickCivitaiKey.trim())
-                                    quickCivitaiKey = ""
-                                }
-                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                GlassTextField(
+                                    value = quickCivitaiKey,
+                                    onValueChange = { quickCivitaiKey = it },
+                                    label = "Civitai API Key",
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                GlassPrimaryButton(
+                                    text = t("保存", "Save"),
+                                    enabled = quickCivitaiKey.isNotBlank() && !ui.isSavingSecrets,
+                                    onClick = {
+                                        vm.saveSecret(civitaiKey = quickCivitaiKey.trim())
+                                        quickCivitaiKey = ""
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -198,16 +208,18 @@ fun DownloadsScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean)
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(t("高级选项（自定义文件名 / 格式 / 校验）", "Advanced Options (Filename / Format / SHA-256)"), style = MaterialTheme.typography.labelMedium, color = pal.textSecondary)
-                    Icon(if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, contentDescription = null, tint = pal.textSecondary)
+                    Text(t("高级选项（文件名 / 格式 / SHA-256）", "Advanced Options (Filename / Format / SHA-256)"), style = MaterialTheme.typography.labelMedium, color = pal.textSecondary)
+                    Icon(if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, contentDescription = null, tint = pal.textMuted, modifier = Modifier.size(18.dp))
                 }
 
                 if (showAdvanced) {
+                    val advShape = RoundedCornerShape(8.dp)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(pal.controlRadius))
-                            .background(pal.glassInputBg.copy(alpha = 0.65f))
+                            .clip(advShape)
+                            .background(pal.surfaceSubtle)
+                            .border(1.dp, pal.glassBorderTop, advShape)
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -252,13 +264,13 @@ fun DownloadsScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean)
                     InlineNoticeBox(ui.downloadError, pal.danger, pal.dangerSoft, Icons.Rounded.Error)
                 }
 
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(14.dp))
                 GlassPrimaryButton(
                     text = when {
                         ui.isSubmittingDownload -> t("提交中…", "Submitting...")
                         hasActiveTransfer -> t("当前实例正在下载中…", "Download in progress...")
                         !isRunning -> t("请先启动实例", "Start an instance first")
-                        else -> t("一键下载到网盘 (${session.gpu ?: "实例"})", "Download to Drive (${session.gpu ?: "Instance"})")
+                        else -> t("下载到网盘 (${session.gpu ?: "实例"})", "Download to Drive (${session.gpu ?: "Instance"})")
                     },
                     icon = Icons.Rounded.CloudDownload,
                     enabled = isRunning && !hasActiveTransfer && !ui.isSubmittingDownload && parsed.isValid,
@@ -290,7 +302,7 @@ fun DownloadsScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean)
             formCard()
             rightPane()
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
     }
 }
 
@@ -301,22 +313,32 @@ private fun SecretsReadinessMiniCard(ui: ComfyUiState, onGoSettings: () -> Unit)
     GlassCard {
         GlassSectionHeader(
             title = t("下载站点密钥", "Site Credentials"),
-            icon = Icons.Rounded.Key,
             trailing = { GlassSecondaryButton(text = t("管理密钥", "Manage"), onClick = onGoSettings) }
         )
         Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            GlassBadge(
-                text = if (secrets.civitaiKey) t("Civitai：已配置", "Civitai: Ready") else t("Civitai：未配置", "Civitai: Not set"),
-                accentColor = if (secrets.civitaiKey) pal.success else pal.textMuted,
-                backgroundColor = if (secrets.civitaiKey) pal.successSoft else pal.glassInputBg,
-                dot = true
-            )
-            GlassBadge(
-                text = if (secrets.huggingfaceToken) t("HF：已配置", "HF: Ready") else t("HF：未配置", "HF: Not set"),
-                accentColor = if (secrets.huggingfaceToken) pal.success else pal.textMuted,
-                backgroundColor = if (secrets.huggingfaceToken) pal.successSoft else pal.glassInputBg,
-                dot = true
+        MonochromeListContainer {
+            CredentialStatusRow("Civitai API Key", secrets.civitaiKey)
+            HorizontalDivider(color = pal.glassBorderTop, thickness = 1.dp)
+            CredentialStatusRow("Hugging Face Token", secrets.huggingfaceToken)
+        }
+    }
+}
+
+@Composable
+private fun CredentialStatusRow(label: String, configured: Boolean) {
+    val pal = LocalGlassPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = pal.textPrimary)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            StatusDot(color = if (configured) pal.success else pal.textMuted, size = 6.dp)
+            Text(
+                text = if (configured) t("已配置", "Ready") else t("未配置", "Not set"),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (configured) pal.success else pal.textMuted
             )
         }
     }
@@ -326,49 +348,71 @@ private fun SecretsReadinessMiniCard(ui: ComfyUiState, onGoSettings: () -> Unit)
 private fun TransferQueueCard(tasks: List<DownloadTaskState>, en: Boolean) {
     val pal = LocalGlassPalette.current
     GlassCard {
-        GlassSectionHeader(
-            title = t("当前实例下载进度 (${tasks.size})", "Download Progress (${tasks.size})"),
-            icon = Icons.Rounded.CloudDownload
-        )
+        GlassSectionHeader(title = t("当前实例下载进度 (${tasks.size})", "Download Progress (${tasks.size})"))
         Spacer(Modifier.height(12.dp))
         if (tasks.isEmpty()) {
-            Text(t("当前实例暂无下载任务", "No downloads on this instance yet."), style = MaterialTheme.typography.bodyMedium, color = pal.textSecondary)
+            Text(t("当前实例暂无下载任务", "No downloads on this instance yet."), style = MaterialTheme.typography.bodySmall, color = pal.textMuted)
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                tasks.forEach { task ->
+            MonochromeListContainer {
+                tasks.forEachIndexed { idx, task ->
+                    if (idx > 0) HorizontalDivider(color = pal.glassBorderTop, thickness = 1.dp)
                     val (badgeColor, badgeSoft, label) = when (task.state) {
                         "succeeded" -> Triple(pal.success, pal.successSoft, t("已完成", "Completed"))
                         "failed" -> Triple(pal.danger, pal.dangerSoft, t("未完成", "Failed"))
                         else -> Triple(pal.info, pal.infoSoft, t("下载中", "Downloading"))
                     }
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(pal.controlRadius))
-                            .background(pal.glassInputBg.copy(alpha = 0.72f))
-                            .border(1.dp, badgeColor.copy(alpha = 0.32f), RoundedCornerShape(pal.controlRadius))
-                            .padding(12.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text(task.filename ?: "#${task.id.take(10)}", style = MaterialTheme.typography.labelLarge, color = pal.textPrimary, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            GlassBadge(label, badgeColor, badgeSoft, dot = task.isRunning)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = task.filename ?: "#${task.id.take(10)}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = pal.textPrimary,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            GlassBadge(label, badgeColor, badgeSoft, dot = true, pulse = task.isRunning)
                         }
                         val bytesLine = buildString {
                             append(HumanLabels.formatBytes(task.bytes))
                             task.totalBytes?.takeIf { it > 0 }?.let { total -> append(" / ").append(HumanLabels.formatBytes(total)) }
                         }
-                        Text(bytesLine, style = MaterialTheme.typography.bodySmall, color = pal.textSecondary)
+                        Text(bytesLine, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, color = pal.textSecondary)
                         if (task.isRunning) {
                             val frac = task.progressFraction
                             if (frac != null) {
-                                LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(99.dp)), color = pal.accentPrimary, trackColor = pal.glassSurfaceBottom)
+                                LinearProgressIndicator(
+                                    progress = { frac },
+                                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(99.dp)),
+                                    color = pal.info,
+                                    trackColor = pal.surfaceSelected
+                                )
                             } else {
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(99.dp)), color = pal.accentPrimary, trackColor = pal.glassSurfaceBottom)
+                                LinearProgressIndicator(
+                                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(99.dp)),
+                                    color = pal.info,
+                                    trackColor = pal.surfaceSelected
+                                )
                             }
                         }
                         if (!task.sha256.isNullOrBlank()) {
-                            Text("SHA-256: ${task.sha256}", style = MaterialTheme.typography.bodySmall, color = pal.success, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "SHA-256: ${task.sha256}",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                color = pal.success,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         if (!task.error.isNullOrBlank()) {
                             Text(HumanLabels.friendlyError(null, task.error, en), style = MaterialTheme.typography.bodySmall, color = pal.warning)

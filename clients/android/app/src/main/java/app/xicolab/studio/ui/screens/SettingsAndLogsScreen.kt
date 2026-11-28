@@ -12,39 +12,36 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountCircle
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Error
 import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Send
-import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -54,7 +51,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -65,6 +61,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -75,17 +73,21 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.xicolab.studio.model.ControlEventItem
 import app.xicolab.studio.model.HumanLabels
+import app.xicolab.studio.security.AppThemeMode
 import app.xicolab.studio.security.ConnectionMode
 import app.xicolab.studio.ui.i18n.AppLanguage
 import app.xicolab.studio.ui.i18n.t
 import app.xicolab.studio.ui.theme.GlassBadge
 import app.xicolab.studio.ui.theme.GlassCard
+import app.xicolab.studio.ui.theme.GlassGhostButton
 import app.xicolab.studio.ui.theme.GlassPrimaryButton
 import app.xicolab.studio.ui.theme.GlassSecondaryButton
 import app.xicolab.studio.ui.theme.GlassSectionHeader
 import app.xicolab.studio.ui.theme.GlassTextField
 import app.xicolab.studio.ui.theme.LocalGlassPalette
-import app.xicolab.studio.ui.theme.ThemeSwitcherPill
+import app.xicolab.studio.ui.theme.MonochromeListContainer
+import app.xicolab.studio.ui.theme.StatusDot
+import app.xicolab.studio.ui.theme.monochromeSwitchColors
 import app.xicolab.studio.viewmodel.ComfyUiState
 import app.xicolab.studio.viewmodel.ComfyViewModel
 
@@ -98,7 +100,7 @@ fun SettingsAndLogsScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Bo
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(scroll)
-            .padding(horizontal = if (isWideLayout) 22.dp else 14.dp, vertical = 14.dp),
+            .padding(horizontal = if (isWideLayout) 24.dp else 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         val leftColumn: @Composable () -> Unit = {
@@ -126,36 +128,59 @@ fun SettingsAndLogsScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Bo
             leftColumn()
             rightColumn()
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
     }
 }
 
 @Composable
 private fun LanguageCard(ui: ComfyUiState, vm: ComfyViewModel) {
     val pal = LocalGlassPalette.current
+    val trackShape = RoundedCornerShape(pal.controlRadius)
     GlassCard {
         GlassSectionHeader(
             title = t("界面语言 / Language", "Language / 界面语言"),
-            subtitle = t("即时切换中文或英文界面，无需重启。", "Switch between Chinese and English immediately."),
-            icon = Icons.Rounded.Language
+            subtitle = t("即时切换中英文界面", "Switch between Chinese and English immediately")
         )
         Spacer(Modifier.height(12.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(trackShape)
+                .background(pal.surfaceSubtle)
+                .border(1.dp, pal.glassBorderTop, trackShape)
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
             listOf(AppLanguage.ZH to "简体中文", AppLanguage.EN to "English").forEach { (lang, label) ->
                 val selected = ui.language == lang
-                val shape = RoundedCornerShape(pal.controlRadius)
+                val itemShape = RoundedCornerShape(4.dp)
+                val bg = when {
+                    !selected -> Color.Transparent
+                    pal.isDark -> pal.surfaceSelected
+                    else -> pal.glassSurfaceTop
+                }
+                val shadowMod = if (selected && !pal.isDark) {
+                    Modifier.shadow(1.dp, itemShape, ambientColor = pal.glassShadow, spotColor = pal.glassShadow)
+                } else {
+                    Modifier
+                }
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(shape)
-                        .background(if (selected) pal.accentSoftBg else pal.glassInputBg)
-                        .border(if (selected) 1.5.dp else 1.dp, if (selected) pal.accentPrimary else pal.glassBorderTop, shape)
+                        .then(shadowMod)
+                        .clip(itemShape)
+                        .background(bg)
                         .clickable { vm.setLanguage(lang) }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .padding(vertical = 8.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(label, style = MaterialTheme.typography.labelLarge, color = if (selected) pal.accentPrimary else pal.textPrimary, fontWeight = FontWeight.Bold)
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (selected) pal.textPrimary else pal.textMuted,
+                        fontWeight = FontWeight.Medium
+                    )
                 }
             }
         }
@@ -168,16 +193,103 @@ private fun ThemeAppearanceCard(ui: ComfyUiState, vm: ComfyViewModel) {
     GlassCard {
         GlassSectionHeader(
             title = t("外观主题", "Appearance"),
-            subtitle = t("深色与浅色主题即时切换。", "Switch between Dark and Light glass themes."),
-            icon = Icons.Rounded.AutoAwesome
+            subtitle = t("深色与浅色主题即时切换", "Switch between Dark and Light themes")
         )
         Spacer(Modifier.height(12.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(if (pal.isDark) t("深色模式", "Dark Mode") else t("浅色模式", "Light Mode"), style = MaterialTheme.typography.titleMedium, color = pal.textPrimary)
-                Text(if (pal.isDark) t("曜石深底 · 暖金点缀", "Obsidian Glass · Warm Gold") else t("蜜桃浅底 · 柔和通透", "Peach Glass · Soft Daylight"), style = MaterialTheme.typography.bodySmall, color = pal.textSecondary)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ThemeOptionCard(
+                title = t("深色", "Dark"),
+                subtitle = t("深色 · 石墨", "Dark · Graphite"),
+                selected = ui.themeMode == AppThemeMode.OBSIDIAN_LUXE,
+                previewBg = Color(0xFF0A0A0B),
+                previewRail = Color(0xFF18181B),
+                previewLine = Color(0xFF232327),
+                previewRed = Color(0xFFE5484D),
+                onClick = { vm.setThemeMode(AppThemeMode.OBSIDIAN_LUXE) },
+                modifier = Modifier.weight(1f)
+            )
+            ThemeOptionCard(
+                title = t("浅色", "Light"),
+                subtitle = t("浅色 · 纸白", "Light · Paper"),
+                selected = ui.themeMode == AppThemeMode.PEACH_SOUFFLE,
+                previewBg = Color(0xFFF1F0EC),
+                previewRail = Color(0xFFEBE9E4),
+                previewLine = Color(0xFFDEDBD4),
+                previewRed = Color(0xFFDC2626),
+                onClick = { vm.setThemeMode(AppThemeMode.PEACH_SOUFFLE) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ThemeOptionCard(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    previewBg: Color,
+    previewRail: Color,
+    previewLine: Color,
+    previewRed: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val pal = LocalGlassPalette.current
+    val cardShape = RoundedCornerShape(8.dp)
+    val previewShape = RoundedCornerShape(5.dp)
+
+    Column(
+        modifier = modifier
+            .clip(cardShape)
+            .background(pal.glassSurfaceTop)
+            .border(
+                width = if (selected) 2.dp else 1.dp,
+                color = if (selected) pal.textPrimary else pal.glassBorderTop,
+                shape = cardShape
+            )
+            .clickable(onClick = onClick)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(46.dp)
+                .clip(previewShape)
+                .background(previewBg)
+                .border(1.dp, previewLine, previewShape)
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(24.dp)
+                    .fillMaxHeight()
+                    .background(previewRail)
+                    .padding(5.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Box(Modifier.size(5.dp).clip(CircleShape).background(previewRed))
+                Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(2.dp)).background(previewLine))
+                Box(Modifier.fillMaxWidth(0.75f).height(3.dp).clip(RoundedCornerShape(2.dp)).background(previewLine))
             }
-            ThemeSwitcherPill(current = ui.themeMode, onSelect = { vm.setThemeMode(it) })
+            Box(Modifier.width(1.dp).fillMaxHeight().background(previewLine))
+            Column(
+                modifier = Modifier.weight(1f).fillMaxHeight().padding(6.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Box(Modifier.fillMaxWidth(0.55f).height(4.dp).clip(RoundedCornerShape(2.dp)).background(previewLine))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .clip(RoundedCornerShape(3.dp))
+                        .border(1.dp, previewLine, RoundedCornerShape(3.dp))
+                )
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(title, style = MaterialTheme.typography.labelLarge, color = pal.textPrimary)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = pal.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -207,14 +319,13 @@ private fun ServerConnectionCard(ui: ComfyUiState, vm: ComfyViewModel) {
         }
     }
 
-    GlassCard(elevated = true) {
+    GlassCard {
         GlassSectionHeader(
             title = t("控制端连接", "Controller Connection"),
             subtitle = if (isLocalMode)
-                t("本机直连模式（免服务器）：手机直接管理授权、开卡与 ComfyUI 部署，并开启前台保活服务。", "Local Direct (Serverless): manage Google auth, GPU allocation, and ComfyUI directly on device with foreground keepalive.")
+                t("本机直连免服务器，前台保活运行", "Local serverless engine with foreground keepalive")
             else
-                t("填写控制端地址与配对令牌，令牌会安全加密保存在本机。", "Enter your controller address and pairing token."),
-            icon = if (isLocalMode) Icons.Rounded.Smartphone else Icons.Rounded.Link,
+                t("填写控制端地址与配对令牌，加密保存在本机", "Enter controller address and encrypted pairing token"),
             trailing = {
                 GlassBadge(
                     text = when {
@@ -225,52 +336,61 @@ private fun ServerConnectionCard(ui: ComfyUiState, vm: ComfyViewModel) {
                     },
                     accentColor = when { ui.isDisconnected -> pal.warning; ui.isConnected -> pal.success; else -> pal.textMuted },
                     backgroundColor = when { ui.isDisconnected -> pal.warningSoft; ui.isConnected -> pal.successSoft; else -> pal.glassInputBg },
-                    dot = true
+                    dot = true,
+                    pulse = ui.isConnected && !ui.isDisconnected
                 )
             }
         )
 
         Spacer(Modifier.height(12.dp))
-        Text(t("运行模式", "Run Mode"), style = MaterialTheme.typography.labelMedium, color = pal.textSecondary)
+        Text(t("运行模式", "Run Mode"), style = MaterialTheme.typography.labelSmall, color = pal.textMuted)
         Spacer(Modifier.height(6.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(
                 ConnectionMode.LOCAL_DIRECT to (t("本机直连", "Local Direct") to t("无需服务器", "Serverless")),
                 ConnectionMode.REMOTE to (t("远程控制端", "Remote Server") to t("连接 Linux 服务", "Linux Server"))
             ).forEach { (mode, labels) ->
                 val selected = ui.connectionMode == mode
-                val shape = RoundedCornerShape(pal.controlRadius)
+                val shape = RoundedCornerShape(8.dp)
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .clip(shape)
-                        .background(if (selected) pal.accentSoftBg else pal.glassInputBg)
-                        .border(if (selected) 1.5.dp else 1.dp, if (selected) pal.accentPrimary else pal.glassBorderTop, shape)
+                        .background(pal.glassSurfaceTop)
+                        .border(if (selected) 2.dp else 1.dp, if (selected) pal.textPrimary else pal.glassBorderTop, shape)
                         .clickable { vm.setConnectionMode(mode) }
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Text(labels.first, style = MaterialTheme.typography.labelLarge, color = if (selected) pal.accentPrimary else pal.textPrimary, fontWeight = FontWeight.Bold)
-                    Text(labels.second, style = MaterialTheme.typography.bodySmall, color = pal.textSecondary, fontSize = 11.sp)
+                    Text(labels.first, style = MaterialTheme.typography.labelLarge, color = pal.textPrimary)
+                    Text(labels.second, style = MaterialTheme.typography.labelSmall, color = pal.textMuted)
                 }
             }
         }
 
         Spacer(Modifier.height(12.dp))
         if (isLocalMode) {
+            val boxShape = RoundedCornerShape(8.dp)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(pal.controlRadius))
-                    .background(pal.glassInputBg.copy(alpha = 0.72f))
-                    .border(1.dp, pal.glassBorderTop, RoundedCornerShape(pal.controlRadius))
+                    .clip(boxShape)
+                    .background(pal.surfaceSubtle)
+                    .border(1.dp, pal.glassBorderTop, boxShape)
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(t("本机引擎地址（前台保活已开启）", "Local Engine Endpoint (Foreground Keepalive Active)"), style = MaterialTheme.typography.bodySmall, color = pal.textMuted)
-                Text(ui.localEndpoint ?: "http://127.0.0.1:8765", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium, color = pal.textPrimary, fontWeight = FontWeight.SemiBold)
+                Text(t("本机引擎地址（前台保活已开启）", "Local Engine Endpoint (Foreground Keepalive)"), style = MaterialTheme.typography.labelSmall, color = pal.textMuted)
+                Text(
+                    ui.localEndpoint ?: "http://127.0.0.1:8765",
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = pal.textPrimary,
+                    fontWeight = FontWeight.Medium
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     GlassSecondaryButton(
-                        text = t("复制本机 Agent 配置", "Copy Agent Env"),
+                        text = t("复制 Agent 配置", "Copy Agent Env"),
                         icon = Icons.Rounded.ContentCopy,
                         enabled = !ui.localEndpoint.isNullOrBlank() && !ui.localToken.isNullOrBlank(),
                         onClick = {
@@ -281,7 +401,7 @@ private fun ServerConnectionCard(ui: ComfyUiState, vm: ComfyViewModel) {
                         }
                     )
                     GlassSecondaryButton(
-                        text = if (ui.isPinging) "…" else ui.controlRttMs?.let { "${it} ms" } ?: t("测速", "Ping"),
+                        text = if (ui.isPinging) "…" else ui.controlRttMs?.let { "$it ms" } ?: t("测速", "Ping"),
                         icon = Icons.Rounded.Speed,
                         enabled = !ui.isPinging && ui.hasSavedToken,
                         onClick = { vm.pingControlServer() }
@@ -290,42 +410,41 @@ private fun ServerConnectionCard(ui: ComfyUiState, vm: ComfyViewModel) {
             }
 
             Spacer(Modifier.height(10.dp))
+            HorizontalDivider(color = pal.glassBorderTop, thickness = 1.dp)
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(pal.controlRadius))
-                    .background(pal.glassInputBg.copy(alpha = 0.65f))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(t("开发者热同步模式 (--dev-mode)", "Dev Mode (--dev-mode)"), style = MaterialTheme.typography.labelLarge, color = pal.textPrimary)
-                    Text(t("允许同步 ComfyUI 核心源码（高级）", "Allow syncing ComfyUI core source"), style = MaterialTheme.typography.bodySmall, color = pal.textSecondary)
+                    Text(t("开发者热同步 (--dev-mode)", "Dev Mode (--dev-mode)"), style = MaterialTheme.typography.bodyMedium, color = pal.textPrimary, fontWeight = FontWeight.Medium)
+                    Text(t("允许同步 ComfyUI 核心源码", "Allow syncing ComfyUI core source"), style = MaterialTheme.typography.bodySmall, color = pal.textMuted)
                 }
                 Switch(
                     checked = ui.localDevMode,
                     onCheckedChange = { vm.setLocalDevMode(it) },
-                    colors = SwitchDefaults.colors(checkedThumbColor = pal.onAccentPrimary, checkedTrackColor = pal.accentPrimary)
+                    colors = monochromeSwitchColors()
                 )
             }
-
-            Spacer(Modifier.height(12.dp))
-            HorizontalDivider(color = pal.glassBorderTop.copy(alpha = 0.5f))
+            HorizontalDivider(color = pal.glassBorderTop, thickness = 1.dp)
             Spacer(Modifier.height(12.dp))
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(t("Google Drive OAuth 客户端配置", "Google Drive OAuth Client"), style = MaterialTheme.typography.labelLarge, color = pal.textPrimary)
-                GlassBadge(
-                    text = if (ui.hasLocalDriveOAuth) t("已配置", "Configured") else t("未配置", "Not set"),
-                    accentColor = if (ui.hasLocalDriveOAuth) pal.success else pal.warning,
-                    backgroundColor = if (ui.hasLocalDriveOAuth) pal.successSoft else pal.warningSoft
-                )
+                Text(t("Google Drive OAuth 客户端", "Google Drive OAuth Client"), style = MaterialTheme.typography.labelLarge, color = pal.textPrimary)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StatusDot(color = if (ui.hasLocalDriveOAuth) pal.success else pal.warning, size = 6.dp)
+                    Text(
+                        if (ui.hasLocalDriveOAuth) t("已配置", "Configured") else t("未配置", "Not set"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (ui.hasLocalDriveOAuth) pal.success else pal.warning
+                    )
+                }
             }
             Spacer(Modifier.height(4.dp))
             Text(
-                t("Colab 授权已内置公共客户端；仅 Google Drive 需导入桌面端 OAuth JSON（Android Keystore 加密保存）。", "Colab uses the built-in public client; import your Google Cloud Desktop OAuth JSON for Drive (encrypted via Android Keystore)."),
-                style = MaterialTheme.typography.bodySmall, color = pal.textSecondary
+                t("Colab 授权已内置公共客户端；仅 Drive 需导入桌面端 OAuth JSON（Keystore 加密保存）。", "Colab uses the built-in client; import Desktop OAuth JSON for Drive (encrypted via Keystore)."),
+                style = MaterialTheme.typography.bodySmall,
+                color = pal.textSecondary
             )
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -382,7 +501,7 @@ private fun ServerConnectionCard(ui: ComfyUiState, vm: ComfyViewModel) {
                 visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
                     IconButton(onClick = { showToken = !showToken }) {
-                        Icon(if (showToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, contentDescription = null, tint = pal.textSecondary)
+                        Icon(if (showToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, contentDescription = null, tint = pal.textMuted)
                     }
                 }
             )
@@ -394,14 +513,14 @@ private fun ServerConnectionCard(ui: ComfyUiState, vm: ComfyViewModel) {
                     modifier = Modifier.weight(1f)
                 )
                 GlassSecondaryButton(
-                    text = if (ui.isPinging) "…" else ui.controlRttMs?.let { "${it} ms" } ?: t("测速", "Ping"),
+                    text = if (ui.isPinging) "…" else ui.controlRttMs?.let { "$it ms" } ?: t("测速", "Ping"),
                     icon = Icons.Rounded.Speed,
                     enabled = !ui.isPinging && ui.hasSavedToken,
                     onClick = { vm.pingControlServer() }
                 )
                 if (ui.hasSavedToken) {
-                    IconButton(onClick = { vm.clearSavedToken() }) {
-                        Icon(Icons.Rounded.Delete, contentDescription = t("清除令牌", "Clear Token"), tint = pal.danger)
+                    IconButton(onClick = { vm.clearSavedToken() }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Rounded.Delete, contentDescription = t("清除令牌", "Clear Token"), tint = pal.danger, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -419,22 +538,47 @@ private fun GoogleOAuthCard(ui: ComfyUiState, vm: ComfyViewModel, onOpenUrl: (St
     val flow = ui.loginFlow
     val activeSession = ui.snapshot.hasAnyActiveSession
     var codeInput by remember { mutableStateOf("") }
+    val stripShape = RoundedCornerShape(8.dp)
 
     GlassCard {
         GlassSectionHeader(
             title = t("Google 账号授权", "Google Account Authorization"),
-            subtitle = t("分两步分别授权 Google Drive 与 Colab 账号。", "Authorize Google Drive and Colab in two quick steps."),
-            icon = Icons.Rounded.AccountCircle
+            subtitle = t("依次授权 Google Drive 与 Colab", "Authorize Google Drive and Colab in two steps")
         )
         Spacer(Modifier.height(12.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Column(Modifier.weight(1f).clip(RoundedCornerShape(pal.controlRadius)).background(pal.glassInputBg.copy(alpha = 0.72f)).padding(10.dp)) {
-                Text(t("第 1 步 · Drive", "Step 1 · Drive"), style = MaterialTheme.typography.bodySmall, color = pal.textMuted)
-                Text(ui.snapshot.google.drive ?: t("未授权", "Not linked"), style = MaterialTheme.typography.bodyMedium, color = if (ui.snapshot.google.drive != null) pal.success else pal.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+                .clip(stripShape)
+                .border(1.dp, pal.glassBorderTop, stripShape)
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StatusDot(color = if (ui.snapshot.google.drive != null) pal.success else pal.textMuted, size = 6.dp)
+                    Text(t("第 1 步 · Drive", "Step 1 · Drive"), style = MaterialTheme.typography.labelSmall, color = pal.textMuted)
+                }
+                Text(
+                    ui.snapshot.google.drive ?: t("未授权", "Not linked"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (ui.snapshot.google.drive != null) pal.textPrimary else pal.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            Column(Modifier.weight(1f).clip(RoundedCornerShape(pal.controlRadius)).background(pal.glassInputBg.copy(alpha = 0.72f)).padding(10.dp)) {
-                Text(t("第 2 步 · Colab", "Step 2 · Colab"), style = MaterialTheme.typography.bodySmall, color = pal.textMuted)
-                Text(ui.snapshot.google.colab ?: t("未授权", "Not linked"), style = MaterialTheme.typography.bodyMedium, color = if (ui.snapshot.google.colab != null) pal.success else pal.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(pal.glassBorderTop))
+            Column(modifier = Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    StatusDot(color = if (ui.snapshot.google.colab != null) pal.success else pal.textMuted, size = 6.dp)
+                    Text(t("第 2 步 · Colab", "Step 2 · Colab"), style = MaterialTheme.typography.labelSmall, color = pal.textMuted)
+                }
+                Text(
+                    ui.snapshot.google.colab ?: t("未授权", "Not linked"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (ui.snapshot.google.colab != null) pal.textPrimary else pal.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
         if (activeSession) {
@@ -455,18 +599,28 @@ private fun GoogleOAuthCard(ui: ComfyUiState, vm: ComfyViewModel, onOpenUrl: (St
                 modifier = Modifier.fillMaxWidth()
             )
         } else {
+            val boxShape = RoundedCornerShape(8.dp)
             Column(
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(pal.controlRadius)).background(pal.accentSoftBg).border(1.dp, pal.accentPrimary.copy(alpha = 0.35f), RoundedCornerShape(pal.controlRadius)).padding(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(boxShape)
+                    .background(pal.surfaceSubtle)
+                    .border(1.dp, pal.borderStrong, boxShape)
+                    .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    when (flow.step) {
-                        "drive" -> t("第 1 步：请在浏览器完成 Google Drive 授权", "Step 1: Complete Google Drive authorization in browser")
-                        "colab" -> t("第 2 步：打开 Colab 授权页面并粘贴授权码", "Step 2: Open Colab auth page and paste code below")
-                        else -> t("授权未完成，请重试", "Authorization failed. Please retry.")
-                    },
-                    style = MaterialTheme.typography.labelLarge, color = pal.textPrimary
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatusDot(color = pal.accentSecondary, size = 8.dp)
+                    Text(
+                        when (flow.step) {
+                            "drive" -> t("第 1 步：请在浏览器完成 Google Drive 授权", "Step 1: Complete Google Drive authorization in browser")
+                            "colab" -> t("第 2 步：打开 Colab 授权页并粘贴授权码", "Step 2: Open Colab auth page and paste code below")
+                            else -> t("授权未完成，请重试", "Authorization failed. Please retry.")
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = pal.textPrimary
+                    )
+                }
                 if (flow.step == "drive") {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         flow.driveUrl?.let { url -> GlassSecondaryButton(t("打开页面", "Open Page"), icon = Icons.Rounded.OpenInBrowser, onClick = { onOpenUrl(url) }) }
@@ -498,13 +652,15 @@ private fun DownloadSecretsCard(ui: ComfyUiState, vm: ComfyViewModel) {
     GlassCard {
         GlassSectionHeader(
             title = t("模型站点密钥", "Model Site Keys"),
-            subtitle = t("用于下载需要登录授权的模型。", "Used for authenticated Civitai and Hugging Face downloads."),
-            icon = Icons.Rounded.Key
+            subtitle = t("用于需要登录授权的模型下载", "Used for authenticated Civitai and HF downloads")
         )
         Spacer(Modifier.height(12.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("Civitai API Key", style = MaterialTheme.typography.labelLarge, color = pal.textPrimary)
-            GlassBadge(if (status.civitaiKey) t("已保存", "Saved") else t("未配置", "Not set"), if (status.civitaiKey) pal.success else pal.textMuted, if (status.civitaiKey) pal.successSoft else pal.glassInputBg)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StatusDot(color = if (status.civitaiKey) pal.success else pal.textMuted, size = 6.dp)
+                Text(if (status.civitaiKey) t("已保存", "Saved") else t("未配置", "Not set"), style = MaterialTheme.typography.labelSmall, color = if (status.civitaiKey) pal.success else pal.textMuted)
+            }
         }
         Spacer(Modifier.height(6.dp))
         GlassTextField(civitaiInput, { civitaiInput = it }, t("输入 Civitai API Key", "Enter Civitai API Key"), visualTransformation = PasswordVisualTransformation())
@@ -515,12 +671,15 @@ private fun DownloadSecretsCard(ui: ComfyUiState, vm: ComfyViewModel) {
         }
 
         Spacer(Modifier.height(14.dp))
-        HorizontalDivider(color = pal.glassBorderTop.copy(alpha = 0.5f))
+        HorizontalDivider(color = pal.glassBorderTop, thickness = 1.dp)
         Spacer(Modifier.height(14.dp))
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("Hugging Face Token", style = MaterialTheme.typography.labelLarge, color = pal.textPrimary)
-            GlassBadge(if (status.huggingfaceToken) t("已保存", "Saved") else t("未配置", "Not set"), if (status.huggingfaceToken) pal.success else pal.textMuted, if (status.huggingfaceToken) pal.successSoft else pal.glassInputBg)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StatusDot(color = if (status.huggingfaceToken) pal.success else pal.textMuted, size = 6.dp)
+                Text(if (status.huggingfaceToken) t("已保存", "Saved") else t("未配置", "Not set"), style = MaterialTheme.typography.labelSmall, color = if (status.huggingfaceToken) pal.success else pal.textMuted)
+            }
         }
         Spacer(Modifier.height(6.dp))
         GlassTextField(hfInput, { hfInput = it }, t("输入 Hugging Face Token", "Enter Hugging Face Token"), visualTransformation = PasswordVisualTransformation())
@@ -548,19 +707,29 @@ private fun FeedbackAndArchiveCard(ui: ComfyUiState, vm: ComfyViewModel) {
     GlassCard {
         GlassSectionHeader(
             title = t("问题反馈", "Feedback"),
-            subtitle = t("记录说明会自动同步到您的网盘日志目录。", "Notes are synced to your Google Drive logs folder."),
-            icon = Icons.Rounded.CloudDone,
-            trailing = { if (ui.snapshot.archivePending > 0) GlassBadge(t("待同步 ${ui.snapshot.archivePending}", "Syncing ${ui.snapshot.archivePending}"), pal.warning, pal.warningSoft) }
+            subtitle = t("记录会自动同步至网盘日志目录", "Notes sync to your Google Drive logs folder"),
+            trailing = {
+                if (ui.snapshot.archivePending > 0) {
+                    GlassBadge(t("待同步 ${ui.snapshot.archivePending}", "Syncing ${ui.snapshot.archivePending}"), pal.warning, pal.warningSoft, dot = true)
+                }
+            }
         )
         Spacer(Modifier.height(10.dp))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             categories.forEach { (slug, label) ->
                 val active = slug == selectedCategory
+                val chipShape = RoundedCornerShape(pal.controlRadius)
                 Text(
                     label,
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (active) pal.onAccentPrimary else pal.textSecondary,
-                    modifier = Modifier.clip(RoundedCornerShape(pal.pillRadius)).background(if (active) pal.accentPrimary else pal.glassInputBg).clickable { selectedCategory = slug }.padding(horizontal = 12.dp, vertical = 7.dp)
+                    color = if (active) pal.textPrimary else pal.textSecondary,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(chipShape)
+                        .background(if (active) pal.surfaceSelected else pal.surfaceSubtle)
+                        .then(if (active) Modifier.border(1.dp, pal.borderStrong, chipShape) else Modifier)
+                        .clickable { selectedCategory = slug }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                 )
             }
         }
@@ -569,29 +738,31 @@ private fun FeedbackAndArchiveCard(ui: ComfyUiState, vm: ComfyViewModel) {
         Spacer(Modifier.height(10.dp))
         GlassPrimaryButton(
             text = if (ui.isSubmittingFeedback) t("发送中…", "Sending...") else t("发送反馈", "Send Feedback"),
-            icon = Icons.Rounded.Send,
+            icon = Icons.AutoMirrored.Rounded.Send,
             enabled = ui.hasSavedToken && !ui.isSubmittingFeedback && text.trim().isNotEmpty(),
             onClick = { vm.submitFeedback(text, selectedCategory); text = "" },
             modifier = Modifier.fillMaxWidth()
         )
         if (ui.archiveReceipts.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ui.archiveReceipts.forEach { rec ->
+            MonochromeListContainer {
+                ui.archiveReceipts.forEachIndexed { idx, rec ->
+                    if (idx > 0) HorizontalDivider(color = pal.glassBorderTop, thickness = 1.dp)
                     Row(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(pal.controlRadius)).background(pal.glassInputBg.copy(alpha = 0.72f)).padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text("[${rec.category}] ${rec.preview.ifBlank { rec.id.take(10) }}", style = MaterialTheme.typography.bodySmall, color = pal.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(if (rec.isSavedToDrive) t("已同步至网盘", "Saved to Drive") else t("等待同步网盘…", "Syncing to Drive..."), style = MaterialTheme.typography.bodySmall, color = if (rec.isSavedToDrive) pal.success else pal.warning)
+                            Text(if (rec.isSavedToDrive) t("已同步至网盘", "Saved to Drive") else t("等待同步网盘…", "Syncing to Drive..."), style = MaterialTheme.typography.labelSmall, color = if (rec.isSavedToDrive) pal.success else pal.warning)
                         }
                         if (!rec.isSavedToDrive) {
-                            IconButton(onClick = { vm.refreshArchiveReceipt(rec.id) }, modifier = Modifier.size(32.dp)) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = pal.accentPrimary, modifier = Modifier.size(18.dp))
+                            IconButton(onClick = { vm.refreshArchiveReceipt(rec.id) }, modifier = Modifier.size(30.dp)) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = pal.textSecondary, modifier = Modifier.size(16.dp))
                             }
                         } else {
-                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = pal.success, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = pal.success, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -612,22 +783,52 @@ private fun EventsTimelineCard(ui: ComfyUiState, vm: ComfyViewModel) {
     GlassCard {
         GlassSectionHeader(
             title = t("运行日志 (${visible.size})", "Event Log (${visible.size})"),
-            subtitle = t("点击记录查看完整日志；清理仅作用于当前设备。", "Tap any entry for raw details. Clear only affects this device."),
-            icon = Icons.Rounded.History,
+            subtitle = t("点击记录查看原始详情，清理仅作用于本机", "Tap any entry for raw JSON; clear affects this device only"),
             trailing = {
-                GlassSecondaryButton(text = if (ui.isLoadingEvents) "…" else t("刷新", "Refresh"), icon = Icons.Rounded.Refresh, enabled = !ui.isLoadingEvents && ui.hasSavedToken, onClick = { vm.refreshEvents(ui.eventsLimit) })
+                GlassGhostButton(
+                    text = if (ui.isLoadingEvents) "…" else t("刷新", "Refresh"),
+                    icon = Icons.Rounded.Refresh,
+                    enabled = !ui.isLoadingEvents && ui.hasSavedToken,
+                    onClick = { vm.refreshEvents(ui.eventsLimit) }
+                )
             }
         )
         Spacer(Modifier.height(10.dp))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(50, 100, 250).forEach { lim ->
-                val selected = ui.eventsLimit == lim
-                Text(
-                    "$lim",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (selected) pal.onAccentPrimary else pal.textSecondary,
-                    modifier = Modifier.clip(RoundedCornerShape(pal.pillRadius)).background(if (selected) pal.accentPrimary else pal.glassInputBg).clickable { vm.refreshEvents(lim) }.padding(horizontal = 10.dp, vertical = 6.dp)
-                )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            itemVerticalAlignment = Alignment.CenterVertically
+        ) {
+            val segShape = RoundedCornerShape(pal.controlRadius)
+            Row(
+                modifier = Modifier
+                    .clip(segShape)
+                    .background(pal.surfaceSubtle)
+                    .border(1.dp, pal.glassBorderTop, segShape)
+                    .padding(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                listOf(50, 100, 250).forEach { lim ->
+                    val selected = ui.eventsLimit == lim
+                    val itemShape = RoundedCornerShape(4.dp)
+                    val bg = when {
+                        !selected -> Color.Transparent
+                        pal.isDark -> pal.surfaceSelected
+                        else -> pal.glassSurfaceTop
+                    }
+                    Text(
+                        "$lim",
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.5.sp,
+                        color = if (selected) pal.textPrimary else pal.textMuted,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(itemShape)
+                            .background(bg)
+                            .clickable { vm.refreshEvents(lim) }
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                    )
+                }
             }
             GlassSecondaryButton(text = t("清理", "Clear"), icon = Icons.Rounded.Delete, onClick = { vm.clearLogsLocal() })
             if (ui.logsClearedBefore != null) {
@@ -638,22 +839,49 @@ private fun EventsTimelineCard(ui: ComfyUiState, vm: ComfyViewModel) {
         if (visible.isEmpty()) {
             Text(t("当前没有可显示的日志。", "No logs to display."), style = MaterialTheme.typography.bodySmall, color = pal.textMuted)
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                visible.asReversed().take(80).forEach { ev ->
+            MonochromeListContainer {
+                visible.asReversed().take(80).forEachIndexed { idx, ev ->
+                    if (idx > 0) HorizontalDivider(color = pal.glassBorderTop, thickness = 1.dp)
                     val friendlyErr = ev.friendlyError(en)
                     val hasRealErr = !friendlyErr.isNullOrBlank()
+                    val dotColor = when {
+                        hasRealErr -> pal.warning
+                        ev.isSoftNotice -> pal.info
+                        else -> pal.textMuted
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(pal.controlRadius))
-                            .background(pal.glassInputBg.copy(alpha = 0.7f))
-                            .border(1.dp, when { hasRealErr -> pal.warning.copy(alpha = 0.45f); ev.isSoftNotice -> pal.info.copy(alpha = 0.4f); else -> pal.glassBorderTop.copy(alpha = 0.55f) }, RoundedCornerShape(pal.controlRadius))
                             .clickable { inspectedEvent = ev }
-                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(HumanLabels.eventTitle(ev.event, en), style = MaterialTheme.typography.labelLarge, color = if (hasRealErr) pal.warning else pal.textPrimary, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                            Text(ev.at.replace("T", " ").removeSuffix("+00:00"), style = MaterialTheme.typography.bodySmall, color = pal.textMuted)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                StatusDot(color = dotColor, size = 6.dp)
+                                Text(
+                                    HumanLabels.eventTitle(ev.event, en),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (hasRealErr) pal.warning else pal.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                ev.at.replace("T", " ").removeSuffix("+00:00"),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                color = pal.textMuted
+                            )
                         }
                         val meta = listOfNotNull(
                             ev.detail?.let { HumanLabels.detailLabel(it, en) },
@@ -662,10 +890,9 @@ private fun EventsTimelineCard(ui: ComfyUiState, vm: ComfyViewModel) {
                             ev.reason?.let { HumanLabels.detailLabel(it, en) }
                         ).joinToString(" · ")
                         if (meta.isNotEmpty()) Text(meta, style = MaterialTheme.typography.bodySmall, color = pal.textSecondary)
-                        ev.taskSummary(en)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = pal.accentSecondary) }
+                        ev.taskSummary(en)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = pal.info) }
                         if (ev.isSoftNotice) Text(HumanLabels.detailLabel(ev.detail ?: "waiting_public_tunnel", en), style = MaterialTheme.typography.bodySmall, color = pal.info)
                         friendlyErr?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = pal.warning) }
-                        Text(t("点击查看完整日志 ↗", "Tap for full details ↗"), style = MaterialTheme.typography.labelSmall, color = pal.textMuted)
                     }
                 }
             }
@@ -675,19 +902,46 @@ private fun EventsTimelineCard(ui: ComfyUiState, vm: ComfyViewModel) {
     inspectedEvent?.let { ev ->
         AlertDialog(
             onDismissRequest = { inspectedEvent = null },
-            containerColor = pal.glassElevatedTop,
+            containerColor = pal.glassSurfaceTop,
             titleContentColor = pal.textPrimary,
             textContentColor = pal.textSecondary,
             title = {
-                Column {
-                    Text("${HumanLabels.eventTitle(ev.event, en)} (${ev.event})", fontWeight = FontWeight.Bold)
-                    Text(ev.at.replace("T", " ").removeSuffix("+00:00"), style = MaterialTheme.typography.bodySmall, color = pal.textMuted)
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        "${HumanLabels.eventTitle(ev.event, en)} (${ev.event})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        ev.at.replace("T", " ").removeSuffix("+00:00"),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        color = pal.textMuted
+                    )
                 }
             },
             text = {
                 val rawText = ev.rawJson.ifBlank { ev.toString() }
-                Column(modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp).clip(RoundedCornerShape(pal.controlRadius)).background(pal.glassInputBg).verticalScroll(rememberScrollState()).padding(10.dp)) {
-                    SelectionContainer { Text(rawText, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, color = pal.textPrimary) }
+                val termShape = RoundedCornerShape(8.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .clip(termShape)
+                        .background(pal.terminalBg)
+                        .border(1.dp, pal.glassBorderTop, termShape)
+                        .verticalScroll(rememberScrollState())
+                        .padding(12.dp)
+                ) {
+                    SelectionContainer {
+                        Text(
+                            rawText,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.5.sp,
+                            lineHeight = 18.sp,
+                            color = pal.terminalFg
+                        )
+                    }
                 }
             },
             confirmButton = {
