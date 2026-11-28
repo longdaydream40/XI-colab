@@ -221,6 +221,9 @@ public static class PhaseHelpers
             return normCode switch
             {
                 "unauthorized" => "Invalid or expired pairing token. Please check Settings.",
+                "oauth_not_configured" => "Import your Google Drive Desktop OAuth JSON in Settings first.",
+                "invalid_oauth_json" => string.IsNullOrWhiteSpace(raw) ? "Invalid Google Drive OAuth JSON or credentials." : raw,
+                "dev_mode_disabled" => "Enable Dev Mode (--dev-mode) in Settings or server startup before syncing ComfyUI core files.",
                 "google_auth_required" => "Please authorize Google Drive and Colab in Settings first.",
                 "mappings_incomplete" => "Folder mappings are incomplete. Configure a writable logs folder first.",
                 "preflight_required" => "Drive check expired. Run Drive Check again or launch directly.",
@@ -252,6 +255,9 @@ public static class PhaseHelpers
         var byCode = normCode switch
         {
             "unauthorized" => "配对令牌不太对哦，请到设置页重新填写一下～",
+            "oauth_not_configured" => "本机直连模式需先在设置页导入你的 Google Drive OAuth JSON（Client ID 与 Secret）哦～",
+            "invalid_oauth_json" => string.IsNullOrWhiteSpace(raw) ? "Google Drive OAuth JSON 或凭据格式无效，请检查后重试～" : raw,
+            "dev_mode_disabled" => "核心源码热同步默认关闭，请先开启开发者模式（--dev-mode）再重试～",
             "google_auth_required" => "还没有完成 Google Drive 和 Colab 授权哦，请先去设置页授权～",
             "mappings_incomplete" => "网盘目录映射还没配齐哦，请先设置可写的日志目录～",
             "preflight_required" => "刚才的网盘自检已过期，可直接开机或重新自检～",
@@ -372,7 +378,10 @@ public sealed record CapabilitiesModel(
     bool DownloadFilenameDefaults = true,
     bool OptionalPreflight = true,
     bool CpuDownloadMode = true,
-    bool SmartDownloads = true)
+    bool SmartDownloads = true,
+    bool HotReload = false,
+    bool DevMode = false,
+    bool LocalDirectMode = false)
 {
     public static readonly IReadOnlyList<string> DefaultModels =
     [
@@ -401,7 +410,10 @@ public sealed record CapabilitiesModel(
         JsonRead.Bool(el, "download_filename_defaults", true),
         JsonRead.Bool(el, "optional_preflight", true),
         JsonRead.Bool(el, "cpu_download_mode", true),
-        JsonRead.Bool(el, "smart_downloads", true));
+        JsonRead.Bool(el, "smart_downloads", true),
+        JsonRead.Bool(el, "hot_reload", false),
+        JsonRead.Bool(el, "dev_mode", false),
+        JsonRead.Bool(el, "local_direct_mode", false));
 }
 
 public sealed record GoogleAccountsModel(string? Drive, string? Colab)

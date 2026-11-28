@@ -13,6 +13,7 @@ import app.xicolab.studio.model.RequestValidators
 import app.xicolab.studio.model.SessionPhase
 import app.xicolab.studio.model.SessionState
 import app.xicolab.studio.security.AppThemeMode
+import app.xicolab.studio.security.ConnectionMode
 import app.xicolab.studio.security.ServerConfigValidator
 import app.xicolab.studio.ui.i18n.AppLanguage
 import org.json.JSONObject
@@ -165,9 +166,14 @@ class ControlModelsTest {
         assertEquals(AppThemeMode.OBSIDIAN_LUXE, AppThemeMode.fromWireKey("obsidian_luxe"))
         assertEquals(AppThemeMode.PEACH_SOUFFLE, AppThemeMode.fromWireKey("peach_souffle"))
         assertNotNull(RequestValidators.validateMappingsForSave(MappingsConfig(folders = mapOf("logs" to FolderBinding("Logs12345678"), "bundle" to FolderBinding("Bundle123456")))))
-        val caps = Capabilities.fromJson(JSONObject("""{"gpu_choices":["CPU","T4","L4","G4","A100","H100"],"max_parallel_sessions":5}"""))
+        val caps = Capabilities.fromJson(JSONObject("""{"gpu_choices":["CPU","T4","L4","G4","A100","H100"],"max_parallel_sessions":5,"hot_reload":true,"dev_mode":true,"local_direct_mode":true}"""))
         assertEquals(6, caps.gpuChoices.size)
         assertEquals(5, caps.maxParallelSessions)
+        assertTrue(caps.hotReload && caps.devMode && caps.localDirectMode)
+        assertEquals(ConnectionMode.LOCAL_DIRECT, ConnectionMode.fromWireKey("local_direct"))
+        assertEquals(ConnectionMode.REMOTE, ConnectionMode.fromWireKey("unknown"))
+        assertTrue(HumanLabels.friendlyError("oauth_not_configured", null, en = false).contains("OAuth"))
+        assertTrue(HumanLabels.friendlyError("dev_mode_disabled", null, en = true).contains("Dev Mode"))
         val pending = SessionState.fromJson(JSONObject("""{"phase":"release_pending","gpu":"G4"}"""))
         assertFalse(pending.canStartNewSession)
     }

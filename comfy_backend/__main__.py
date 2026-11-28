@@ -1,5 +1,4 @@
 import argparse
-import fcntl
 import getpass
 import ipaddress
 import logging
@@ -19,6 +18,11 @@ from .controller import Controller
 from .drive import Drive
 from .google import Google
 from .store import Store
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows fallback
+    fcntl = None
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -67,6 +71,12 @@ def main():
     cli.add_argument("--google-callback", default=os.getenv("XICOLAB_GOOGLE_CALLBACK", ""))
     cli.add_argument("--tls-cert", default=os.getenv("XICOLAB_TLS_CERT"))
     cli.add_argument("--tls-key", default=os.getenv("XICOLAB_TLS_KEY"))
+    cli.add_argument(
+        "--dev-mode",
+        action="store_true",
+        default=os.getenv("XICOLAB_DEV_MODE", "").lower() in ("1", "true", "yes"),
+        help="Allow controlled ComfyUI core source file syncing on running GPU instances.",
+    )
     args = cli.parse_args()
     if not is_private_http_host(args.host) and not (args.tls_cert and args.tls_key):
         cli.error(
@@ -75,10 +85,11 @@ def main():
         )
     store = Store(args.state)
     with (store.path / "controller.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            cli.error("Another controller is using this state directory.")
+        if fcntl is not None:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                cli.error("Another controller is using this state directory.")
         if args.command == "pair":
             if not os.isatty(0):
                 cli.error("pair requires a private interactive terminal")
@@ -103,7 +114,7 @@ def main():
             if args.broker_public_url
             else ColabBroker(google, colab)
         )
-        controller = Controller(store, google, Drive(google), colab, broker)
+        controller = Controller(store, google, Drive(google), colab, broker, dev_mode=args.dev_mode)
         api = create_api(controller, pair["token"])
         services = []
 

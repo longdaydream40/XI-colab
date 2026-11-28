@@ -115,7 +115,10 @@ data class Capabilities(
     val downloadFilenameDefaults: Boolean = true,
     val optionalPreflight: Boolean = true,
     val cpuDownloadMode: Boolean = true,
-    val smartDownloads: Boolean = true
+    val smartDownloads: Boolean = true,
+    val hotReload: Boolean = false,
+    val devMode: Boolean = false,
+    val localDirectMode: Boolean = false
 ) {
     companion object {
         val DEFAULT_MODEL_CATEGORIES = listOf(
@@ -135,7 +138,10 @@ data class Capabilities(
             downloadFilenameDefaults = obj.optBoolean("download_filename_defaults", true),
             optionalPreflight = obj.optBoolean("optional_preflight", true),
             cpuDownloadMode = obj.optBoolean("cpu_download_mode", true),
-            smartDownloads = obj.optBoolean("smart_downloads", true)
+            smartDownloads = obj.optBoolean("smart_downloads", true),
+            hotReload = obj.optBoolean("hot_reload", false),
+            devMode = obj.optBoolean("dev_mode", false),
+            localDirectMode = obj.optBoolean("local_direct_mode", false)
         )
     }
 }
@@ -953,6 +959,9 @@ object HumanLabels {
         if (en) {
             return when (norm) {
                 "unauthorized" -> "Invalid or expired pairing token. Check Settings."
+                "oauth_not_configured" -> "Import your Google Drive Desktop OAuth JSON in Settings first."
+                "invalid_oauth_json" -> raw.ifBlank { "Invalid Google Drive OAuth JSON or credentials." }
+                "dev_mode_disabled" -> "Enable Dev Mode (--dev-mode) before syncing ComfyUI core source."
                 "google_auth_required" -> "Please authorize Google Drive and Colab in Settings first."
                 "mappings_incomplete" -> "Folder mappings are incomplete. Configure a writable logs folder first."
                 "preflight_required" -> "Drive check expired. Run Drive Check again or launch directly."
@@ -982,6 +991,9 @@ object HumanLabels {
         }
         val byCode = when (norm) {
             "unauthorized" -> "配对令牌不太对哦，请到设置页重新填写～"
+            "oauth_not_configured" -> "本机直连模式需先在设置页导入你的 Google Drive OAuth JSON（Client ID 与 Secret）～"
+            "invalid_oauth_json" -> raw.ifBlank { "Google Drive OAuth JSON 或凭据格式无效，请检查后重试～" }
+            "dev_mode_disabled" -> "核心源码热同步默认关闭，请先开启开发者模式（--dev-mode）再重试～"
             "google_auth_required" -> "还没有完成 Google Drive 和 Colab 授权，请先去设置页授权～"
             "mappings_incomplete" -> "网盘目录映射还没配齐，请先配置可写的 logs 目录～"
             "preflight_required" -> "上次网盘自检已过期，可直接启动或重新检查～"

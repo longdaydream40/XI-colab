@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Threading;
+using Xi.XIcolab.Desktop.LocalEngine;
 using Xi.XIcolab.Desktop.Localization;
 using Xi.XIcolab.Desktop.Models;
 using Xi.XIcolab.Desktop.Security;
@@ -25,6 +26,7 @@ public enum NavSection
 public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 {
     private readonly DpapiTokenStore _tokenStore = new();
+    private readonly LocalStateStore _localStore = new();
     private readonly DispatcherTimer _clockTimer;
     private readonly List<ControlEventModel> _allFetchedEvents = [];
     private string? _logsClearedBefore;
@@ -32,6 +34,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private CancellationTokenSource? _pollCts;
     private CancellationTokenSource? _loginPollCts;
     private CancellationTokenSource? _archivePollCts;
+    private LocalHttpServer? _localServer;
     private XIcolabClient? _client;
     private Window? _hostWindow;
 
@@ -44,10 +47,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         _themeMode = _tokenStore.LoadThemeMode();
         Loc.Current.Language = _tokenStore.LoadLanguage();
+        _connectionMode = _tokenStore.LoadConnectionMode();
+        _localDevMode = _tokenStore.LoadLocalDevMode();
         _serverUrlInput = _tokenStore.LoadServerUrl();
         _logsClearedBefore = _tokenStore.LoadLogsClearedBefore();
         var savedToken = _tokenStore.LoadToken();
-        _hasSavedToken = savedToken is not null;
+        _hasSavedToken = _connectionMode == AppConnectionMode.LocalDirect || savedToken is not null;
         _pendingAutoConnectToken = savedToken;
 
         Loc.Current.PropertyChanged += (_, _) => OnLanguageChanged();
@@ -74,6 +79,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         OnPropertyChanged(nameof(ThemeSubtitle));
         OnPropertyChanged(nameof(ControlRttDisplay));
         OnPropertyChanged(nameof(ConnectionBadgeText));
+        OnPropertyChanged(nameof(LocalDriveOAuthBadge));
         OnPropertyChanged(nameof(PreflightStatusBanner));
         OnPropertyChanged(nameof(WorkbenchUrlDisplay));
         OnPropertyChanged(nameof(LoginFlowStatusText));
@@ -112,6 +118,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         var token = _pendingAutoConnectToken;
         _pendingAutoConnectToken = null;
+        if (_connectionMode == AppConnectionMode.LocalDirect)
+        {
+            _ = ActivateLocalDirectModeAsync(showToast: false);
+            return;
+        }
         if (token is not null && ServerOriginValidator.TryValidateOrigin(_serverUrlInput, out var origin, out _) && origin is not null)
         {
             _client?.Dispose();
@@ -213,8 +224,53 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public bool ShouldHideChrome => ActiveSection == NavSection.Workbench && WorkbenchFullscreen;
 
     // -------------------------------------------------------------------------
-    // Connection & Multi-Session State
+    // Connection, Dual-Mode Engine & Multi-Session State
     // -------------------------------------------------------------------------
+
+    private AppConnectionMode _connectionMode;
+    public AppConnectionMode ConnectionMode => _connectionMode;
+
+    public bool IsLocalDirectMode
+    {
+        get => _connectionMode == AppConnectionMode.LocalDirect;
+        set { if (value) SetConnectionMode(AppConnectionMode.LocalDirect); }
+    }
+
+    public bool IsRemoteServerMode
+    {
+        get => _connectionMode == AppConnectionMode.RemoteServer;
+        set { if (value) SetConnectionMode(AppConnectionMode.RemoteServer); }
+    }
+
+    private bool _localDevMode;
+    public bool LocalDevMode
+    {
+        get => _localDevMode;
+        set => SetLocalDevMode(value);
+    }
+
+    public bool HasLocalDriveOAuth
+    {
+        get
+        {
+            var obj = _localStore.GetObject("drive-oauth.json");
+            var cid = obj["client_id"]?.GetValue<string>();
+            var sec = obj["client_secret"]?.GetValue<string>();
+            return !string.IsNullOrWhiteSpace(cid) && !string.IsNullOrWhiteSpace(sec);
+        }
+    }
+
+    public string LocalDriveOAuthBadge => HasLocalDriveOAuth
+        ? L.Pick("已配置", "Configured")
+        : L.Pick("未配置", "Not configured");
+
+    public string LocalEndpointDisplay => _localServer?.BaseUrl ?? "http://127.0.0.1:8765";
+
+    private string _localOAuthJsonInput = "";
+    public string LocalOAuthJsonInput { get => _localOAuthJsonInput; set => Set(ref _localOAuthJsonInput, value); }
+
+    private string _localOAuthClientIdInput = "";
+    public string LocalOAuthClientIdInput { get => _localOAuthClientIdInput; set => Set(ref _localOAuthClientIdInput, value); }
 
     private string _serverUrlInput;
     public string ServerUrlInput { get => _serverUrlInput; set => Set(ref _serverUrlInput, value); }
@@ -251,7 +307,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public string ConnectionBadgeText => IsDisconnected
         ? L.Pick("连接断开", "Offline")
         : IsConnected
-            ? (ControlRttMs is { } ms ? L.Pick($"在线 · {ms:F0} ms", $"Online · {ms:F0} ms") : L.Pick("在线", "Online"))
+            ? (IsLocalDirectMode
+                ? (ControlRttMs is { } lms ? L.Pick($"本机直连 · {lms:F0} ms", $"Local · {lms:F0} ms") : L.Pick("本机直连", "Local Direct"))
+                : (ControlRttMs is { } ms ? L.Pick($"在线 · {ms:F0} ms", $"Online · {ms:F0} ms") : L.Pick("在线", "Online")))
             : L.Pick("未连接", "Disconnected");
 
     private CapabilitiesModel _capabilities = CapabilitiesModel.Default;
@@ -696,6 +754,162 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     // -------------------------------------------------------------------------
     // Core Operations
     // -------------------------------------------------------------------------
+
+    public void SetConnectionMode(AppConnectionMode mode)
+    {
+        if (_connectionMode == mode) return;
+        if (HasAnyActiveSession)
+        {
+            ShowToast(L.Pick("请先停止所有运行中的实例再切换运行模式", "Stop all active instances before switching run mode."), isError: true);
+            OnPropertyChanged(nameof(IsLocalDirectMode));
+            OnPropertyChanged(nameof(IsRemoteServerMode));
+            return;
+        }
+        _connectionMode = mode;
+        _tokenStore.SaveConnectionMode(mode);
+        OnPropertyChanged(nameof(ConnectionMode));
+        OnPropertyChanged(nameof(IsLocalDirectMode));
+        OnPropertyChanged(nameof(IsRemoteServerMode));
+        OnPropertyChanged(nameof(ConnectionBadgeText));
+
+        _pollCts?.Cancel();
+        Workbench = null;
+        Preflight = null;
+        MappingsDirty = false;
+        CancelGoogleLogin();
+
+        if (mode == AppConnectionMode.LocalDirect)
+        {
+            _ = ActivateLocalDirectModeAsync(showToast: true);
+            return;
+        }
+
+        _localServer?.Dispose();
+        _localServer = null;
+        _client?.Dispose();
+        _client = null;
+        IsConnected = false;
+        IsDisconnected = false;
+        ControlRttMs = null;
+        ConnectionError = null;
+        var savedToken = _tokenStore.LoadToken();
+        HasSavedToken = savedToken is not null;
+        if (savedToken is not null && ServerOriginValidator.TryValidateOrigin(_serverUrlInput, out var origin, out _) && origin is not null)
+        {
+            _client = new XIcolabClient(savedToken, origin);
+            _ = ConnectAndSyncAsync(showToast: true);
+        }
+        else
+        {
+            Snapshot = ControlSnapshotModel.Empty;
+            ShowToast(L.Pick("已切换为远程控制端模式，请填写服务器地址与令牌", "Switched to Remote Server mode. Enter server URL and token."));
+        }
+    }
+
+    public async Task ActivateLocalDirectModeAsync(bool showToast)
+    {
+        try
+        {
+            if (_localServer is null)
+            {
+                var google = new LocalGoogleAndDrive(_localStore);
+                var colab = new LocalColabClient(google);
+                var controller = new LocalControllerService(_localStore, google, colab) { DevMode = _localDevMode };
+                var token = _localStore.GetOrCreateLocalToken();
+                var srv = new LocalHttpServer(controller, token);
+                srv.Start(8765);
+                _localServer = srv;
+            }
+            HasSavedToken = true;
+            ConnectionError = null;
+            OnPropertyChanged(nameof(LocalEndpointDisplay));
+            OnPropertyChanged(nameof(HasLocalDriveOAuth));
+            OnPropertyChanged(nameof(LocalDriveOAuthBadge));
+
+            _client?.Dispose();
+            _client = new XIcolabClient(_localServer.Token, new Uri(_localServer.BaseUrl));
+            await ConnectAndSyncAsync(showToast: showToast);
+        }
+        catch (Exception ex)
+        {
+            HandleNetworkFailure(ex, notifyToast: true);
+        }
+    }
+
+    public void SetLocalDevMode(bool enabled)
+    {
+        if (_localDevMode == enabled) return;
+        _localDevMode = enabled;
+        _tokenStore.SaveLocalDevMode(enabled);
+        if (_localServer is not null) _localServer.Controller.DevMode = enabled;
+        OnPropertyChanged(nameof(LocalDevMode));
+        ShowToast(enabled
+            ? L.Pick("已开启本机开发者模式（允许核心源码热同步）", "Local Dev Mode enabled (core source sync allowed).")
+            : L.Pick("已关闭本机开发者模式", "Local Dev Mode disabled."));
+    }
+
+    public void ImportDriveOAuthJson(string rawJson)
+    {
+        try
+        {
+            if (_localServer is not null)
+            {
+                _localServer.Controller.Google.SaveDriveOAuthFromJson(rawJson);
+            }
+            else
+            {
+                using var google = new LocalGoogleAndDrive(_localStore);
+                google.SaveDriveOAuthFromJson(rawJson);
+            }
+            LocalOAuthJsonInput = "";
+            OnPropertyChanged(nameof(HasLocalDriveOAuth));
+            OnPropertyChanged(nameof(LocalDriveOAuthBadge));
+            ShowToast(L.Pick("Google Drive OAuth 客户端配置已加密保存，现在可以开始 Google 授权啦", "Google Drive OAuth config encrypted & saved. Ready to authorize Google!"));
+        }
+        catch (Exception ex)
+        {
+            ShowToast(FormatError(ex), isError: true);
+        }
+    }
+
+    public void SaveDriveOAuthManual(string clientId, string clientSecret)
+    {
+        try
+        {
+            if (_localServer is not null)
+            {
+                _localServer.Controller.Google.SaveDriveOAuthManual(clientId, clientSecret);
+            }
+            else
+            {
+                using var google = new LocalGoogleAndDrive(_localStore);
+                google.SaveDriveOAuthManual(clientId, clientSecret);
+            }
+            LocalOAuthClientIdInput = "";
+            OnPropertyChanged(nameof(HasLocalDriveOAuth));
+            OnPropertyChanged(nameof(LocalDriveOAuthBadge));
+            ShowToast(L.Pick("Google Drive OAuth 凭据已加密保存", "Google Drive OAuth credentials encrypted & saved."));
+        }
+        catch (Exception ex)
+        {
+            ShowToast(FormatError(ex), isError: true);
+        }
+    }
+
+    public void ClearDriveOAuth()
+    {
+        if (_localServer is not null) _localServer.Controller.Google.ClearDriveOAuth();
+        else _localStore.Remove("drive-oauth.json");
+        OnPropertyChanged(nameof(HasLocalDriveOAuth));
+        OnPropertyChanged(nameof(LocalDriveOAuthBadge));
+        ShowToast(L.Pick("已清除本机 Google Drive OAuth 配置", "Local Google Drive OAuth config cleared."));
+    }
+
+    public string? GetLocalAgentEnvBlock()
+    {
+        if (_localServer is null) return null;
+        return $"XICOLAB_SERVER={_localServer.BaseUrl}\nXICOLAB_TOKEN={_localServer.Token}";
+    }
 
     public async Task SaveConnectionAndConnectAsync(string? newToken)
     {
@@ -1833,6 +2047,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private static string FormatError(Exception ex) => ex switch
     {
         ControlException ce => PhaseHelpers.FriendlyError(ce.Code, ce.Message),
+        LocalProblemException lpe => PhaseHelpers.FriendlyError(lpe.Code, lpe.Message),
         _ => PhaseHelpers.FriendlyError(null, ex.Message)
     };
 
@@ -1874,5 +2089,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _loginPollCts?.Cancel();
         _archivePollCts?.Cancel();
         _client?.Dispose();
+        _localServer?.Dispose();
+        _localServer = null;
     }
 }

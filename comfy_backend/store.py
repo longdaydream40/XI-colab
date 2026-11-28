@@ -16,8 +16,9 @@ class Store:
     def __init__(self, directory: Path):
         self.path = directory.expanduser().resolve()
         self.path.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if self.path.stat().st_uid != os.getuid() or self.path.stat().st_mode & 0o077:
-            raise ValueError("state directory must be owned by this user and mode 0700")
+        if os.name != "nt":
+            if self.path.stat().st_uid != os.getuid() or self.path.stat().st_mode & 0o077:
+                raise ValueError("state directory must be owned by this user and mode 0700")
         self.lock = threading.RLock()
 
     def get(self, name, default=None):

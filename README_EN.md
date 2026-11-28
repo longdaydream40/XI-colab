@@ -1,7 +1,7 @@
 <div align="center">
   <img src="assets/brand/xicolab.png" width="128" height="128" alt="XIcolab" />
   <h1>XIcolab</h1>
-  <p><strong>Turn Google Colab into Your Cross-Platform Cloud ComfyUI Studio</strong><br/>Windows Desktop · Android App · Same-Origin Web Console — Manage Multiple Cloud Runtimes from One Controller</p>
+  <p><strong>Turn Google Colab into Your Cross-Platform Cloud ComfyUI Studio</strong><br/>Windows Desktop · Android App · Same-Origin Web Console — Serverless Local Direct Mode, One-Line Linux Server Deployment &amp; AI Agent ComfyUI Hot-Reload</p>
 
   <p>
     <a href="README.md">简体中文</a> · <strong>English</strong>
@@ -31,6 +31,7 @@
 - [Download Clients](#download-clients)
 - [Prerequisites: Google Drive OAuth Credentials](#prerequisites-google-drive-oauth-credentials)
 - [Controller Deployment Guide](#controller-deployment-guide)
+  - [Quickest: One-Line Linux Server Installer (Recommended)](#quickest-one-line-linux-server-installer-recommended)
   - [Initial Setup](#initial-setup)
   - [Option 1: Localhost or Private LAN](#option-1-localhost-or-private-lan)
   - [Option 2: Tailscale Private Mesh (Recommended)](#option-2-tailscale-private-mesh-recommended)
@@ -39,6 +40,7 @@
   - [Advanced: Token Broker Modes](#advanced-token-broker-modes)
 - [First-Run Walkthrough](#first-run-walkthrough)
 - [Declarative Plugin Protocol & One-Click Repo Deployment](#declarative-plugin-protocol--one-click-repo-deployment)
+- [AI Agent & Code-Driven ComfyUI Hot-Reload (Plan B)](#ai-agent--code-driven-comfyui-hot-reload-plan-b)
 - [Custom ComfyUI Bundles (Optional)](#custom-comfyui-bundles-optional)
 - [Project Structure](#project-structure)
 - [Build from Source & Development Tests](#build-from-source--development-tests)
@@ -66,6 +68,8 @@
 - **Persistent ComfyUI User Settings**: On graceful shutdown, modified `ComfyUI/user/default/comfy.settings.json` files are saved to `.xicolab/comfy.settings.json` inside your mapped `logs` Drive folder and restored automatically on the next launch.
 
 ### Cross-Platform Experience & Operations
+- **Serverless "Local Direct Mode" in Windows EXE & Android APK**: No Linux server required! Both the Windows Desktop app and the Android app ship an embedded native controller engine with an instant **Local Direct (Serverless) vs Remote Server** mode switcher in Settings. Authorize Google Drive & Colab, allocate GPUs, download models, deploy plugins, and open the ComfyUI canvas directly from your PC or phone with zero Python installed (Android automatically runs a foreground keepalive service for WebSocket heartbeats & hourly Drive token renewals; Windows exposes the loopback `/v1/*` API on `127.0.0.1` for local AI Agents & Skills).
+- **Live ComfyUI Hot-Reload API for AI Agents & Code**: Use `/v1/comfy/*` endpoints to hot-restart ComfyUI without releasing the GPU, read real-time logs, sync custom node code/configs safely, install constraint-pinned runtime `pip` packages, and proxy ComfyUI HTTP APIs; optional `--dev-mode` unlocks core source syncing. A reserved [`skills/`](skills/README.md) directory is ready for user-defined Agent Skills.
 - **Unified Frosted-Glass UI & True Fullscreen Canvas**: Native fullscreen on Windows (borderless `F11` / `Esc` + embedded WebView2), Android (Jetpack Compose + immersive system-bar-free fullscreen), and Web (zero-build vanilla frontend + Browser Fullscreen API).
 - **Dual Themes & Live Bilingual Switching**: Instant toggle between **Dark (Obsidian Gold)** and **Light (Peach Soufflé)** glassmorphism themes, plus live **English / 简体中文** switching without restarting.
 - **Event Timeline & Redacted Feedback Archiving**: Inspect raw JSON event details, clear local log views, and submit feedback archived asynchronously to your Google Drive `logs` folder with all secrets and tokens automatically redacted.
@@ -134,8 +138,8 @@ Every tagged release automatically builds, tests, and publishes ready-to-use bin
 
 | Client | Package / Access | Requirements |
 | --- | --- | --- |
-| **Windows 10 / 11 x64** | `XIcolab-Windows-x64.exe` | Single-file self-contained executable (.NET 10 bundled); embedded canvas uses Microsoft Edge WebView2 |
-| **Android 8.0+ (API 26+)** | `XIcolab-Android.apk` | Signed Release APK with Jetpack Compose UI and immersive fullscreen canvas |
+| **Windows 10 / 11 x64** | `XIcolab-Windows-x64.exe` | Single-file self-contained executable (.NET 10 + **serverless Local Direct engine** bundled, zero Python needed); embedded canvas uses Microsoft Edge WebView2 |
+| **Android 8.0+ (API 26+)** | `XIcolab-Android.apk` | Signed Release APK with Jetpack Compose UI, immersive fullscreen canvas, and **dual-mode Local Direct (with foreground keepalive) / Remote Server** support |
 | **Web Console** | `http://<controller-host>:8765/` or `https://<your-domain>/` | Zero install, served directly by the controller over desktop, tablet, or mobile browsers |
 
 ---
@@ -165,7 +169,19 @@ chmod 600 "$HOME/.config/xicolab/drive-client.json"
 
 ## Controller Deployment Guide
 
-> **Host Requirements**: The controller runs on **Linux, macOS, or Windows WSL2** (uses POSIX file locks and `0700` state directory checks; native Windows Python is not supported for the controller). Requires **Python 3.12–3.14** and [**uv**](https://docs.astral.sh/uv/).
+> **Don't have a server?** Download `XIcolab-Windows-x64.exe` or `XIcolab-Android.apk`, switch **Settings → Run Mode** to **Local Direct (Serverless)**, import your `drive-client.json`, and start launching Colab GPUs directly—skip this section entirely!
+>
+> **Linux Controller Requirements**: Runs on **Linux, macOS, or Windows WSL2** with Python 3.12–3.14 and [`uv`](https://docs.astral.sh/uv/). The one-line installer below handles dependencies and background persistence automatically.
+
+### Quickest: One-Line Linux Server Installer (Recommended)
+
+Works across Debian, Ubuntu, Fedora, CentOS/Rocky/Alma, Arch, Alpine, and WSL2, and adapts automatically to `root`, `sudo`-enabled, and non-root/no-`sudo` users:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/longdaydream40/XI-colab/main/scripts/install-server.sh | bash
+```
+
+The interactive wizard lets you pick install directory, listen mode (Loopback / Tailscale / Private LAN / Reverse Proxy), port, Google Drive OAuth JSON path, optional `--dev-mode`, and pairing token, then configures background persistence automatically (system `systemd` → user `systemd --user` → `setsid/nohup` + PID), installs `xicolab-ctl {start|stop|restart|status|logs|url|token}`, and prints all access URLs and your pairing token.
 
 ### Initial Setup
 
@@ -346,6 +362,7 @@ The controller renews short-lived (1-hour) Google Drive access tokens for active
 | `--broker-port` | — | `8766` | Isolated loopback Token Broker port |
 | `--broker-public-url` | `XICOLAB_BROKER_URL` | Empty (Private Relay) | Optional public HTTPS broker prefix |
 | `--cloudflared` | `XICOLAB_CLOUDFLARED` | Lookup on `PATH` | Custom `cloudflared` executable path |
+| `--dev-mode` | `XICOLAB_DEV_MODE` | Off (`0`) | Opt-in flag enabling ComfyUI core source hot-sync (`/v1/comfy/core/sync`) |
 | `--tls-cert` / `--tls-key` | `XICOLAB_TLS_CERT` / `XICOLAB_TLS_KEY` | — | Direct TLS certificate and key paths |
 
 ---
@@ -397,6 +414,23 @@ See the full specification, JSON Schema, and starter template:
 
 ---
 
+## AI Agent & Code-Driven ComfyUI Hot-Reload (Plan B)
+
+Modify custom nodes, configs, Python dependencies, or workflows on a live GPU runtime via scripts or AI Agents without releasing the Colab GPU—talking either to your Linux controller or directly to Windows Local Direct Mode (`http://127.0.0.1:8765`):
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /v1/comfy/nodes/{node_name}/sync` | Sync or delete files inside `ComfyUI/custom_nodes/{node_name}` (strict traversal & `.git` protection), with optional `restart: true`. |
+| `POST /v1/comfy/restart` | Restart only the ComfyUI process (~5–15s) while keeping GPU allocation, Drive mounts, and public tunnel intact. |
+| `GET /v1/comfy/logs?source=comfyui&tail=200` | Read live `comfyui`, `plugin_deps`, `dependencies`, or `startup` logs for rapid debugging. |
+| `POST /v1/comfy/pip` | Install extra runtime packages via `uv pip install --constraint constraints.txt` (core GPU packages protected, CLI flags rejected). |
+| `POST /v1/comfy/proxy` | Proxy ComfyUI native HTTP endpoints (`/object_info`, `/prompt`, `/history`, `/system_stats`, etc.) with controller-managed Basic Auth. |
+| `POST /v1/comfy/core/sync` | Opt-in core ComfyUI file sync; disabled (`403`) by default unless `--dev-mode` is enabled. |
+
+A clean placeholder [`skills/`](skills/README.md) directory is reserved at the repository root for custom AI Agent Skills.
+
+---
+
 ## Custom ComfyUI Bundles (Optional)
 
 When no `bundle` mapping is configured, runtimes automatically fetch a pinned upstream ComfyUI commit and install dependencies with `uv` out of the box.
@@ -427,8 +461,9 @@ XI-colab/
 │   ├── backend/            # Deployment guide, REST API v1 reference & folder mapping template
 │   ├── protocol/           # Declarative plugin protocol spec, JSON Schema & sample plugin template
 │   └── screenshots/        # UI preview screenshots
-├── scripts/                # Build, install, icon generation & cross-client smoke scripts
-├── tests/                  # Pytest suite for controller, worker, Web UI & plugin protocol
+├── scripts/                # One-line Linux installer (install-server.sh), build & smoke scripts
+├── skills/                 # Reserved AI Agent Skills directory (for /v1/comfy/* hot-reload APIs)
+├── tests/                  # Pytest suite for controller, worker, hot-reload, Web UI & plugins
 └── assets/brand/           # XIcolab brand artwork and icons
 ```
 

@@ -5,6 +5,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,6 +35,7 @@ import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Error
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
@@ -41,6 +44,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -49,6 +53,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -69,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.xicolab.studio.model.ControlEventItem
 import app.xicolab.studio.model.HumanLabels
+import app.xicolab.studio.security.ConnectionMode
 import app.xicolab.studio.ui.i18n.AppLanguage
 import app.xicolab.studio.ui.i18n.t
 import app.xicolab.studio.ui.theme.GlassBadge
@@ -178,19 +185,41 @@ private fun ThemeAppearanceCard(ui: ComfyUiState, vm: ComfyViewModel) {
 @Composable
 private fun ServerConnectionCard(ui: ComfyUiState, vm: ComfyViewModel) {
     val pal = LocalGlassPalette.current
+    val context = LocalContext.current
+    val en = ui.language.isEn
     var serverInput by remember(ui.serverUrlInput) { mutableStateOf(ui.serverUrlInput) }
     var tokenInput by remember { mutableStateOf("") }
     var showToken by remember { mutableStateOf(false) }
+    var oauthJsonInput by remember { mutableStateOf("") }
+    var oauthClientId by remember { mutableStateOf("") }
+    var oauthClientSecret by remember { mutableStateOf("") }
+    val isLocalMode = ui.connectionMode == ConnectionMode.LOCAL_DIRECT
+
+    val oauthJsonPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            }.onSuccess { text ->
+                if (!text.isNullOrBlank()) vm.importLocalDriveOAuthJson(text)
+            }.onFailure { err ->
+                vm.showToast(err.message ?: if (en) "Failed to read JSON file." else "读取 JSON 文件失败", isError = true)
+            }
+        }
+    }
 
     GlassCard(elevated = true) {
         GlassSectionHeader(
             title = t("控制端连接", "Controller Connection"),
-            subtitle = t("填写控制端地址与配对令牌，令牌会安全加密保存在本机。", "Enter your controller address and pairing token."),
-            icon = Icons.Rounded.Link,
+            subtitle = if (isLocalMode)
+                t("本机直连模式（免服务器）：手机直接管理授权、开卡与 ComfyUI 部署，并开启前台保活服务。", "Local Direct (Serverless): manage Google auth, GPU allocation, and ComfyUI directly on device with foreground keepalive.")
+            else
+                t("填写控制端地址与配对令牌，令牌会安全加密保存在本机。", "Enter your controller address and pairing token."),
+            icon = if (isLocalMode) Icons.Rounded.Smartphone else Icons.Rounded.Link,
             trailing = {
                 GlassBadge(
                     text = when {
                         ui.isDisconnected -> t("离线", "Offline")
+                        ui.isConnected && isLocalMode -> t("本机直连", "Local Direct")
                         ui.isConnected -> t("已连接", "Connected")
                         else -> t("未连接", "Disconnected")
                     },
@@ -200,42 +229,186 @@ private fun ServerConnectionCard(ui: ComfyUiState, vm: ComfyViewModel) {
                 )
             }
         )
+
         Spacer(Modifier.height(12.dp))
-        GlassTextField(serverInput, { serverInput = it }, t("服务地址", "Server Address"), placeholder = "http://127.0.0.1:8765")
-        Spacer(Modifier.height(10.dp))
-        GlassTextField(
-            value = tokenInput,
-            onValueChange = { tokenInput = it },
-            label = if (ui.hasSavedToken) t("配对令牌（留空沿用已保存令牌）", "Pairing Token (leave blank to keep saved)") else t("配对令牌", "Pairing Token"),
-            visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
-            trailingIcon = {
-                IconButton(onClick = { showToken = !showToken }) {
-                    Icon(if (showToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, contentDescription = null, tint = pal.textSecondary)
+        Text(t("运行模式", "Run Mode"), style = MaterialTheme.typography.labelMedium, color = pal.textSecondary)
+        Spacer(Modifier.height(6.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            listOf(
+                ConnectionMode.LOCAL_DIRECT to (t("本机直连", "Local Direct") to t("无需服务器", "Serverless")),
+                ConnectionMode.REMOTE to (t("远程控制端", "Remote Server") to t("连接 Linux 服务", "Linux Server"))
+            ).forEach { (mode, labels) ->
+                val selected = ui.connectionMode == mode
+                val shape = RoundedCornerShape(pal.controlRadius)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(shape)
+                        .background(if (selected) pal.accentSoftBg else pal.glassInputBg)
+                        .border(if (selected) 1.5.dp else 1.dp, if (selected) pal.accentPrimary else pal.glassBorderTop, shape)
+                        .clickable { vm.setConnectionMode(mode) }
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Text(labels.first, style = MaterialTheme.typography.labelLarge, color = if (selected) pal.accentPrimary else pal.textPrimary, fontWeight = FontWeight.Bold)
+                    Text(labels.second, style = MaterialTheme.typography.bodySmall, color = pal.textSecondary, fontSize = 11.sp)
                 }
             }
-        )
+        }
+
+        Spacer(Modifier.height(12.dp))
+        if (isLocalMode) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(pal.controlRadius))
+                    .background(pal.glassInputBg.copy(alpha = 0.72f))
+                    .border(1.dp, pal.glassBorderTop, RoundedCornerShape(pal.controlRadius))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(t("本机引擎地址（前台保活已开启）", "Local Engine Endpoint (Foreground Keepalive Active)"), style = MaterialTheme.typography.bodySmall, color = pal.textMuted)
+                Text(ui.localEndpoint ?: "http://127.0.0.1:8765", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium, color = pal.textPrimary, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GlassSecondaryButton(
+                        text = t("复制本机 Agent 配置", "Copy Agent Env"),
+                        icon = Icons.Rounded.ContentCopy,
+                        enabled = !ui.localEndpoint.isNullOrBlank() && !ui.localToken.isNullOrBlank(),
+                        onClick = {
+                            val envText = "XICOLAB_SERVER=${ui.localEndpoint}\nXICOLAB_TOKEN=${ui.localToken}"
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("XIcolab Local Agent", envText))
+                            vm.showToast(if (en) "Copied local Agent endpoint & token." else "已复制本机 Agent 地址与令牌")
+                        }
+                    )
+                    GlassSecondaryButton(
+                        text = if (ui.isPinging) "…" else ui.controlRttMs?.let { "${it} ms" } ?: t("测速", "Ping"),
+                        icon = Icons.Rounded.Speed,
+                        enabled = !ui.isPinging && ui.hasSavedToken,
+                        onClick = { vm.pingControlServer() }
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(pal.controlRadius))
+                    .background(pal.glassInputBg.copy(alpha = 0.65f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(t("开发者热同步模式 (--dev-mode)", "Dev Mode (--dev-mode)"), style = MaterialTheme.typography.labelLarge, color = pal.textPrimary)
+                    Text(t("允许同步 ComfyUI 核心源码（高级）", "Allow syncing ComfyUI core source"), style = MaterialTheme.typography.bodySmall, color = pal.textSecondary)
+                }
+                Switch(
+                    checked = ui.localDevMode,
+                    onCheckedChange = { vm.setLocalDevMode(it) },
+                    colors = SwitchDefaults.colors(checkedThumbColor = pal.onAccentPrimary, checkedTrackColor = pal.accentPrimary)
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider(color = pal.glassBorderTop.copy(alpha = 0.5f))
+            Spacer(Modifier.height(12.dp))
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(t("Google Drive OAuth 客户端配置", "Google Drive OAuth Client"), style = MaterialTheme.typography.labelLarge, color = pal.textPrimary)
+                GlassBadge(
+                    text = if (ui.hasLocalDriveOAuth) t("已配置", "Configured") else t("未配置", "Not set"),
+                    accentColor = if (ui.hasLocalDriveOAuth) pal.success else pal.warning,
+                    backgroundColor = if (ui.hasLocalDriveOAuth) pal.successSoft else pal.warningSoft
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                t("Colab 授权已内置公共客户端；仅 Google Drive 需导入桌面端 OAuth JSON（Android Keystore 加密保存）。", "Colab uses the built-in public client; import your Google Cloud Desktop OAuth JSON for Drive (encrypted via Android Keystore)."),
+                style = MaterialTheme.typography.bodySmall, color = pal.textSecondary
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GlassPrimaryButton(
+                    text = t("选择 drive-client.json", "Import JSON File"),
+                    icon = Icons.Rounded.FolderOpen,
+                    onClick = { oauthJsonPicker.launch("*/*") },
+                    modifier = Modifier.weight(1f)
+                )
+                if (ui.hasLocalDriveOAuth) {
+                    GlassSecondaryButton(
+                        text = t("清除", "Clear"),
+                        tint = pal.danger,
+                        onClick = { vm.clearLocalDriveOAuth() }
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            GlassTextField(
+                value = oauthJsonInput,
+                onValueChange = { oauthJsonInput = it },
+                label = t("或直接粘贴 OAuth JSON 内容", "Or paste OAuth JSON content"),
+                singleLine = false,
+                minLines = 2,
+                maxLines = 4
+            )
+            Spacer(Modifier.height(8.dp))
+            GlassSecondaryButton(
+                text = t("解析并保存 JSON", "Save JSON"),
+                enabled = oauthJsonInput.isNotBlank(),
+                onClick = { vm.importLocalDriveOAuthJson(oauthJsonInput); oauthJsonInput = "" }
+            )
+            Spacer(Modifier.height(10.dp))
+            GlassTextField(oauthClientId, { oauthClientId = it }, t("或手动填写 Client ID", "Or enter Client ID"))
+            Spacer(Modifier.height(8.dp))
+            GlassTextField(oauthClientSecret, { oauthClientSecret = it }, "Client Secret", visualTransformation = PasswordVisualTransformation())
+            Spacer(Modifier.height(8.dp))
+            GlassSecondaryButton(
+                text = t("保存手动凭据", "Save Credentials"),
+                enabled = oauthClientId.isNotBlank() && oauthClientSecret.isNotBlank(),
+                onClick = {
+                    vm.saveLocalDriveOAuthManual(oauthClientId, oauthClientSecret)
+                    oauthClientId = ""
+                    oauthClientSecret = ""
+                }
+            )
+        } else {
+            GlassTextField(serverInput, { serverInput = it }, t("服务地址", "Server Address"), placeholder = "http://127.0.0.1:8765")
+            Spacer(Modifier.height(10.dp))
+            GlassTextField(
+                value = tokenInput,
+                onValueChange = { tokenInput = it },
+                label = if (ui.hasSavedToken) t("配对令牌（留空沿用已保存令牌）", "Pairing Token (leave blank to keep saved)") else t("配对令牌", "Pairing Token"),
+                visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showToken = !showToken }) {
+                        Icon(if (showToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, contentDescription = null, tint = pal.textSecondary)
+                    }
+                }
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                GlassPrimaryButton(
+                    text = t("保存并连接", "Save & Connect"),
+                    onClick = { vm.saveConnectionAndConnect(serverInput, tokenInput.ifBlank { null }); tokenInput = "" },
+                    modifier = Modifier.weight(1f)
+                )
+                GlassSecondaryButton(
+                    text = if (ui.isPinging) "…" else ui.controlRttMs?.let { "${it} ms" } ?: t("测速", "Ping"),
+                    icon = Icons.Rounded.Speed,
+                    enabled = !ui.isPinging && ui.hasSavedToken,
+                    onClick = { vm.pingControlServer() }
+                )
+                if (ui.hasSavedToken) {
+                    IconButton(onClick = { vm.clearSavedToken() }) {
+                        Icon(Icons.Rounded.Delete, contentDescription = t("清除令牌", "Clear Token"), tint = pal.danger)
+                    }
+                }
+            }
+        }
         if (!ui.connectionError.isNullOrBlank()) {
             Spacer(Modifier.height(10.dp))
             InlineNoticeBox(ui.connectionError, pal.danger, pal.dangerSoft, Icons.Rounded.Error)
-        }
-        Spacer(Modifier.height(12.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            GlassPrimaryButton(
-                text = t("保存并连接", "Save & Connect"),
-                onClick = { vm.saveConnectionAndConnect(serverInput, tokenInput.ifBlank { null }); tokenInput = "" },
-                modifier = Modifier.weight(1f)
-            )
-            GlassSecondaryButton(
-                text = if (ui.isPinging) "…" else ui.controlRttMs?.let { "${it} ms" } ?: t("测速", "Ping"),
-                icon = Icons.Rounded.Speed,
-                enabled = !ui.isPinging && ui.hasSavedToken,
-                onClick = { vm.pingControlServer() }
-            )
-            if (ui.hasSavedToken) {
-                IconButton(onClick = { vm.clearSavedToken() }) {
-                    Icon(Icons.Rounded.Delete, contentDescription = t("清除令牌", "Clear Token"), tint = pal.danger)
-                }
-            }
         }
     }
 }

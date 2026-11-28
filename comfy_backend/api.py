@@ -14,6 +14,11 @@ from .controller import MAX_PARALLEL_SESSIONS
 from .schema import (
     GPUS,
     MODELS,
+    ComfyCoreSyncRequest,
+    ComfyNodeSyncRequest,
+    ComfyPipRequest,
+    ComfyProxyRequest,
+    ComfyRestartRequest,
     Download,
     Feedback,
     Idle,
@@ -49,6 +54,7 @@ WEB_HEADERS = {
 SessionIdPath = Annotated[str, Field(pattern=r"^[0-9a-fA-F-]{36}$")]
 PluginIdPath = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{1,47}$")]
 JobIdPath = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+NodeNamePath = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")]
 
 
 class LoginComplete(Strict):
@@ -63,13 +69,19 @@ class BodyLimit:
         if scope["type"] != "http" or scope["method"] not in ("POST", "PUT", "PATCH"):
             await self.app(scope, receive, send)
             return
+        path = scope.get("path", "")
+        limit = (
+            2_000_000
+            if ("/comfy/nodes/" in path or path.endswith("/comfy/core/sync"))
+            else 128_000
+        )
         body = bytearray()
         while True:
             msg = await receive()
             if msg["type"] != "http.request":
                 return
             part = msg.get("body", b"")
-            if len(body) + len(part) > 128_000:
+            if len(body) + len(part) > limit:
                 response = JSONResponse(
                     {"code": "body_too_large", "message": "Request is too large."}, status_code=413
                 )
@@ -195,6 +207,8 @@ def create_api(controller, api_key):
             "cpu_download_mode": True,
             "smart_downloads": True,
             "plugin_protocol": 1,
+            "hot_reload": True,
+            "dev_mode": bool(getattr(controller, "dev_mode", False)),
             "max_parallel_sessions": MAX_PARALLEL_SESSIONS,
         }
 
@@ -402,5 +416,86 @@ def create_api(controller, api_key):
     @api.post("/v1/plugins/jobs/{job_id}/cancel", dependencies=auth)
     def cancel_plugin_deploy_job(job_id: JobIdPath):
         return controller.plugin_job_cancel(job_id)
+
+    # --- Plan B: Live ComfyUI hot-reload, logs, node sync, pip & proxy ---
+
+    @api.post("/v1/comfy/restart", dependencies=auth)
+    def comfy_restart_default(
+        req: ComfyRestartRequest | None = None,
+        session_id: Annotated[str | None, Query(pattern=r"^[0-9a-fA-F-]{36}$")] = None,
+    ):
+        return controller.comfy_restart(req or ComfyRestartRequest(), session_id=session_id)
+
+    @api.post("/v1/sessions/{session_id}/comfy/restart", dependencies=auth)
+    def comfy_restart_session(
+        session_id: SessionIdPath,
+        req: ComfyRestartRequest | None = None,
+    ):
+        return controller.comfy_restart(req or ComfyRestartRequest(), session_id=session_id)
+
+    @api.get("/v1/comfy/logs", dependencies=auth)
+    def comfy_logs_default(
+        source: Annotated[str, Query(pattern=r"^(comfyui|plugin_deps|dependencies|startup)$")] = "comfyui",
+        tail: Annotated[int, Query(ge=1, le=1000)] = 200,
+        session_id: Annotated[str | None, Query(pattern=r"^[0-9a-fA-F-]{36}$")] = None,
+    ):
+        return controller.comfy_logs(source=source, tail=tail, session_id=session_id)
+
+    @api.get("/v1/sessions/{session_id}/comfy/logs", dependencies=auth)
+    def comfy_logs_session(
+        session_id: SessionIdPath,
+        source: Annotated[str, Query(pattern=r"^(comfyui|plugin_deps|dependencies|startup)$")] = "comfyui",
+        tail: Annotated[int, Query(ge=1, le=1000)] = 200,
+    ):
+        return controller.comfy_logs(source=source, tail=tail, session_id=session_id)
+
+    @api.post("/v1/comfy/nodes/{node_name}/sync", dependencies=auth)
+    def comfy_sync_node_default(
+        node_name: NodeNamePath,
+        req: ComfyNodeSyncRequest,
+        session_id: Annotated[str | None, Query(pattern=r"^[0-9a-fA-F-]{36}$")] = None,
+    ):
+        return controller.comfy_sync_node(node_name, req, session_id=session_id)
+
+    @api.post("/v1/sessions/{session_id}/comfy/nodes/{node_name}/sync", dependencies=auth)
+    def comfy_sync_node_session(
+        session_id: SessionIdPath,
+        node_name: NodeNamePath,
+        req: ComfyNodeSyncRequest,
+    ):
+        return controller.comfy_sync_node(node_name, req, session_id=session_id)
+
+    @api.post("/v1/comfy/core/sync", dependencies=auth)
+    def comfy_sync_core_default(
+        req: ComfyCoreSyncRequest,
+        session_id: Annotated[str | None, Query(pattern=r"^[0-9a-fA-F-]{36}$")] = None,
+    ):
+        return controller.comfy_sync_core(req, session_id=session_id)
+
+    @api.post("/v1/sessions/{session_id}/comfy/core/sync", dependencies=auth)
+    def comfy_sync_core_session(session_id: SessionIdPath, req: ComfyCoreSyncRequest):
+        return controller.comfy_sync_core(req, session_id=session_id)
+
+    @api.post("/v1/comfy/pip", dependencies=auth)
+    def comfy_pip_default(
+        req: ComfyPipRequest,
+        session_id: Annotated[str | None, Query(pattern=r"^[0-9a-fA-F-]{36}$")] = None,
+    ):
+        return controller.comfy_pip(req, session_id=session_id)
+
+    @api.post("/v1/sessions/{session_id}/comfy/pip", dependencies=auth)
+    def comfy_pip_session(session_id: SessionIdPath, req: ComfyPipRequest):
+        return controller.comfy_pip(req, session_id=session_id)
+
+    @api.post("/v1/comfy/proxy", dependencies=auth)
+    def comfy_proxy_default(
+        req: ComfyProxyRequest,
+        session_id: Annotated[str | None, Query(pattern=r"^[0-9a-fA-F-]{36}$")] = None,
+    ):
+        return controller.comfy_proxy(req, session_id=session_id)
+
+    @api.post("/v1/sessions/{session_id}/comfy/proxy", dependencies=auth)
+    def comfy_proxy_session(session_id: SessionIdPath, req: ComfyProxyRequest):
+        return controller.comfy_proxy(req, session_id=session_id)
 
     return api

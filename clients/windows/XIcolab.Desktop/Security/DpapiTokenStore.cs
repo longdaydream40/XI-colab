@@ -13,6 +13,12 @@ public enum AppThemeMode
     PeachSouffle
 }
 
+public enum AppConnectionMode
+{
+    RemoteServer,
+    LocalDirect
+}
+
 public static class ServerOriginValidator
 {
     public const string DefaultServerUrl = "http://127.0.0.1:8765";
@@ -62,6 +68,8 @@ public sealed class DpapiTokenStore
         public string ServerUrl { get; set; } = ServerOriginValidator.DefaultServerUrl;
         public string Theme { get; set; } = nameof(AppThemeMode.ObsidianLuxe);
         public string Language { get; set; } = nameof(AppLanguage.Zh);
+        public string ConnectionMode { get; set; } = nameof(AppConnectionMode.RemoteServer);
+        public bool LocalDevMode { get; set; }
         public string? ProtectedTokenBase64 { get; set; }
         public string? LogsClearedBefore { get; set; }
     }
@@ -116,6 +124,30 @@ public sealed class DpapiTokenStore
     {
         var cfg = ReadConfig();
         cfg.Language = lang.ToString();
+        WriteConfig(cfg);
+    }
+
+    public AppConnectionMode LoadConnectionMode()
+    {
+        var cfg = ReadConfig();
+        return Enum.TryParse<AppConnectionMode>(cfg.ConnectionMode, ignoreCase: true, out var mode)
+            ? mode
+            : AppConnectionMode.RemoteServer;
+    }
+
+    public void SaveConnectionMode(AppConnectionMode mode)
+    {
+        var cfg = ReadConfig();
+        cfg.ConnectionMode = mode.ToString();
+        WriteConfig(cfg);
+    }
+
+    public bool LoadLocalDevMode() => ReadConfig().LocalDevMode;
+
+    public void SaveLocalDevMode(bool enabled)
+    {
+        var cfg = ReadConfig();
+        cfg.LocalDevMode = enabled;
         WriteConfig(cfg);
     }
 

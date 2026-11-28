@@ -44,7 +44,7 @@ RETRYABLE_ALLOC_CODES = frozenset(
 
 
 class Controller:
-    def __init__(self, store, google, drive, colab, broker):
+    def __init__(self, store, google, drive, colab, broker, dev_mode: bool = False):
         self.store, self.google, self.drive, self.colab, self.broker = (
             store,
             google,
@@ -52,6 +52,7 @@ class Controller:
             colab,
             broker,
         )
+        self.dev_mode = bool(dev_mode)
         self.lock = threading.RLock()
         self.preflight_cache = None
         self.usage_cache = None
@@ -579,6 +580,7 @@ class Controller:
                 plugin_comfy_commit=plan.get("comfy_commit"),
                 plugin_comfy_settings=plan.get("comfy_settings", {}),
                 plugin_preload_models=plan.get("preload_models", {}),
+                dev_mode=self.dev_mode,
                 bundle_sha256=config.bundle_sha256,
                 requirements_sha256=config.requirements_sha256,
                 download_limit=100 * 1024**3,
@@ -949,7 +951,7 @@ class Controller:
             raise Problem("worker_not_running", "No running runtime is available.")
         return current
 
-    def _worker_call(self, current, cmd, data):
+    def _worker_call(self, current, cmd, data, read_timeout=12):
         url = current.get("url") or ""
         if not WORKBENCH.fullmatch(url):
             raise Problem("invalid_workbench", "Worker address was not verified.", 502)
@@ -958,18 +960,146 @@ class Controller:
                 url + "/_xicolab/" + cmd,
                 json=data,
                 headers={"Authorization": "Bearer " + current["worker_key"]},
-                timeout=(6, 12),
+                timeout=(6, read_timeout),
                 allow_redirects=False,
             )
             if response.status_code == 409:
-                raise Problem("worker_busy", "The worker is busy or stopping.")
+                msg = "The worker is busy or stopping."
+                try:
+                    msg = response.json().get("error") or msg
+                except ValueError:
+                    pass
+                raise Problem("worker_busy", msg, 409)
+            if response.status_code in (403, 422):
+                msg = "Operation rejected by worker."
+                try:
+                    msg = response.json().get("error") or msg
+                except ValueError:
+                    pass
+                code = "dev_mode_disabled" if response.status_code == 403 else "invalid_worker_request"
+                raise Problem(code, msg, response.status_code)
             if response.status_code not in (200, 202):
-                raise ValueError
+                msg = "The worker did not acknowledge the operation."
+                try:
+                    msg = response.json().get("error") or msg
+                except ValueError:
+                    pass
+                raise Problem("worker_unavailable", msg, 502)
             return response.json()
+        except Problem:
+            raise
         except (requests.RequestException, ValueError):
             raise Problem(
                 "worker_unavailable", "The worker did not acknowledge the operation.", 502
             ) from None
+
+    def _running_gpu(self, session_id=None):
+        current = self._running(session_id)
+        if current.get("gpu") == "CPU":
+            raise Problem(
+                "cpu_mode_no_canvas",
+                "CPU download mode does not run ComfyUI.",
+                409,
+            )
+        return current
+
+    def comfy_restart(self, req, session_id=None):
+        current = self._running_gpu(session_id)
+        res = self._worker_call(
+            current,
+            "restart_comfy",
+            {"timeout_seconds": req.timeout_seconds},
+            read_timeout=req.timeout_seconds + 20,
+        )
+        self._event(current, "comfy_restarted")
+        return {**res, "session_id": current["id"]}
+
+    def comfy_logs(self, source="comfyui", tail=200, session_id=None):
+        current = self._running(session_id)
+        res = self._worker_call(
+            current,
+            "comfy_logs",
+            {"source": source, "tail": tail},
+            read_timeout=20,
+        )
+        return {**res, "session_id": current["id"]}
+
+    def comfy_sync_node(self, node_name: str, req, session_id=None):
+        current = self._running_gpu(session_id)
+        payload = {
+            "node_name": node_name,
+            "files": [f.model_dump() for f in req.files],
+            "restart": req.restart,
+        }
+        res = self._worker_call(
+            current,
+            "sync_node",
+            payload,
+            read_timeout=120 if req.restart else 30,
+        )
+        self._event(current, "comfy_node_synced", node=node_name, restarted=bool(res.get("restarted")))
+        return {**res, "session_id": current["id"]}
+
+    def comfy_sync_core(self, req, session_id=None):
+        if not self.dev_mode:
+            raise Problem(
+                "dev_mode_disabled",
+                "Core ComfyUI source syncing is disabled. Start controller with --dev-mode to enable.",
+                403,
+            )
+        current = self._running_gpu(session_id)
+        payload = {"files": [f.model_dump() for f in req.files], "restart": req.restart}
+        res = self._worker_call(
+            current,
+            "sync_core",
+            payload,
+            read_timeout=120 if req.restart else 30,
+        )
+        self._event(current, "comfy_core_synced", restarted=bool(res.get("restarted")))
+        return {**res, "session_id": current["id"]}
+
+    def comfy_pip(self, req, session_id=None):
+        current = self._running_gpu(session_id)
+        res = self._worker_call(
+            current,
+            "pip_install",
+            {"packages": req.packages, "restart": req.restart},
+            read_timeout=320,
+        )
+        self._event(current, "comfy_pip_installed", packages=req.packages)
+        return {**res, "session_id": current["id"]}
+
+    def comfy_proxy(self, req, session_id=None):
+        current = self._running_gpu(session_id)
+        url = current.get("url") or ""
+        if not WORKBENCH.fullmatch(url):
+            raise Problem("invalid_workbench", "Worker address was not verified.", 502)
+        target = url + req.path
+        try:
+            kwargs = {
+                "auth": ("xicolab", current["password"]),
+                "timeout": (6, 45),
+                "allow_redirects": False,
+            }
+            if req.body is not None:
+                kwargs["json"] = req.body
+            resp = requests.request(req.method, target, **kwargs)
+            ctype = resp.headers.get("Content-Type", "")
+            if "application/json" in ctype:
+                try:
+                    data = resp.json()
+                except ValueError:
+                    data = resp.text[:65536]
+            else:
+                data = resp.text[:65536]
+            return {
+                "status": resp.status_code,
+                "content_type": ctype,
+                "data": data,
+                "session_id": current["id"],
+            }
+        except requests.RequestException:
+            raise Problem("comfy_unreachable", "Could not reach ComfyUI on the running instance.", 502) from None
 
     def idle(self, minutes, session_id=None):
         current = self._running(session_id)

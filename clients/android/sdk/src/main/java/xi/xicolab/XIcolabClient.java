@@ -222,6 +222,49 @@ public final class XIcolabClient {
         return call("POST", "/v1/plugins/jobs/" + encoded(jobId) + "/cancel", null);
     }
 
+    public CompletableFuture<JSONObject> comfyRestart(JSONObject payload, String sessionId) {
+        String path = (sessionId == null || sessionId.isEmpty())
+                ? "/v1/comfy/restart"
+                : "/v1/sessions/" + encoded(sessionId) + "/comfy/restart";
+        return call("POST", path, payload == null ? new JSONObject() : payload);
+    }
+
+    public CompletableFuture<JSONObject> comfyLogs(String source, int tail, String sessionId) {
+        String qs = "?source=" + encoded(source == null ? "comfyui" : source) + "&tail=" + tail;
+        String path = (sessionId == null || sessionId.isEmpty())
+                ? "/v1/comfy/logs" + qs
+                : "/v1/sessions/" + encoded(sessionId) + "/comfy/logs" + qs;
+        return call("GET", path, null);
+    }
+
+    public CompletableFuture<JSONObject> comfySyncNode(String nodeName, JSONObject payload, String sessionId) {
+        String path = (sessionId == null || sessionId.isEmpty())
+                ? "/v1/comfy/nodes/" + encoded(nodeName) + "/sync"
+                : "/v1/sessions/" + encoded(sessionId) + "/comfy/nodes/" + encoded(nodeName) + "/sync";
+        return call("POST", path, payload);
+    }
+
+    public CompletableFuture<JSONObject> comfySyncCore(JSONObject payload, String sessionId) {
+        String path = (sessionId == null || sessionId.isEmpty())
+                ? "/v1/comfy/core/sync"
+                : "/v1/sessions/" + encoded(sessionId) + "/comfy/core/sync";
+        return call("POST", path, payload);
+    }
+
+    public CompletableFuture<JSONObject> comfyPip(JSONObject payload, String sessionId) {
+        String path = (sessionId == null || sessionId.isEmpty())
+                ? "/v1/comfy/pip"
+                : "/v1/sessions/" + encoded(sessionId) + "/comfy/pip";
+        return call("POST", path, payload);
+    }
+
+    public CompletableFuture<JSONObject> comfyProxy(JSONObject payload, String sessionId) {
+        String path = (sessionId == null || sessionId.isEmpty())
+                ? "/v1/comfy/proxy"
+                : "/v1/sessions/" + encoded(sessionId) + "/comfy/proxy";
+        return call("POST", path, payload);
+    }
+
     public CompletableFuture<Workbench> workbench() { return workbench(null); }
     public CompletableFuture<Workbench> workbench(String sessionId) {
         String path = (sessionId == null || sessionId.isEmpty())

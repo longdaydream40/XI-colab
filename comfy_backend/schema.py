@@ -1,4 +1,4 @@
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints, field_validator
@@ -137,6 +137,64 @@ class PluginDeployRequest(Strict):
     auto_launch_cpu: bool = True
     auto_release_cpu: bool = True
     session_id: UUID | None = None
+
+
+class ComfyRestartRequest(Strict):
+    timeout_seconds: int = Field(default=90, ge=15, le=240)
+
+
+class ComfyFileSyncEntry(Strict):
+    path: str = Field(min_length=1, max_length=260)
+    content: str | None = Field(default=None, max_length=524_288)
+    delete: bool = False
+
+    @field_validator("path")
+    @classmethod
+    def check_relpath(cls, value: str) -> str:
+        cleaned = value.strip().lstrip("./")
+        if (
+            not cleaned
+            or cleaned.startswith("/")
+            or any(c in cleaned for c in "\\:\r\n\x00")
+            or any(part in ("", ".", "..", ".git") or part != part.strip() for part in cleaned.split("/"))
+        ):
+            raise ValueError("path must be a safe relative path")
+        return cleaned
+
+
+class ComfyNodeSyncRequest(Strict):
+    files: list[ComfyFileSyncEntry] = Field(min_length=1, max_length=50)
+    restart: bool = False
+
+
+class ComfyCoreSyncRequest(Strict):
+    files: list[ComfyFileSyncEntry] = Field(min_length=1, max_length=30)
+    restart: bool = False
+
+
+class ComfyPipRequest(Strict):
+    packages: list[str] = Field(min_length=1, max_length=20)
+    restart: bool = False
+
+
+class ComfyProxyRequest(Strict):
+    method: Literal["GET", "POST", "PUT", "DELETE"] = "GET"
+    path: str = Field(min_length=1, max_length=1000)
+    body: Any = None
+
+    @field_validator("path")
+    @classmethod
+    def check_proxy_path(cls, value: str) -> str:
+        cleaned = value.strip()
+        if (
+            not cleaned.startswith("/")
+            or cleaned.startswith("//")
+            or cleaned.startswith("/_xicolab")
+            or ".." in cleaned
+            or any(c in cleaned for c in "\r\n\x00\\")
+        ):
+            raise ValueError("proxy path must be a safe ComfyUI relative path starting with /")
+        return cleaned
 
 
 class Problem(RuntimeError):

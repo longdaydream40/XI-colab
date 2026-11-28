@@ -9,7 +9,7 @@ plugins {
 
 val repoRoot: File = rootProject.projectDir.parentFile.parentFile
 val versionFile = File(repoRoot, "VERSION")
-val appVersionName: String = if (versionFile.exists()) versionFile.readText().trim().ifEmpty { "1.2.0" } else "1.2.0"
+val appVersionName: String = if (versionFile.exists()) versionFile.readText().trim().ifEmpty { "1.3.0" } else "1.3.0"
 
 // Persistent Release keystore stored in clients/android/.signing/ (gitignored)
 val keystoreDir = File(rootProject.projectDir, ".signing")
@@ -75,7 +75,7 @@ android {
         applicationId = "app.xicolab.studio"
         minSdk = 26
         targetSdk = 37
-        versionCode = 20200
+        versionCode = 20300
         versionName = appVersionName
         vectorDrawables {
             useSupportLibrary = true
@@ -118,6 +118,7 @@ android {
     sourceSets {
         getByName("main") {
             java.directories.add(File(rootProject.projectDir, "sdk/src/main/java").absolutePath)
+            assets.directories.add(layout.buildDirectory.dir("generated/workerAssets").get().asFile.absolutePath)
         }
     }
 
@@ -175,4 +176,16 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
+}
+
+val syncWorkerAssets by tasks.registering(Copy::class) {
+    from(File(repoRoot, "comfy_backend/worker.py"))
+    from(File(repoRoot, "comfy_backend/transfer.py"))
+    into(layout.buildDirectory.dir("generated/workerAssets/worker"))
+}
+
+tasks.configureEach {
+    if (name.startsWith("merge") && name.endsWith("Assets")) {
+        dependsOn(syncWorkerAssets)
+    }
 }

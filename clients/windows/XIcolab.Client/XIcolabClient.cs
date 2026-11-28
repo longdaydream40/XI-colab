@@ -146,6 +146,36 @@ public sealed class XIcolabClient : IDisposable
     public Task<JsonElement> CancelPluginJobAsync(string jobId, CancellationToken ct = default) =>
         Post($"/v1/plugins/jobs/{Uri.EscapeDataString(jobId)}/cancel", null, ct);
 
+    public Task<JsonElement> ComfyRestartAsync(object? payload = null, string? sessionId = null, CancellationToken ct = default) =>
+        string.IsNullOrWhiteSpace(sessionId)
+            ? Post("/v1/comfy/restart", payload ?? new { }, ct)
+            : Post($"/v1/sessions/{Uri.EscapeDataString(sessionId)}/comfy/restart", payload ?? new { }, ct);
+
+    public Task<JsonElement> ComfyLogsAsync(string source = "comfyui", int tail = 200, string? sessionId = null, CancellationToken ct = default) =>
+        string.IsNullOrWhiteSpace(sessionId)
+            ? Get($"/v1/comfy/logs?source={Uri.EscapeDataString(source)}&tail={tail}", ct)
+            : Get($"/v1/sessions/{Uri.EscapeDataString(sessionId)}/comfy/logs?source={Uri.EscapeDataString(source)}&tail={tail}", ct);
+
+    public Task<JsonElement> ComfySyncNodeAsync(string nodeName, object payload, string? sessionId = null, CancellationToken ct = default) =>
+        string.IsNullOrWhiteSpace(sessionId)
+            ? Post($"/v1/comfy/nodes/{Uri.EscapeDataString(nodeName)}/sync", payload, ct)
+            : Post($"/v1/sessions/{Uri.EscapeDataString(sessionId)}/comfy/nodes/{Uri.EscapeDataString(nodeName)}/sync", payload, ct);
+
+    public Task<JsonElement> ComfySyncCoreAsync(object payload, string? sessionId = null, CancellationToken ct = default) =>
+        string.IsNullOrWhiteSpace(sessionId)
+            ? Post("/v1/comfy/core/sync", payload, ct)
+            : Post($"/v1/sessions/{Uri.EscapeDataString(sessionId)}/comfy/core/sync", payload, ct);
+
+    public Task<JsonElement> ComfyPipAsync(object payload, string? sessionId = null, CancellationToken ct = default) =>
+        string.IsNullOrWhiteSpace(sessionId)
+            ? Post("/v1/comfy/pip", payload, ct)
+            : Post($"/v1/sessions/{Uri.EscapeDataString(sessionId)}/comfy/pip", payload, ct);
+
+    public Task<JsonElement> ComfyProxyAsync(object payload, string? sessionId = null, CancellationToken ct = default) =>
+        string.IsNullOrWhiteSpace(sessionId)
+            ? Post("/v1/comfy/proxy", payload, ct)
+            : Post($"/v1/sessions/{Uri.EscapeDataString(sessionId)}/comfy/proxy", payload, ct);
+
     public async Task<WorkbenchCredentials> WorkbenchAsync(string? sessionId = null, CancellationToken ct = default)
     {
         var path = string.IsNullOrWhiteSpace(sessionId)

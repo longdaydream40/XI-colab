@@ -5,6 +5,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.xicolab.studio.data.ControlApiException
 import app.xicolab.studio.data.ControlRepository
+import app.xicolab.studio.local.LocalGoogleAndDrive
+import app.xicolab.studio.local.LocalProblemException
+import app.xicolab.studio.local.LocalRuntimeHost
+import app.xicolab.studio.local.LocalStateStore
 import app.xicolab.studio.model.ArchiveReceipt
 import app.xicolab.studio.model.Capabilities
 import app.xicolab.studio.model.ControlEventItem
@@ -23,10 +27,12 @@ import app.xicolab.studio.model.SessionPhase
 import app.xicolab.studio.model.SessionState
 import app.xicolab.studio.model.WorkbenchSessionInfo
 import app.xicolab.studio.security.AppThemeMode
+import app.xicolab.studio.security.ConnectionMode
 import app.xicolab.studio.security.SecureTokenStore
 import app.xicolab.studio.security.ServerConfigValidator
 import app.xicolab.studio.ui.i18n.AppLanguage
 import app.xicolab.studio.ui.i18n.pick
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,6 +41,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.URI
 
 enum class AppDestination(val titleZh: String, val titleEn: String, val shortZh: String, val shortEn: String) {
     DASHBOARD("实例与启动", "Instances", "实例", "Home"),
@@ -54,7 +62,12 @@ data class ComfyUiState(
     val themeMode: AppThemeMode = AppThemeMode.OBSIDIAN_LUXE,
     val language: AppLanguage = AppLanguage.ZH,
     val destination: AppDestination = AppDestination.DASHBOARD,
-    // Connection
+    // Connection & Dual-Mode Engine
+    val connectionMode: ConnectionMode = ConnectionMode.REMOTE,
+    val localEndpoint: String? = null,
+    val localToken: String? = null,
+    val hasLocalDriveOAuth: Boolean = false,
+    val localDevMode: Boolean = false,
     val serverUrlInput: String = ServerConfigValidator.DEFAULT_SERVER_URL,
     val hasSavedToken: Boolean = false,
     val isConnected: Boolean = false,
@@ -175,16 +188,22 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
     init {
         val savedTheme = tokenStore.loadThemeMode()
         val savedLang = tokenStore.loadLanguage()
+        val savedMode = tokenStore.loadConnectionMode()
+        val savedDevMode = tokenStore.loadLocalDevMode()
         val savedServer = tokenStore.loadServerUrl()
         val savedToken = tokenStore.loadToken()
         val savedLogsCutoff = tokenStore.loadLogsClearedBefore()
+        val hasLocalOAuth = runCatching { LocalGoogleAndDrive(LocalStateStore(application)).hasDriveOAuthClient }.getOrDefault(false)
 
         _ui.update {
             it.copy(
                 themeMode = savedTheme,
                 language = savedLang,
+                connectionMode = savedMode,
+                localDevMode = savedDevMode,
+                hasLocalDriveOAuth = hasLocalOAuth,
                 serverUrlInput = savedServer,
-                hasSavedToken = savedToken != null,
+                hasSavedToken = savedMode == ConnectionMode.LOCAL_DIRECT || savedToken != null,
                 logsClearedBefore = savedLogsCutoff,
                 driveStack = listOf(DriveBreadcrumb("root", pick("我的云端硬盘", "My Drive", savedLang)))
             )
@@ -192,7 +211,9 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
 
         startClockTicker()
 
-        if (savedToken != null) {
+        if (savedMode == ConnectionMode.LOCAL_DIRECT) {
+            activateLocalDirectMode(showToast = false)
+        } else if (savedToken != null) {
             ServerConfigValidator.normalizeAndValidateOrigin(savedServer, savedLang.isEn).onSuccess { uri ->
                 repository.configure(uri, savedToken)
                 connectAndSync(showToast = false)
@@ -293,6 +314,143 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissToast() {
         toastJob?.cancel()
         _ui.update { it.copy(toastMessage = null) }
+    }
+
+    fun setConnectionMode(mode: ConnectionMode) {
+        if (_ui.value.connectionMode == mode) return
+        if (_ui.value.snapshot.hasAnyActiveSession) {
+            showToast(msg("请先停止所有运行中的实例再切换运行模式", "Stop all active instances before switching run mode."), isError = true)
+            return
+        }
+        tokenStore.saveConnectionMode(mode)
+        pollingJob?.cancel()
+        loginPollJob?.cancel()
+        _ui.update {
+            it.copy(
+                connectionMode = mode,
+                workbench = null,
+                preflight = null,
+                mappingsDirty = false,
+                loginFlow = null,
+                loginError = null,
+                connectionError = null
+            )
+        }
+        if (mode == ConnectionMode.LOCAL_DIRECT) {
+            activateLocalDirectMode(showToast = true)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            LocalRuntimeHost.stopAll(getApplication())
+        }
+        repository.clearConfiguration()
+        val savedServer = tokenStore.loadServerUrl()
+        val savedToken = tokenStore.loadToken()
+        _ui.update {
+            it.copy(
+                localEndpoint = null,
+                localToken = null,
+                serverUrlInput = savedServer,
+                hasSavedToken = savedToken != null,
+                isConnected = false,
+                isDisconnected = false,
+                controlRttMs = null,
+                snapshot = if (savedToken == null) ControlSnapshot() else it.snapshot
+            )
+        }
+        if (savedToken != null) {
+            ServerConfigValidator.normalizeAndValidateOrigin(savedServer, lang.isEn).onSuccess { uri ->
+                repository.configure(uri, savedToken)
+                connectAndSync(showToast = true)
+            }
+        } else {
+            showToast(msg("已切换为远程控制端模式，请填写服务器地址与令牌", "Switched to Remote Server mode. Enter server URL and token."))
+        }
+    }
+
+    private fun activateLocalDirectMode(showToast: Boolean) {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val srv = LocalRuntimeHost.ensureStarted(getApplication())
+                    srv.engine.devMode = _ui.value.localDevMode
+                    srv
+                }
+            }.onSuccess { srv ->
+                repository.configure(URI.create(srv.baseUrl), srv.token)
+                _ui.update {
+                    it.copy(
+                        connectionMode = ConnectionMode.LOCAL_DIRECT,
+                        localEndpoint = srv.baseUrl,
+                        localToken = srv.token,
+                        hasLocalDriveOAuth = srv.engine.google.hasDriveOAuthClient,
+                        hasSavedToken = true,
+                        connectionError = null
+                    )
+                }
+                connectAndSync(showToast = showToast)
+            }.onFailure { err ->
+                handleConnectionFailure(err, notifyToast = true)
+            }
+        }
+    }
+
+    fun setLocalDevMode(enabled: Boolean) {
+        tokenStore.saveLocalDevMode(enabled)
+        LocalRuntimeHost.currentServer()?.engine?.devMode = enabled
+        _ui.update { it.copy(localDevMode = enabled) }
+        showToast(
+            if (enabled) msg("已开启本机开发者模式（允许核心源码热同步）", "Local Dev Mode enabled (core source sync allowed).")
+            else msg("已关闭本机开发者模式", "Local Dev Mode disabled.")
+        )
+    }
+
+    fun importLocalDriveOAuthJson(rawJson: String) {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val google = LocalRuntimeHost.currentServer()?.engine?.google
+                        ?: LocalGoogleAndDrive(LocalStateStore(getApplication()))
+                    google.saveDriveOAuthFromJson(rawJson)
+                    google.hasDriveOAuthClient
+                }
+            }.onSuccess { configured ->
+                _ui.update { it.copy(hasLocalDriveOAuth = configured) }
+                showToast(msg("Google Drive OAuth JSON 已加密保存，现在可以开始 Google 授权", "Google Drive OAuth JSON encrypted & saved. Ready to authorize Google!"))
+            }.onFailure { err ->
+                showToast(friendlyThrowable(err), isError = true)
+            }
+        }
+    }
+
+    fun saveLocalDriveOAuthManual(clientId: String, clientSecret: String) {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val google = LocalRuntimeHost.currentServer()?.engine?.google
+                        ?: LocalGoogleAndDrive(LocalStateStore(getApplication()))
+                    google.saveDriveOAuthManual(clientId, clientSecret)
+                    google.hasDriveOAuthClient
+                }
+            }.onSuccess { configured ->
+                _ui.update { it.copy(hasLocalDriveOAuth = configured) }
+                showToast(msg("Google Drive OAuth 凭据已加密保存", "Google Drive OAuth credentials encrypted & saved."))
+            }.onFailure { err ->
+                showToast(friendlyThrowable(err), isError = true)
+            }
+        }
+    }
+
+    fun clearLocalDriveOAuth() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val google = LocalRuntimeHost.currentServer()?.engine?.google
+                    ?: LocalGoogleAndDrive(LocalStateStore(getApplication()))
+                google.clearDriveOAuth()
+            }
+            _ui.update { it.copy(hasLocalDriveOAuth = false) }
+            showToast(msg("已清除本机 Google Drive OAuth 配置", "Local Google Drive OAuth config cleared."))
+        }
     }
 
     fun saveConnectionAndConnect(serverUrl: String, newToken: String?) {
@@ -471,6 +629,7 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun friendlyThrowable(err: Throwable): String = when (err) {
         is ControlApiException -> HumanLabels.friendlyError(err.code, err.message, lang.isEn)
+        is LocalProblemException -> HumanLabels.friendlyError(err.code, err.message, lang.isEn)
         else -> HumanLabels.friendlyError(null, err.message, lang.isEn)
     }
 

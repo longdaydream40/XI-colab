@@ -251,4 +251,11 @@ AssertTrue(pSnap.PluginDeploy is not null && pSnap.PluginDeploy.IsActive, "Activ
 AssertTrue(Math.Abs(pSnap.PluginDeploy!.Items[0].ProgressPercent - 25.0) < 0.01, "Plugin item progress parsed");
 AssertTrue(PhaseHelpers.FriendlyError("plugin_conflict").Contains("冲突"), "Plugin conflict friendly error");
 
-Console.WriteLine("XIcolab Windows desktop model, multi-session, smart download, plugin protocol, i18n and security guard tests PASSED.");
+// 8. Plan B hot-reload & Local Direct Mode capabilities
+using var capDoc = JsonDocument.Parse("""{"gpu_choices":["CPU","L4"],"max_parallel_sessions":5,"hot_reload":true,"dev_mode":true,"local_direct_mode":true}""");
+var caps = CapabilitiesModel.FromJson(capDoc.RootElement);
+AssertTrue(caps.HotReload && caps.DevMode && caps.LocalDirectMode, "HotReload/DevMode/LocalDirectMode capabilities parsed");
+AssertTrue(PhaseHelpers.FriendlyError("oauth_not_configured").Contains("OAuth"), "OAuth missing friendly error");
+AssertTrue(PhaseHelpers.FriendlyError("dev_mode_disabled").Contains("dev-mode"), "Dev mode disabled friendly error");
+
+Console.WriteLine("XIcolab Windows desktop model, multi-session, smart download, plugin protocol, dual-mode, i18n and security guard tests PASSED.");

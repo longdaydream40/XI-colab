@@ -23,6 +23,16 @@ enum class AppThemeMode(val wireKey: String) {
     }
 }
 
+enum class ConnectionMode(val wireKey: String) {
+    REMOTE("remote"),
+    LOCAL_DIRECT("local_direct");
+
+    companion object {
+        fun fromWireKey(raw: String?): ConnectionMode =
+            entries.firstOrNull { it.wireKey == raw } ?: REMOTE
+    }
+}
+
 object ServerConfigValidator {
     const val DEFAULT_SERVER_URL = "http://127.0.0.1:8765"
     private val TOKEN_REGEX = Regex("^[A-Za-z0-9_-]{32,128}$")
@@ -84,6 +94,19 @@ class SecureTokenStore(context: Context) {
 
     fun saveLanguage(language: AppLanguage) {
         prefs.edit().putString(KEY_LANGUAGE, language.wireKey).apply()
+    }
+
+    fun loadConnectionMode(): ConnectionMode =
+        ConnectionMode.fromWireKey(prefs.getString(KEY_CONNECTION_MODE, null))
+
+    fun saveConnectionMode(mode: ConnectionMode) {
+        prefs.edit().putString(KEY_CONNECTION_MODE, mode.wireKey).apply()
+    }
+
+    fun loadLocalDevMode(): Boolean = prefs.getBoolean(KEY_LOCAL_DEV_MODE, false)
+
+    fun saveLocalDevMode(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_LOCAL_DEV_MODE, enabled).apply()
     }
 
     fun loadToken(): String? {
@@ -158,6 +181,8 @@ class SecureTokenStore(context: Context) {
         const val KEY_SERVER_URL = "server_url"
         const val KEY_THEME_MODE = "theme_mode"
         const val KEY_LANGUAGE = "language"
+        const val KEY_CONNECTION_MODE = "connection_mode"
+        const val KEY_LOCAL_DEV_MODE = "local_dev_mode"
         const val KEY_ENCRYPTED_TOKEN = "token_ciphertext"
         const val KEY_TOKEN_IV = "token_iv"
         const val KEY_LOGS_CLEARED_BEFORE = "logs_cleared_before"

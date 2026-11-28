@@ -14,7 +14,7 @@
 | --- | --- |
 | `GET /` & `/web/{styles.css,app.js}` & `/assets/xicolab.png` | 同源托管 XIcolab 网页端控制台与品牌图标（严格 CSP，无内联脚本，`frame-src https://*.trycloudflare.com`）。 |
 | `GET /v1/ping` | 返回 `ok`、`api_version`、`server_time`，用于测算客户端到控制端的往返延迟。 |
-| `GET /v1/capabilities` | 返回可选规格 `gpu_choices`（含 `CPU`、`T4`、`L4`、`G4`、`A100`、`H100`）、支持的 `model_categories`、`download_sources`、`max_parallel_sessions`（默认 `5`）、`cpu_download_mode`、`smart_downloads`、`plugin_protocol`（当前为 `1`）。 |
+| `GET /v1/capabilities` | 返回可选规格 `gpu_choices`（含 `CPU`、`T4`、`L4`、`G4`、`A100`、`H100`）、支持的 `model_categories`、`download_sources`、`max_parallel_sessions`（默认 `5`）、`cpu_download_mode`、`smart_downloads`、`plugin_protocol`（当前为 `1`）、`hot_reload`、`dev_mode` 及本机直连模式的 `local_direct_mode`。 |
 | `GET /v1/state` | 一次返回 `session`（主实例）、`sessions`（所有并发实例数组）、`google`、`usage`、`mappings`、`secrets_configured`、`archive_pending`、`plugins`、`plugin_conflicts`、`plugin_deploy`、`server_time`。 |
 | `GET /v1/usage` | 返回 Google Colab 账号级 `balance`、`units_per_hour`、`active_assignments`、`stale`。 |
 | `GET /v1/events?limit=70` | 返回事件时间线（上限 250），含启动、503 重试、下载与释放记录。 |
@@ -40,6 +40,12 @@
 | `DELETE /v1/plugins/{plugin_id}?delete_workflows=false` | 卸载插件并清理本地缓存；默认保留 Google Drive 上的模型与工作流（传 `delete_workflows=true` 可将 `workflows/<plugin_id>` 移入回收站）。 |
 | `POST /v1/plugins/{plugin_id}/deploy` | 发起一键部署任务（返回 `202` 与 `job`）：自动补建目录、同步工作流、跳过网盘已有模型；若有缺失模型且无合适运行实例，按配置自动启动临时 CPU 无卡下载实例串行下载并在完成后自动释放。 |
 | `GET /v1/plugins/jobs/{job_id}` / `POST /v1/plugins/jobs/{job_id}/cancel` | 查询或取消正在进行的插件一键部署任务。 |
+| `POST /v1/comfy/restart` | 不释放 GPU、不卸载网盘，仅优雅热重启运行中的 ComfyUI 进程并等待 `/queue` 就绪（可选 `{"timeout_seconds": 90}`）。也支持 `/v1/sessions/{session_id}/comfy/restart`。 |
+| `GET /v1/comfy/logs?source=comfyui&tail=200` | 拉取实时日志（`source` 支持 `comfyui` / `plugin_deps` / `dependencies` / `startup`，`tail` 1–1000 行）。也支持 `/v1/sessions/{session_id}/comfy/logs`。 |
+| `POST /v1/comfy/nodes/{node_name}/sync` | 热同步/删除 `ComfyUI/custom_nodes/{node_name}` 内的代码或配置（最多 50 文件 / 2 MB，严禁路径穿越与 `.git` 写入，支持 `restart: true`）。也支持 `/v1/sessions/{session_id}/comfy/nodes/{node_name}/sync`。 |
+| `POST /v1/comfy/core/sync` | 热同步 ComfyUI 核心目录文件（最多 30 文件 / 2 MB）。仅当控制端启动时传入 `--dev-mode`（或本地直连启用开发者模式）才放行，否则返回 `403 dev_mode_disabled`。也支持 `/v1/sessions/{session_id}/comfy/core/sync`。 |
+| `POST /v1/comfy/pip` | 在 `constraints.txt` 保护下运行时补装最多 20 个 Python 依赖（禁止覆盖 PyTorch/Triton 等核心 GPU 包，禁止危险 CLI 参数，支持 `restart: true`）。也支持 `/v1/sessions/{session_id}/comfy/pip`。 |
+| `POST /v1/comfy/proxy` | 经控制端代持 Basic Auth 转发 ComfyUI 原生 HTTP API（`GET/POST/PUT/DELETE`，路径须以 `/` 开头，如 `/system_stats`、`/object_info`、`/prompt`）。也支持 `/v1/sessions/{session_id}/comfy/proxy`。 |
 
 ## 启动参数与多卡状态
 
@@ -80,6 +86,10 @@
 ## 插件协议与一键部署
 
 完整清单格式与安全约束见 [插件协议规范 (`docs/protocol/README.md`)](../protocol/README.md)。典型调用顺序为：`POST /v1/plugins/inspect` → `POST /v1/plugins/install` → `POST /v1/plugins/{plugin_id}/deploy`，随后轮询 `/v1/state`（读取 `plugin_deploy`）或 `/v1/plugins/jobs/{job_id}` 获取每个模型的跳过/下载进度。启动 GPU 实例时若多个已启用插件存在同名自定义节点版本冲突或 `comfy_commit` 冲突，`/v1/session/start` 将返回 `409 plugin_conflict`。
+
+## AI Agent 热重载接口（方案 B）
+
+上述 `/v1/comfy/*` 接口同时由 Linux 后端与 Windows/Android 客户端内置的本机直连回环引擎实现，便于本地或远程 AI Agent（及用户放在 [`skills/`](../../skills/README.md) 的自定义 Skills）在保活 GPU 的前提下完成「拉日志 → 同步节点代码/依赖 → 热重启 → 代理调用 `/object_info` 或 `/prompt` 验证」的闭环。所有同步路径均经过严格防目录穿越与 `.git` 禁止校验，运行时 `pip` 安装强制绑定 `constraints.txt` 且核心源码同步默认关闭（`--dev-mode` 显式开启）。
 
 ## 客户端连接库与安全校验
 

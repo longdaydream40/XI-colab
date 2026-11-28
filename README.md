@@ -1,7 +1,7 @@
 <div align="center">
   <img src="assets/brand/xicolab.png" width="128" height="128" alt="XIcolab" />
   <h1>XIcolab</h1>
-  <p><strong>把 Google Colab 变成你的全平台云端 ComfyUI 工作站</strong><br/>Windows 桌面端 · Android 客户端 · 同源 Web 控制台，一套控制端管理多台云端实例</p>
+  <p><strong>把 Google Colab 变成你的全平台云端 ComfyUI 工作站</strong><br/>Windows 桌面端 · Android 客户端 · 同源 Web 控制台 · 支持免服务器本机直连、一行命令 Linux 部署与 AI Agent 热重载调优</p>
 
   <p>
     <strong>简体中文</strong> · <a href="README_EN.md">English</a>
@@ -31,6 +31,7 @@
 - [下载客户端](#下载客户端)
 - [前置准备：配置 Google Drive OAuth 凭证](#前置准备配置-google-drive-oauth-凭证)
 - [控制端部署方案（全场景）](#控制端部署方案全场景)
+  - [方式零：一行命令自动部署 Linux 服务器（推荐）](#方式零一行命令自动部署-linux-服务器推荐)
   - [基础初始化](#基础初始化)
   - [方案一：本机或局域网直连](#方案一本机或局域网直连)
   - [方案二：Tailscale 私有组网（推荐）](#方案二tailscale-私有组网推荐)
@@ -39,6 +40,7 @@
   - [进阶：Token Broker 两种工作模式](#进阶token-broker-两种工作模式)
 - [首次使用指南](#首次使用指南)
 - [插件协议与一键仓库部署（`xicolab-plugin.json`）](#插件协议与一键仓库部署xicolab-pluginjson)
+- [AI Agent / 代码热重载调优 ComfyUI（方案 B）](#ai-agent--代码热重载调优-comfyui方案-b)
 - [自定义 ComfyUI 镜像包（可选）](#自定义-comfyui-镜像包可选)
 - [项目结构](#项目结构)
 - [从源码构建与开发测试](#从源码构建与开发测试)
@@ -66,6 +68,8 @@
 - **ComfyUI 设置跨实例自动同步**：正常关机时自动将修改过的 `ComfyUI/user/default/comfy.settings.json` 保存到 `logs` 映射目录下的 `.xicolab/comfy.settings.json`，下次开机自动恢复。
 
 ### 三端体验与运维能力
+- **无服务器「本机直连」双模式（Windows EXE & Android APK）**：没有 Linux 服务器也能开箱即用！Windows 桌面端与 Android 客户端均内置原生控制引擎，可在设置页一键切换 **本机直连（免服务器）** 或 **远程控制端** 模式：本机直接完成 Google Drive / Colab 两步授权、开卡、模型下载、插件部署与 ComfyUI 全屏画布，无需在电脑或手机上安装 Python（Android 端自动启用前台保活服务维持心跳与每小时网盘令牌续签；Windows 端回环服务同时可直接供本机 AI Agent / Skills 调用）。
+- **代码化 / AI Agent 热重载调优 ComfyUI**：支持通过 `/v1/comfy/*` 接口对运行中的云端 ComfyUI 进行不释放 GPU 的秒级热重启、拉取实时日志、热同步自定义节点代码与配置、`constraints.txt` 保护下的运行时 `pip` 安装，以及 ComfyUI HTTP API 代理；开启 `--dev-mode` 后还可按需热同步核心源码，并在源码根预留 [`skills/`](skills/README.md) 目录供用户自由扩展 Agent Skills。
 - **三端统一毛玻璃界面 & 真全屏画布**：Windows（无边框全屏 `F11` / `Esc` + 内嵌 WebView2）、Android（Jetpack Compose + 沉浸式隐藏系统栏全屏）、Web 网页端（零构建原生前端 + 浏览器 Fullscreen API）体验高度一致。
 - **双主题 & 中英文即时切换**：内置 **深色（曜石暖金）** 与 **浅色（蜜桃柔雾）** 两套毛玻璃主题，以及 **简体中文 / English** 双语界面，设置页即时切换无需重启。
 - **事件日志与反馈归档**：实时展示实例状态流转、503 重试、下载进度与释放确认记录；支持点击查看原始 JSON 日志、本机一键清理视图，以及提交问题反馈（控制端自动脱敏所有令牌与密钥后异步归档至 Google Drive `logs` 目录）。
@@ -134,8 +138,8 @@ flowchart LR
 
 | 客户端 | 安装包 / 访问方式 | 环境说明 |
 | --- | --- | --- |
-| **Windows 10 / 11 x64** | `XIcolab-Windows-x64.exe` | 单文件自包含免安装（内置 .NET 10 运行时）；内嵌画布依赖系统自带 Microsoft Edge WebView2 |
-| **Android 8.0+ (API 26+)** | `XIcolab-Android.apk` | 已签名 Release APK，Jetpack Compose 原生界面 + 沉浸式全屏画布 |
+| **Windows 10 / 11 x64** | `XIcolab-Windows-x64.exe` | 单文件自包含免安装（内置 .NET 10 运行时与**无服务器本机直连引擎**，无需 Python）；内嵌画布依赖系统自带 Microsoft Edge WebView2 |
+| **Android 8.0+ (API 26+)** | `XIcolab-Android.apk` | 已签名 Release APK，Jetpack Compose 原生界面 + 沉浸式全屏画布；内置**本机直连模式（带前台保活服务）**与远程控制端双模式切换 |
 | **Web 网页控制台** | 访问 `http://<控制端地址>:8765/` 或 `https://<你的域名>/` | 随控制端同源托管，零安装，支持桌面端、平板与手机浏览器 |
 
 ---
@@ -165,7 +169,19 @@ chmod 600 "$HOME/.config/xicolab/drive-client.json"
 
 ## 控制端部署方案（全场景）
 
-> **运行环境要求**：控制端运行于 **Linux / macOS / Windows WSL2**（因使用 POSIX 文件锁与 `0700` 权限检查，暂不支持直接运行在原生 Windows Python 上）。需安装 **Python 3.12–3.14** 与 [**uv**](https://docs.astral.sh/uv/)。
+> **不想搭服务器？** 直接下载 `XIcolab-Windows-x64.exe` 或 `XIcolab-Android.apk`，在 **设置 → 运行模式** 中切换为 **本机直连（免服务器）** 并导入你的 `drive-client.json` 即可直接开卡使用，完全跳过本节！
+>
+> **Linux 控制端环境要求**：控制端运行于 **Linux / macOS / Windows WSL2**（需要 Python 3.12–3.14 与 [`uv`](https://docs.astral.sh/uv/)）。使用下方一行命令脚本会自动安装所需运行时并配置后台常驻。
+
+### 方式零：一行命令自动部署 Linux 服务器（推荐）
+
+适配 Debian / Ubuntu / Fedora / CentOS / Rocky / Arch / Alpine / WSL2 等常见发行版，并自动兼容 `root`、有 `sudo` 权限用户与无 `sudo` 普通用户：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/longdaydream40/XI-colab/main/scripts/install-server.sh | bash
+```
+
+脚本会交互式引导你选择安装目录、监听模式（本机回环 / Tailscale / 局域网 / 反代回环）、端口、Google Drive OAuth JSON 路径、是否开启 `--dev-mode` 与配对令牌，并按权限自动选择最稳妥的后台常驻方案（系统级 `systemd` → 用户级 `systemd --user` → `setsid/nohup` 守护进程 + PID），安装完成后生成运维命令 `xicolab-ctl {start|stop|restart|status|logs|url|token}` 并直接打印所有可访问地址与配对令牌。
 
 ### 基础初始化
 
@@ -349,6 +365,7 @@ journalctl -u xicolab.service -f
 | `--broker-port` | — | `8766` | 本地独立 Token Broker 端口 |
 | `--broker-public-url` | `XICOLAB_BROKER_URL` | 空（启用默认私密模式） | 可选的公网 HTTPS Broker 前缀 |
 | `--cloudflared` | `XICOLAB_CLOUDFLARED` | `PATH` 中查找 | 自定义 `cloudflared` 可执行文件路径 |
+| `--dev-mode` | `XICOLAB_DEV_MODE` | 关闭 (`0`) | 可选开启 ComfyUI 核心源码热同步（`/v1/comfy/core/sync`） |
 | `--tls-cert` / `--tls-key` | `XICOLAB_TLS_CERT` / `XICOLAB_TLS_KEY` | — | 直接启用 HTTPS 时的证书与私钥路径 |
 
 ---
@@ -400,6 +417,23 @@ journalctl -u xicolab.service -f
 
 ---
 
+## AI Agent / 代码热重载调优 ComfyUI（方案 B）
+
+当你需要通过脚本或 AI Agent 对运行中的云端 ComfyUI 修改自定义节点代码、调整配置、补装依赖或排查报错，无需重新开卡或释放 GPU，可直接调用控制端（或 Windows 本机直连回环服务 `http://127.0.0.1:8765`）提供的受控热重载接口：
+
+| 接口 | 用途 |
+| --- | --- |
+| `POST /v1/comfy/nodes/{node_name}/sync` | 同步/删除 `ComfyUI/custom_nodes/{node_name}` 内的代码或配置文件（自动防路径穿越与 `.git` 篡改），支持 `restart: true` 同步后自动热重启。 |
+| `POST /v1/comfy/restart` | 不释放 Colab GPU、不卸载网盘，仅优雅重启 ComfyUI 进程并等待 `/queue` 就绪（约 5–15 秒）。 |
+| `GET /v1/comfy/logs?source=comfyui&tail=200` | 拉取实时 `comfyui` / `plugin_deps` / `dependencies` / `startup` 日志，便于 Agent 定位报错堆栈。 |
+| `POST /v1/comfy/pip` | 在 `constraints.txt` 保护下运行时补装 Python 依赖（禁止覆盖 PyTorch/Triton 等核心包，禁止危险 CLI 参数）。 |
+| `POST /v1/comfy/proxy` | 经控制端代持 Basic Auth 转发 ComfyUI 原生 HTTP API（如 `/object_info`、`/prompt`、`/history`、`/system_stats`）。 |
+| `POST /v1/comfy/core/sync` | 仅在开启 `--dev-mode`（或客户端本地直连开启开发者模式）时允许热同步 ComfyUI 核心目录文件，默认 `403` 关闭。 |
+
+源码根目录预留了 [`skills/`](skills/README.md) 目录，方便后续放入或自行编写调用上述接口的 AI Agent Skills。
+
+---
+
 ## 自定义 ComfyUI 镜像包（可选）
 
 默认不配置 `bundle` 映射时，云端实例会自动从官方仓库拉取固定版本的 ComfyUI 并通过 `uv` 安装依赖，开箱即用。
@@ -430,8 +464,9 @@ XI-colab/
 │   ├── backend/            # 控制端部署说明、REST API v1 文档与标准目录映射示例
 │   ├── protocol/           # 声明式插件协议规范、JSON Schema 与示例插件模板
 │   └── screenshots/        # 界面预览截图
-├── scripts/                # 构建、安装、图标生成与多端联调脚本
-├── tests/                  # 控制端、Worker、Web UI 与插件协议 pytest 套件
+├── scripts/                # 一键 Linux 服务器部署脚本 (install-server.sh)、构建与联调脚本
+├── skills/                 # 预留的 AI Agent Skills 目录（对接 /v1/comfy/* 热重载接口）
+├── tests/                  # 控制端、Worker、热重载、Web UI 与插件协议 pytest 套件
 └── assets/brand/           # XIcolab 品牌图标与资源
 ```
 

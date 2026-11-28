@@ -64,29 +64,109 @@
                             </Border>
                             <TextBlock Text="{Binding L.ConnectionTitle}" Style="{StaticResource SectionTitleText}" VerticalAlignment="Center" />
                         </DockPanel>
-                        <TextBlock Margin="0,4,0,14" Style="{StaticResource SectionSubtitleText}" Text="{Binding L.ConnectionSub}" />
+                        <TextBlock Margin="0,4,0,12" Style="{StaticResource SectionSubtitleText}" Text="{Binding L.ConnectionSub}" />
 
-                        <TextBlock Text="{Binding L.ServerUrlLabel}" Style="{StaticResource FieldLabelText}" />
-                        <TextBox Text="{Binding ServerUrlInput, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource GlassTextBoxStyle}" Margin="0,0,0,10" />
+                        <!-- Run Mode Switcher: Local Direct (Serverless) vs Remote Server -->
+                        <TextBlock Text="{Binding L.RunModeLabel}" Style="{StaticResource FieldLabelText}" />
+                        <UniformGrid Columns="2" Margin="0,0,0,14">
+                            <RadioButton GroupName="SettingsRunMode" IsChecked="{Binding IsLocalDirectMode}" Margin="0,0,6,0"
+                                         Style="{StaticResource GlassNavButtonStyle}" Padding="12,10">
+                                <StackPanel>
+                                    <TextBlock Text="{Binding L.ModeLocalDirect}" FontWeight="Bold" TextWrapping="Wrap" />
+                                    <TextBlock Margin="0,2,0,0" Text="{Binding L.ModeLocalDirectSub}" FontSize="11" TextWrapping="Wrap"
+                                               Foreground="{DynamicResource TextSecondaryBrush}" />
+                                </StackPanel>
+                            </RadioButton>
+                            <RadioButton GroupName="SettingsRunMode" IsChecked="{Binding IsRemoteServerMode}" Margin="6,0,0,0"
+                                         Style="{StaticResource GlassNavButtonStyle}" Padding="12,10">
+                                <StackPanel>
+                                    <TextBlock Text="{Binding L.ModeRemoteServer}" FontWeight="Bold" TextWrapping="Wrap" />
+                                    <TextBlock Margin="0,2,0,0" Text="{Binding L.ModeRemoteServerSub}" FontSize="11" TextWrapping="Wrap"
+                                               Foreground="{DynamicResource TextSecondaryBrush}" />
+                                </StackPanel>
+                            </RadioButton>
+                        </UniformGrid>
 
-                        <TextBlock Text="{Binding L.TokenLabel}" Style="{StaticResource FieldLabelText}" />
-                        <PasswordBox x:Name="PairingTokenBox" Style="{StaticResource GlassPasswordBoxStyle}" Margin="0,0,0,10" />
+                        <!-- Local Direct (Serverless) Panel -->
+                        <StackPanel Visibility="{Binding IsLocalDirectMode, Converter={StaticResource BoolToVis}}">
+                            <Border Style="{StaticResource GlassSubTileStyle}" Margin="0,0,0,12">
+                                <StackPanel>
+                                    <TextBlock Text="{Binding L.LocalEngineActiveHint}" FontSize="12" TextWrapping="Wrap"
+                                               Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,8" />
+                                    <TextBlock Text="{Binding L.LocalEndpointLabel}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" />
+                                    <TextBlock Text="{Binding LocalEndpointDisplay}" FontFamily="Consolas" FontWeight="SemiBold" FontSize="13" Margin="0,2,0,10" />
+                                    <WrapPanel>
+                                        <Button Content="{Binding L.CopyAgentEnvBtn}" Click="CopyLocalAgentEnv_Click" Margin="0,0,8,4"
+                                                Style="{StaticResource GlassSecondaryButtonStyle}" Padding="12,7" />
+                                        <Button Content="{Binding L.PingTest}" Click="PingServer_Click" Margin="0,0,0,4"
+                                                Style="{StaticResource GlassSecondaryButtonStyle}" Padding="12,7" />
+                                    </WrapPanel>
+                                </StackPanel>
+                            </Border>
 
-                        <Border Margin="0,0,0,10" Padding="10,7" CornerRadius="{DynamicResource ControlCornerRadius}"
+                            <CheckBox Content="{Binding L.LocalDevModeCheck}" IsChecked="{Binding LocalDevMode}"
+                                      Style="{StaticResource GlassCheckBoxStyle}" Margin="0,0,0,14" />
+
+                            <Border Style="{StaticResource GlassSubTileStyle}" Margin="0,0,0,10">
+                                <StackPanel>
+                                    <DockPanel Margin="0,0,0,4">
+                                        <TextBlock DockPanel.Dock="Right" Text="{Binding LocalDriveOAuthBadge}" FontSize="12"
+                                                   FontWeight="SemiBold" Foreground="{DynamicResource AccentPrimaryBrush}" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding L.LocalDriveOAuthTitle}" FontWeight="SemiBold" FontSize="13.5" />
+                                    </DockPanel>
+                                    <TextBlock Text="{Binding L.LocalDriveOAuthSub}" FontSize="11.5" TextWrapping="Wrap"
+                                               Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,10" />
+
+                                    <WrapPanel Margin="0,0,0,10">
+                                        <Button Content="{Binding L.ImportOAuthJsonBtn}" Click="ImportDriveOAuthFile_Click" Margin="0,0,8,6"
+                                                Style="{StaticResource GlassPrimaryButtonStyle}" Padding="14,8" />
+                                        <Button Content="{Binding L.ClearOAuthBtn}" Click="ClearDriveOAuth_Click" Margin="0,0,0,6"
+                                                Style="{StaticResource GlassDangerButtonStyle}" Padding="12,8"
+                                                Visibility="{Binding HasLocalDriveOAuth, Converter={StaticResource BoolToVis}}" />
+                                    </WrapPanel>
+
+                                    <TextBlock Text="{Binding L.PasteOAuthJsonLabel}" Style="{StaticResource FieldLabelText}" />
+                                    <TextBox Text="{Binding LocalOAuthJsonInput, UpdateSourceTrigger=PropertyChanged}"
+                                             Style="{StaticResource GlassTextBoxStyle}" AcceptsReturn="True" TextWrapping="Wrap"
+                                             MinHeight="54" MaxHeight="96" VerticalScrollBarVisibility="Auto" Margin="0,0,0,8" />
+                                    <Button Content="{Binding L.SaveOAuthJsonBtn}" Click="SaveDriveOAuthJson_Click" HorizontalAlignment="Left"
+                                            Style="{StaticResource GlassSecondaryButtonStyle}" Padding="12,7" Margin="0,0,0,12" />
+
+                                    <TextBlock Text="{Binding L.OAuthClientIdLabel}" Style="{StaticResource FieldLabelText}" />
+                                    <TextBox Text="{Binding LocalOAuthClientIdInput, UpdateSourceTrigger=PropertyChanged}"
+                                             Style="{StaticResource GlassTextBoxStyle}" Margin="0,0,0,8" />
+                                    <TextBlock Text="{Binding L.OAuthClientSecretLabel}" Style="{StaticResource FieldLabelText}" />
+                                    <PasswordBox x:Name="LocalDriveSecretBox" Style="{StaticResource GlassPasswordBoxStyle}" Margin="0,0,0,8" />
+                                    <Button Content="{Binding L.SaveOAuthManualBtn}" Click="SaveDriveOAuthManual_Click" HorizontalAlignment="Left"
+                                            Style="{StaticResource GlassSecondaryButtonStyle}" Padding="12,7" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- Remote Server Panel -->
+                        <StackPanel Visibility="{Binding IsRemoteServerMode, Converter={StaticResource BoolToVis}}">
+                            <TextBlock Text="{Binding L.ServerUrlLabel}" Style="{StaticResource FieldLabelText}" />
+                            <TextBox Text="{Binding ServerUrlInput, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource GlassTextBoxStyle}" Margin="0,0,0,10" />
+
+                            <TextBlock Text="{Binding L.TokenLabel}" Style="{StaticResource FieldLabelText}" />
+                            <PasswordBox x:Name="PairingTokenBox" Style="{StaticResource GlassPasswordBoxStyle}" Margin="0,0,0,10" />
+
+                            <WrapPanel>
+                                <Button Content="{Binding L.SaveAndConnect}" Click="SaveConnection_Click" Margin="0,0,10,6"
+                                        Style="{StaticResource GlassPrimaryButtonStyle}" />
+                                <Button Content="{Binding L.PingTest}" Click="PingServer_Click" Margin="0,0,10,6"
+                                        Style="{StaticResource GlassSecondaryButtonStyle}" />
+                                <Button Content="{Binding L.ClearToken}" Click="ClearToken_Click" Margin="0,0,0,6"
+                                        Style="{StaticResource GlassDangerButtonStyle}"
+                                        Visibility="{Binding HasSavedToken, Converter={StaticResource BoolToVis}}" />
+                            </WrapPanel>
+                        </StackPanel>
+
+                        <Border Margin="0,8,0,0" Padding="10,7" CornerRadius="{DynamicResource ControlCornerRadius}"
                                 Background="{DynamicResource DangerSoftBrush}"
                                 Visibility="{Binding ConnectionError, Converter={StaticResource StrNotEmptyToVis}}">
                             <TextBlock Text="{Binding ConnectionError}" TextWrapping="Wrap" FontSize="12" />
                         </Border>
-
-                        <WrapPanel>
-                            <Button Content="{Binding L.SaveAndConnect}" Click="SaveConnection_Click" Margin="0,0,10,6"
-                                    Style="{StaticResource GlassPrimaryButtonStyle}" />
-                            <Button Content="{Binding L.PingTest}" Click="PingServer_Click" Margin="0,0,10,6"
-                                    Style="{StaticResource GlassSecondaryButtonStyle}" />
-                            <Button Content="{Binding L.ClearToken}" Click="ClearToken_Click" Margin="0,0,0,6"
-                                    Style="{StaticResource GlassDangerButtonStyle}"
-                                    Visibility="{Binding HasSavedToken, Converter={StaticResource BoolToVis}}" />
-                        </WrapPanel>
 
                         <TextBlock Margin="0,8,0,0" FontSize="12" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap">
                             <Run Text="{Binding L.LatencyPrefix, Mode=OneWay}" />

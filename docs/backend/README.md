@@ -6,7 +6,19 @@ XIcolab 控制端入口为 `python -m comfy_backend`，负责管理 Google 授�
 - [声明式插件协议规范 (v1)](../protocol/README.md)：通过导入仓库地址一键下载部署 ComfyUI 工作流、模型、节点与配置。
 - [标准 ComfyUI 目录映射模板](mappings.example.json)：替换为自己的 Google Drive 根目录 ID 即可导入。
 
-## 环境要求与基础启动
+## 一键自动部署（推荐）
+
+在任意 Linux 发行版（Debian/Ubuntu/Fedora/CentOS/Arch/Alpine/WSL2，支持 `root`、有 `sudo` 与无 `sudo` 普通用户）直接执行一行命令即可交互式完成依赖安装、端口/监听模式选择、OAuth 配置、后台常驻托管并打印访问地址与配对令牌：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/longdaydream40/XI-colab/main/scripts/install-server.sh | bash
+```
+
+部署后会自动生成管理命令 `xicolab-ctl {start|stop|restart|status|logs|url|token}`，并按权限自动选择系统级 `systemd`、用户级 `systemd --user` 或 `setsid/nohup` 守护进程。
+
+> 若你没有 Linux 服务器，也可以直接使用 Windows 桌面端（`XIcolab-Windows-x64.exe`）或 Android 客户端（`XIcolab-Android.apk`）内置的 **本机直连（免服务器）模式**，无需部署控制端即可开卡使用。
+
+## 环境要求与手动启动
 
 控制端运行在 **Linux / macOS / Windows WSL2**（依赖 POSIX 文件锁与权限校验），需要 Python 3.12–3.14 与 `uv`。Windows 桌面端、Android 端与网页端无需安装 Python 或 Colab CLI。
 
@@ -17,6 +29,8 @@ uv run python -m comfy_backend serve \
   --drive-oauth-config "$HOME/.config/xicolab/drive-client.json" \
   --google-callback http://127.0.0.1:8767/google/callback
 ```
+
+> 如需允许 AI Agent 通过 `/v1/comfy/core/sync` 热同步 ComfyUI 核心源码，启动时追加 `--dev-mode` 或设置环境变量 `XICOLAB_DEV_MODE=1`（默认关闭，仅放行自定义节点热同步、热重启、日志读取、受控 `pip` 安装与 API 代理）。
 
 - `pair` 仅需在首次部署时于私有终端执行，会在权限为 `0700` 的状态目录中写入权限为 `0600` 的配对令牌。默认状态目录为 `~/.local/state/xicolab-comfy/`，可通过 `--state` 自定义。
 - 控制端默认监听 `127.0.0.1:8765`。通过 `--host` 绑定其他地址时：

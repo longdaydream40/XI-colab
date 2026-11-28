@@ -185,6 +185,12 @@ class Worker:
         self.release_at = self.hard_deadline + 85
         self.comfy_port = free_port()
         self.comfy = None
+        self.comfy_dir = None
+        self.comfy_python = None
+        self.comfy_constraints = None
+        self.comfy_cmd = None
+        self.restarting_comfy = False
+        self.comfy_op_lock = threading.Lock()
         self.comfy_settings_digest = None
         self.done = False
         self.activity_blocked = False
@@ -793,6 +799,9 @@ token = {token}
             60,
             "PyTorch could not use the assigned GPU.",
         )
+        self.comfy_dir = comfy
+        self.comfy_python = python
+        self.comfy_constraints = constraints
         self.install_plugin_nodes(comfy, python, constraints)
         return comfy, python
 
@@ -1144,24 +1153,23 @@ token = {token}
         for kind in ("input", "output"):
             if kind in self.mounts:
                 opts += [f"--{kind}-directory", self.mounts[kind][0]]
-        self.comfy = self.spawn(
-            "comfyui",
-            [
-                python,
-                comfy / "main.py",
-                "--listen",
-                "127.0.0.1",
-                "--port",
-                self.comfy_port,
-                "--offline",
-                "--user-directory",
-                user,
-                "--extra-model-paths-config",
-                paths,
-                *opts,
-            ],
-            cwd=comfy,
-        )
+        self.comfy_dir = comfy
+        self.comfy_python = python
+        self.comfy_cmd = [
+            python,
+            comfy / "main.py",
+            "--listen",
+            "127.0.0.1",
+            "--port",
+            self.comfy_port,
+            "--offline",
+            "--user-directory",
+            user,
+            "--extra-model-paths-config",
+            paths,
+            *opts,
+        ]
+        self.comfy = self.spawn("comfyui", self.comfy_cmd, cwd=comfy)
         for _ in range(260):
             code = self.comfy.poll()
             if code is not None:
@@ -1221,7 +1229,12 @@ token = {token}
                     return
                 try:
                     size = int(self.headers.get("Content-Length", "0"))
-                    if not 0 < size <= 12_000:
+                    max_size = (
+                        2_200_000
+                        if self.path in ("/_xicolab/sync_node", "/_xicolab/sync_core")
+                        else 64_000
+                    )
+                    if not 0 < size <= max_size:
                         raise ValueError
                     payload = json.loads(self.rfile.read(size))
                     code, body = worker.command(self.path, payload)
@@ -1306,6 +1319,30 @@ token = {token}
         raise WorkerError("Ingress did not pass anonymous and authorized health checks.")
 
     def command(self, path, data):
+        if path == "/_xicolab/comfy_logs":
+            return self.read_comfy_logs(
+                source=str(data.get("source") or "comfyui"),
+                tail=int(data.get("tail") or 200),
+            )
+        if path == "/_xicolab/restart_comfy":
+            timeout_s = int(data.get("timeout_seconds") or 90)
+            return self.restart_comfy(timeout_seconds=max(15, min(240, timeout_s)))
+        if path == "/_xicolab/sync_node":
+            return self.sync_node_files(
+                node_name=str(data.get("node_name") or ""),
+                files=data.get("files") or [],
+                restart=bool(data.get("restart", False)),
+            )
+        if path == "/_xicolab/sync_core":
+            return self.sync_core_files(
+                files=data.get("files") or [],
+                restart=bool(data.get("restart", False)),
+            )
+        if path == "/_xicolab/pip_install":
+            return self.install_runtime_pip(
+                packages=data.get("packages") or [],
+                restart=bool(data.get("restart", False)),
+            )
         with self.lock:
             if path == "/_xicolab/idle":
                 minutes = data["minutes"]
@@ -1344,6 +1381,206 @@ token = {token}
             self.download_thread = threading.Thread(target=self.download, args=(data,), daemon=True)
             self.download_thread.start()
             return 202, {"id": task}
+
+    def read_comfy_logs(self, source="comfyui", tail=200):
+        allowed = {
+            "comfyui": "comfyui.log",
+            "plugin_deps": "plugin-dependencies.log",
+            "dependencies": "dependencies.log",
+            "startup": "startup.log",
+        }
+        filename = allowed.get(source)
+        if not filename:
+            return 422, {"error": "Unknown log source."}
+        limit = max(1, min(1000, int(tail)))
+        path = self.root / filename
+        if not path.is_file():
+            return 200, {"source": source, "lines": 0, "text": "", "truncated": False}
+        all_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        selected = all_lines[-limit:]
+        return 200, {
+            "source": source,
+            "lines": len(selected),
+            "text": "\n".join(selected),
+            "truncated": len(all_lines) > len(selected),
+        }
+
+    def restart_comfy(self, timeout_seconds=90):
+        if self.cpu_only or not self.comfy_cmd or not self.comfy_dir:
+            return 409, {"error": "ComfyUI is not running on this instance."}
+        if self.activity_blocked:
+            return 409, {"error": "Worker is stopping."}
+        with self.comfy_op_lock:
+            self.restarting_comfy = True
+            try:
+                self.record("restarting_comfyui")
+                if self.comfy is not None and self.comfy.poll() is None:
+                    self.comfy.terminate()
+                    try:
+                        self.comfy.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        self.comfy.kill()
+                        self.comfy.wait(timeout=4)
+                self.comfy = self.spawn("comfyui", self.comfy_cmd, cwd=self.comfy_dir)
+                deadline = time.monotonic() + max(15, min(240, int(timeout_seconds)))
+                while time.monotonic() < deadline:
+                    code = self.comfy.poll()
+                    if code is not None:
+                        return 500, {"error": startup_error(self.root / "comfyui.log", code)}
+                    try:
+                        local_json(self.comfy_port, "/queue", timeout=2)
+                        self.last_active = time.monotonic()
+                        self.record("comfyui_restarted", health="ok")
+                        return 200, {"ok": True, "restarted": True, "port": self.comfy_port}
+                    except (OSError, ValueError):
+                        time.sleep(0.4)
+                return 504, {"error": "ComfyUI did not become ready before restart timeout."}
+            finally:
+                self.restarting_comfy = False
+
+    @staticmethod
+    def _apply_synced_files(base_dir: Path, files: list):
+        base_root = base_dir.resolve()
+        written, deleted = [], []
+        for entry in files:
+            rel = str(entry.get("path", "")).strip().lstrip("./")
+            if (
+                not rel
+                or rel.startswith("/")
+                or any(c in rel for c in "\\:\r\n\x00")
+                or any(p in ("", ".", "..", ".git") for p in rel.split("/"))
+            ):
+                raise WorkerError(f"Unsafe relative path: {rel!r}")
+            target = (base_root / rel).resolve()
+            if base_root not in target.parents:
+                raise WorkerError(f"Path escapes target directory: {rel!r}")
+            if entry.get("delete"):
+                if target.is_file():
+                    target.unlink()
+                    deleted.append(rel)
+            else:
+                content = entry.get("content")
+                if not isinstance(content, str):
+                    raise WorkerError(f"Missing text content for {rel!r}")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+                written.append(rel)
+        return written, deleted
+
+    def sync_node_files(self, node_name: str, files: list, restart: bool = False):
+        if self.cpu_only or not self.comfy_dir:
+            return 409, {"error": "ComfyUI is not running on this instance."}
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", node_name):
+            return 422, {"error": "Invalid custom node directory name."}
+        if not isinstance(files, list) or not 1 <= len(files) <= 50:
+            return 422, {"error": "Provide 1 to 50 file entries."}
+        dest = self.comfy_dir / "custom_nodes" / node_name
+        dest.mkdir(parents=True, exist_ok=True)
+        try:
+            written, deleted = self._apply_synced_files(dest, files)
+        except WorkerError as err:
+            return 422, {"error": str(err)}
+        self.last_active = time.monotonic()
+        restarted = False
+        if restart:
+            code, res = self.restart_comfy()
+            if code != 200:
+                return code, {**res, "written": written, "deleted": deleted}
+            restarted = True
+        return 200, {
+            "ok": True,
+            "node": node_name,
+            "written": written,
+            "deleted": deleted,
+            "restarted": restarted,
+        }
+
+    def sync_core_files(self, files: list, restart: bool = False):
+        if not self.config.get("dev_mode"):
+            return 403, {"error": "Core source syncing requires dev_mode to be enabled."}
+        if self.cpu_only or not self.comfy_dir:
+            return 409, {"error": "ComfyUI is not running on this instance."}
+        if not isinstance(files, list) or not 1 <= len(files) <= 30:
+            return 422, {"error": "Provide 1 to 30 file entries."}
+        try:
+            written, deleted = self._apply_synced_files(self.comfy_dir, files)
+        except WorkerError as err:
+            return 422, {"error": str(err)}
+        self.last_active = time.monotonic()
+        restarted = False
+        if restart:
+            code, res = self.restart_comfy()
+            if code != 200:
+                return code, {**res, "written": written, "deleted": deleted}
+            restarted = True
+        return 200, {"ok": True, "written": written, "deleted": deleted, "restarted": restarted}
+
+    def install_runtime_pip(self, packages: list, restart: bool = False):
+        if self.cpu_only or not self.comfy_dir or not self.comfy_python or not self.comfy_constraints:
+            return 409, {"error": "ComfyUI environment is not ready."}
+        if not isinstance(packages, list) or not 1 <= len(packages) <= 20:
+            return 422, {"error": "Provide 1 to 20 package specs."}
+        bad_tokens = ("--", " -", ";", "&", "|", "`", "$", "\n", "\r", "\\", "://", "@")
+        cleaned = []
+        for raw in packages:
+            spec = str(raw).strip()
+            if (
+                not spec
+                or spec.startswith("-")
+                or len(spec) > 160
+                or any(tok in spec for tok in bad_tokens)
+            ):
+                return 422, {"error": f"Unsupported pip requirement: {spec!r}"}
+            head = re.split(r"[<>=!~;\[\s]", spec, maxsplit=1)[0].lower()
+            if head in CORE:
+                return 422, {"error": f"Core GPU package {head!r} cannot be overridden."}
+            cleaned.append(spec)
+        with self.comfy_op_lock:
+            try:
+                if self.uv:
+                    self.run(
+                        [
+                            self.uv,
+                            "pip",
+                            "install",
+                            "--python",
+                            self.comfy_python,
+                            "--constraint",
+                            self.comfy_constraints,
+                            *cleaned,
+                        ],
+                        240,
+                        "Could not install requested packages with uv.",
+                        cwd=self.comfy_dir,
+                        log_name="plugin-dependencies.log",
+                    )
+                else:
+                    self.run(
+                        [
+                            self.comfy_python,
+                            "-m",
+                            "pip",
+                            "install",
+                            "--disable-pip-version-check",
+                            "--constraint",
+                            self.comfy_constraints,
+                            *cleaned,
+                        ],
+                        300,
+                        "Could not install requested packages.",
+                        cwd=self.comfy_dir,
+                        log_name="plugin-dependencies.log",
+                    )
+            except WorkerError as err:
+                return 500, {"error": str(err)}
+        self.last_active = time.monotonic()
+        restarted = False
+        if restart:
+            code, res = self.restart_comfy()
+            if code != 200:
+                return code, {**res, "installed": cleaned}
+            restarted = True
+        return 200, {"ok": True, "installed": cleaned, "restarted": restarted}
 
     def download(self, data):
         task = data["id"]
@@ -1446,13 +1683,13 @@ token = {token}
                 continue
             try:
                 critical = [self.proxy, self.tunnel, *(p for _, p, _ in self.mounts.values())]
-                if self.comfy is not None:
+                if self.comfy is not None and not self.restarting_comfy:
                     critical.insert(0, self.comfy)
                 if any(p.poll() is not None for p in critical):
                     process_dead += 1
                     raise WorkerError("A required runtime process exited.")
                 process_dead = 0
-                if self.comfy is not None:
+                if self.comfy is not None and not self.restarting_comfy:
                     queue = local_json(self.comfy_port, "/queue")
                     history = local_json(self.comfy_port, "/history?max_items=1")
                     marker = next(iter(history), None)
