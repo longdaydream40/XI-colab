@@ -1,0 +1,561 @@
+package app.xicolab.studio.local
+
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+
+data class LocalOAuthCreds(val clientId: String, val clientSecret: String)
+
+/**
+ * Two-step Google Drive + Google Colab PKCE OAuth manager and Google Drive API v3 client for Android Local Direct Mode.
+ */
+class LocalGoogleAndDrive(private val store: LocalStateStore) {
+    @Volatile
+    var callbackUrl: String = "http://127.0.0.1:8765/google/callback"
+
+    private data class LoginFlow(
+        val id: String,
+        val state: String,
+        val until: Long,
+        var step: String = "drive",
+        var driveVerifier: String = "",
+        var colabVerifier: String = "",
+        var colabUrl: String? = null,
+        var driveGrant: JSONObject? = null
+    )
+
+    private val flowLock = Any()
+    private var flow: LoginFlow? = null
+
+    fun loadDriveOAuthClient(): LocalOAuthCreds? {
+        val obj = store.getObject("drive-oauth.json")
+        val cid = obj.optString("client_id", "").trim()
+        val sec = obj.optString("client_secret", "").trim()
+        return if (cid.isNotEmpty() && sec.isNotEmpty()) LocalOAuthCreds(cid, sec) else null
+    }
+
+    val hasDriveOAuthClient: Boolean get() = loadDriveOAuthClient() != null
+
+    fun saveDriveOAuthFromJson(rawJson: String): LocalOAuthCreds {
+        val root = runCatching { JSONObject(rawJson) }.getOrElse {
+            throw LocalProblemException("invalid_oauth_json", "Invalid JSON syntax for Google Drive OAuth config.", 422)
+        }
+        val section = root.optJSONObject("installed") ?: root.optJSONObject("web") ?: root
+        val cid = section.optString("client_id", "").trim()
+        val sec = section.optString("client_secret", "").trim()
+        saveDriveOAuthManual(cid, sec)
+        return LocalOAuthCreds(cid, sec)
+    }
+
+    fun saveDriveOAuthManual(clientId: String, clientSecret: String) {
+        val cid = clientId.trim()
+        val sec = clientSecret.trim()
+        if (cid.isEmpty() || sec.isEmpty()) {
+            throw LocalProblemException("invalid_oauth_json", "Both client_id and client_secret are required.", 422)
+        }
+        if (cid == COLAB_CLIENT.clientId) {
+            throw LocalProblemException("invalid_oauth_json", "Use your own Google Cloud Desktop OAuth client for Google Drive.", 422)
+        }
+        store.putObject("drive-oauth.json", JSONObject().put("client_id", cid).put("client_secret", sec))
+    }
+
+    fun clearDriveOAuth() = store.remove("drive-oauth.json")
+
+    fun statusJson(): JSONObject {
+        val grants = store.getObject("grants.json")
+        val d = grants.optJSONObject("drive")?.optString("email", "")?.takeIf { it.isNotEmpty() }
+        val c = grants.optJSONObject("colab")?.optString("email", "")?.takeIf { it.isNotEmpty() }
+        return JSONObject()
+            .put("drive", d ?: JSONObject.NULL)
+            .put("colab", c ?: JSONObject.NULL)
+    }
+
+    fun beginLogin(): Pair<String, String> {
+        val driveClient = loadDriveOAuthClient()
+            ?: throw LocalProblemException(
+                "oauth_not_configured",
+                "Import your Google Drive Desktop OAuth JSON (client_id & client_secret) in Settings first.",
+                503
+            )
+        synchronized(flowLock) {
+            val f = LoginFlow(
+                id = LocalStateStore.randomUrlSafe(24),
+                state = LocalStateStore.randomUrlSafe(32),
+                until = nowEpoch() + 900L,
+                step = "drive",
+                driveVerifier = LocalStateStore.randomUrlSafe(64)
+            )
+            flow = f
+            val url = buildAuthorizeUrl(driveClient.clientId, DRIVE_SCOPES, callbackUrl, f.state, f.driveVerifier, isColab = false)
+            return f.id to url
+        }
+    }
+
+    fun handleDriveCallback(state: String, code: String) {
+        val active = synchronized(flowLock) {
+            val f = flow
+            if (f == null || f.until < nowEpoch() || f.step != "drive" || !constantTimeEquals(f.state, state)) {
+                throw LocalProblemException("oauth_invalid_state", "Authorization expired or did not match this sign-in.", 400)
+            }
+            f.step = "failed"
+            f
+        }
+        if (code.isBlank()) return
+        val driveClient = loadDriveOAuthClient()
+            ?: throw LocalProblemException("oauth_not_configured", "Drive OAuth client missing.", 503)
+        val grant = exchangeCode("drive", driveClient, code, callbackUrl, active.driveVerifier)
+        synchronized(flowLock) {
+            active.driveGrant = grant
+            active.colabVerifier = LocalStateStore.randomUrlSafe(64)
+            active.colabUrl = buildAuthorizeUrl(COLAB_CLIENT.clientId, COLAB_SCOPES, COLAB_REDIRECT_URI, active.state, active.colabVerifier, isColab = true)
+            active.step = "colab"
+        }
+    }
+
+    fun loginProgress(loginId: String): JSONObject = synchronized(flowLock) {
+        val f = flow
+        if (f == null || f.until < nowEpoch() || !constantTimeEquals(f.id, loginId)) {
+            throw LocalProblemException("oauth_session_missing", "Start a new sign-in.", 404)
+        }
+        JSONObject()
+            .put("step", f.step)
+            .put("url", if (f.step == "colab") (f.colabUrl ?: JSONObject.NULL) else JSONObject.NULL)
+    }
+
+    fun completeLogin(loginId: String, code: String): JSONObject {
+        val active = synchronized(flowLock) {
+            val f = flow
+            if (f == null || f.until < nowEpoch() || !constantTimeEquals(f.id, loginId)) {
+                throw LocalProblemException("oauth_session_missing", "Start a new sign-in.", 404)
+            }
+            if (f.step != "colab" || f.driveGrant == null) {
+                throw LocalProblemException("oauth_step", "Complete Drive consent before Colab consent.", 409)
+            }
+            f.step = "failed"
+            f
+        }
+        val colabGrant = exchangeCode("colab", COLAB_CLIENT, code.trim(), COLAB_REDIRECT_URI, active.colabVerifier)
+        val grants = JSONObject()
+            .put("drive", active.driveGrant!!)
+            .put("colab", colabGrant)
+        store.putObject("grants.json", grants)
+        synchronized(flowLock) { flow = null }
+        return statusJson()
+    }
+
+    fun getAccessToken(service: String): Pair<String, Int> {
+        val grants = store.getObject("grants.json")
+        val grant = grants.optJSONObject(service)
+            ?: throw LocalProblemException("google_sign_in_required", "Complete $service authorization.", 401)
+        val client = if (service == "drive") {
+            loadDriveOAuthClient() ?: throw LocalProblemException("oauth_not_configured", "Drive OAuth client missing.", 401)
+        } else {
+            COLAB_CLIENT
+        }
+        val expires = grant.optLong("expires", 0L)
+        if (expires < nowEpoch() + 180L) {
+            val refresh = grant.optString("refresh", "")
+            val payload = exchangeToken(
+                service,
+                client,
+                mapOf("grant_type" to "refresh_token", "refresh_token" to refresh)
+            )
+            val access = payload.optString("access_token", "")
+            val expiresIn = payload.optInt("expires_in", 3600)
+            grant.put("access", access)
+            grant.put("expires", nowEpoch() + expiresIn)
+            payload.optString("refresh_token", "").takeIf { it.isNotEmpty() }?.let { grant.put("refresh", it) }
+            store.putObject("grants.json", grants)
+            return access to expiresIn
+        }
+        return grant.optString("access", "") to (expires - nowEpoch()).toInt().coerceAtLeast(1)
+    }
+
+    private fun exchangeCode(
+        name: String,
+        client: LocalOAuthCreds,
+        code: String,
+        redirectUri: String,
+        verifier: String
+    ): JSONObject {
+        val payload = exchangeToken(
+            name,
+            client,
+            mapOf(
+                "grant_type" to "authorization_code",
+                "code" to code,
+                "redirect_uri" to redirectUri,
+                "code_verifier" to verifier
+            )
+        )
+        val access = payload.optString("access_token", "")
+        val refresh = payload.optString("refresh_token", "")
+        val expiresIn = payload.optInt("expires_in", 3600)
+        if (refresh.isEmpty()) {
+            throw LocalProblemException("google_scopes_missing", "Google did not return an offline refresh token for $name.", 403)
+        }
+        val (status, body) = httpCall("GET", USERINFO_URL, mapOf("Authorization" to "Bearer $access"))
+        if (status != 200) throw LocalProblemException("google_identity_unavailable", "Could not verify Google account identity.", 502)
+        val email = JSONObject(body).optString("email", "")
+        if (email.isEmpty()) throw LocalProblemException("google_identity_unavailable", "Missing Google account email.", 502)
+        return JSONObject()
+            .put("email", email)
+            .put("access", access)
+            .put("refresh", refresh)
+            .put("expires", nowEpoch() + expiresIn)
+    }
+
+    private fun exchangeToken(name: String, client: LocalOAuthCreds, params: Map<String, String>): JSONObject {
+        val form = buildString {
+            val merged = params + mapOf("client_id" to client.clientId, "client_secret" to client.clientSecret)
+            merged.entries.forEachIndexed { idx, (k, v) ->
+                if (idx > 0) append('&')
+                append(enc(k)).append('=').append(enc(v))
+            }
+        }
+        val (status, body) = httpCall(
+            "POST",
+            TOKEN_URL,
+            mapOf("Content-Type" to "application/x-www-form-urlencoded"),
+            form.toByteArray(StandardCharsets.UTF_8)
+        )
+        if (status != 200) {
+            throw LocalProblemException("google_grant_rejected", "Google rejected the $name grant; authorize again.", 401)
+        }
+        return JSONObject(body)
+    }
+
+    // --- Google Drive API v3 ---
+
+    private fun driveCall(
+        method: String,
+        url: String,
+        query: Map<String, String?> = emptyMap(),
+        contentType: String? = null,
+        body: ByteArray? = null
+    ): JSONObject {
+        val (token, _) = getAccessToken("drive")
+        val fullUrl = appendQuery(url, query)
+        val headers = mutableMapOf("Authorization" to "Bearer $token")
+        if (contentType != null) headers["Content-Type"] = contentType
+        val (status, respBody) = httpCall(method, fullUrl, headers, body)
+        if (status == 404) throw LocalProblemException("drive_missing", "Drive item does not exist.", 404)
+        if (status == 401 || status == 403) throw LocalProblemException("drive_denied", "Drive denied access.", 403)
+        if (status !in 200..299) throw LocalProblemException("drive_unavailable", "Google Drive returned HTTP $status.", 502)
+        return if (respBody.isBlank()) JSONObject() else JSONObject(respBody)
+    }
+
+    fun listFolders(parent: String = "root", page: String? = null): JSONObject {
+        val q = "'${escapeLit(parent)}' in parents and trashed = false and mimeType = '$FOLDER_MIME'"
+        val res = driveCall(
+            "GET",
+            DRIVE_FILES_URL,
+            mapOf(
+                "q" to q,
+                "fields" to "nextPageToken,files(id,name,capabilities(canAddChildren))",
+                "pageSize" to "100",
+                "orderBy" to "name_natural",
+                "supportsAllDrives" to "true",
+                "includeItemsFromAllDrives" to "true",
+                "pageToken" to page
+            )
+        )
+        val items = JSONArray()
+        val files = res.optJSONArray("files")
+        if (files != null) {
+            for (i in 0 until files.length()) {
+                val f = files.optJSONObject(i) ?: continue
+                items.put(
+                    JSONObject()
+                        .put("id", f.optString("id", ""))
+                        .put("name", f.optString("name", ""))
+                        .put("writable", f.optJSONObject("capabilities")?.optBoolean("canAddChildren", false) ?: false)
+                )
+            }
+        }
+        return JSONObject()
+            .put("items", items)
+            .put("next_page", res.optString("nextPageToken", "").ifEmpty { JSONObject.NULL })
+    }
+
+    fun resolveFolder(folderId: String, relative: String?, requireWrite: Boolean): JSONObject {
+        var item = getDriveMeta(folderId)
+        validateFolder(item, false)
+        if (!relative.isNullOrBlank()) {
+            for (part in relative.split('/').filter { it.isNotEmpty() }) {
+                item = matchChild(item.getString("id"), part, isFolder = true)
+                    ?: throw LocalProblemException("drive_missing_child", "Drive folder '$part' was not found.", 422)
+                validateFolder(item, false)
+            }
+        }
+        validateFolder(item, requireWrite)
+        return JSONObject()
+            .put("id", item.getString("id"))
+            .put("name", item.optString("name", ""))
+            .put("writable", item.optJSONObject("capabilities")?.optBoolean("canAddChildren", false) ?: false)
+    }
+
+    fun ensureFolderPath(rootFolderId: String, relative: String?): JSONObject {
+        var item = getDriveMeta(rootFolderId)
+        validateFolder(item, false)
+        if (!relative.isNullOrBlank()) {
+            for (part in relative.split('/').filter { it.isNotEmpty() }) {
+                val parentId = item.getString("id")
+                val existing = matchChild(parentId, part, isFolder = true)
+                item = if (existing != null) {
+                    existing
+                } else {
+                    validateFolder(item, true)
+                    val payload = JSONObject()
+                        .put("name", part)
+                        .put("mimeType", FOLDER_MIME)
+                        .put("parents", JSONArray().put(parentId))
+                    driveCall(
+                        "POST",
+                        DRIVE_FILES_URL,
+                        mapOf("fields" to DRIVE_META_FIELDS, "supportsAllDrives" to "true"),
+                        "application/json",
+                        payload.toString().toByteArray(StandardCharsets.UTF_8)
+                    )
+                }
+                validateFolder(item, false)
+            }
+        }
+        return JSONObject()
+            .put("id", item.getString("id"))
+            .put("name", item.optString("name", ""))
+            .put("writable", item.optJSONObject("capabilities")?.optBoolean("canAddChildren", false) ?: false)
+    }
+
+    fun listFileNames(folderId: String): Set<String> {
+        val names = mutableSetOf<String>()
+        var page: String? = null
+        repeat(20) {
+            val q = "'${escapeLit(folderId)}' in parents and trashed = false and mimeType != '$FOLDER_MIME'"
+            val res = driveCall(
+                "GET",
+                DRIVE_FILES_URL,
+                mapOf(
+                    "q" to q,
+                    "fields" to "nextPageToken,files(name)",
+                    "pageSize" to "200",
+                    "supportsAllDrives" to "true",
+                    "includeItemsFromAllDrives" to "true",
+                    "pageToken" to page
+                )
+            )
+            val arr = res.optJSONArray("files")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.optString("name", "")?.takeIf { it.isNotEmpty() }?.let { names.add(it) }
+                }
+            }
+            page = res.optString("nextPageToken", "").ifEmpty { null }
+            if (page == null) return names
+        }
+        return names
+    }
+
+    fun uploadFile(folderId: String, filename: String, content: ByteArray, contentType: String = "application/json") {
+        val existing = matchChild(folderId, filename, isFolder = false)
+        if (existing != null) {
+            val id = existing.getString("id")
+            driveCall(
+                "PATCH",
+                "$DRIVE_UPLOAD_URL/${enc(id)}",
+                mapOf("uploadType" to "media", "fields" to "id,name", "supportsAllDrives" to "true"),
+                contentType,
+                content
+            )
+            return
+        }
+        val boundary = "xicolab_" + LocalStateStore.randomUrlSafe(12)
+        val meta = JSONObject().put("name", filename).put("parents", JSONArray().put(folderId)).toString()
+        val out = ByteArrayOutputStream()
+        out.write("--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$meta\r\n".toByteArray(StandardCharsets.UTF_8))
+        out.write("--$boundary\r\nContent-Type: $contentType\r\n\r\n".toByteArray(StandardCharsets.UTF_8))
+        out.write(content)
+        out.write("\r\n--$boundary--\r\n".toByteArray(StandardCharsets.UTF_8))
+        driveCall(
+            "POST",
+            DRIVE_UPLOAD_URL,
+            mapOf("uploadType" to "multipart", "fields" to "id,name", "supportsAllDrives" to "true"),
+            "multipart/related; boundary=$boundary",
+            out.toByteArray()
+        )
+    }
+
+    fun trashChildFolder(parentId: String, name: String): Boolean {
+        val existing = matchChild(parentId, name, isFolder = true) ?: return false
+        driveCall(
+            "PATCH",
+            "$DRIVE_FILES_URL/${enc(existing.getString("id"))}",
+            mapOf("fields" to "id", "supportsAllDrives" to "true"),
+            "application/json",
+            """{"trashed":true}""".toByteArray(StandardCharsets.UTF_8)
+        )
+        return true
+    }
+
+    fun checkMappings(mappings: JSONObject): JSONObject {
+        val folders = mappings.optJSONObject("folders") ?: JSONObject()
+        val errors = JSONObject()
+        val resolved = JSONObject()
+        if (!folders.has("logs")) errors.put("logs", "A writable archive folder is required.")
+        val it = folders.keys()
+        while (it.hasNext()) {
+            val key = it.next()
+            val bind = folders.optJSONObject(key) ?: continue
+            val fid = bind.optString("folder_id", "")
+            val rel = bind.optString("relative", "")
+            try {
+                resolved.put(key, resolveFolder(fid, rel, key in WRITE_CATEGORIES))
+            } catch (ex: LocalProblemException) {
+                if (ex.status == 401 || ex.status == 502) throw ex
+                errors.put(key, ex.message)
+            }
+        }
+        return JSONObject()
+            .put("ok", errors.length() == 0)
+            .put("folders", resolved)
+            .put("errors", errors)
+    }
+
+    private fun getDriveMeta(folderId: String): JSONObject =
+        driveCall(
+            "GET",
+            "$DRIVE_FILES_URL/${enc(folderId)}",
+            mapOf("fields" to DRIVE_META_FIELDS, "supportsAllDrives" to "true")
+        )
+
+    private fun matchChild(parentId: String, name: String, isFolder: Boolean): JSONObject? {
+        val op = if (isFolder) "=" else "!="
+        val q = "'${escapeLit(parentId)}' in parents and trashed = false and name = '${escapeLit(name)}' and mimeType $op '$FOLDER_MIME'"
+        val res = driveCall(
+            "GET",
+            DRIVE_FILES_URL,
+            mapOf(
+                "q" to q,
+                "fields" to "files($DRIVE_META_FIELDS)",
+                "pageSize" to "2",
+                "supportsAllDrives" to "true",
+                "includeItemsFromAllDrives" to "true"
+            )
+        )
+        val arr = res.optJSONArray("files")
+        return if (arr != null && arr.length() > 0) arr.optJSONObject(0) else null
+    }
+
+    private fun validateFolder(item: JSONObject, requireWrite: Boolean) {
+        if (item.optBoolean("trashed", false) || item.optString("mimeType", "") != FOLDER_MIME) {
+            throw LocalProblemException("drive_not_folder", "Selected Google Drive item is not an active folder.", 422)
+        }
+        val canAdd = item.optJSONObject("capabilities")?.optBoolean("canAddChildren", false) ?: false
+        if (requireWrite && !canAdd) {
+            throw LocalProblemException("drive_read_only", "Selected Drive folder does not allow writes.", 422)
+        }
+    }
+
+    private fun buildAuthorizeUrl(
+        clientId: String,
+        scopes: List<String>,
+        redirectUri: String,
+        state: String,
+        verifier: String,
+        isColab: Boolean
+    ): String {
+        val hash = MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(StandardCharsets.US_ASCII))
+        val challenge = Base64.encodeToString(hash, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+        val q = linkedMapOf<String, String?>(
+            "client_id" to clientId,
+            "response_type" to "code",
+            "access_type" to "offline",
+            "prompt" to "select_account consent",
+            "state" to state,
+            "code_challenge" to challenge,
+            "code_challenge_method" to "S256",
+            "scope" to scopes.joinToString(" "),
+            "redirect_uri" to redirectUri
+        )
+        if (isColab) q["token_usage"] = "remote"
+        return appendQuery(AUTH_URL, q)
+    }
+
+    companion object {
+        private const val AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+        private const val TOKEN_URL = "https://oauth2.googleapis.com/token"
+        private const val USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
+        private const val DRIVE_FILES_URL = "https://www.googleapis.com/drive/v3/files"
+        private const val DRIVE_UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files"
+        private const val FOLDER_MIME = "application/vnd.google-apps.folder"
+        private const val DRIVE_META_FIELDS = "id,name,mimeType,trashed,size,sha256Checksum,capabilities(canListChildren,canAddChildren,canDownload)"
+        private const val COLAB_REDIRECT_URI = "https://sdk.cloud.google.com/applicationdefaultauthcode.html"
+        private val WRITE_CATEGORIES = setOf("logs", "output", "workflows")
+
+        // Public Apache-2.0 OAuth client shipped in google-colab-cli 0.8.0
+        private val COLAB_CLIENT = LocalOAuthCreds(
+            "764086051850-6qr4p6gpi6hn506pt8ejuq83di341hur.apps.googleusercontent.com",
+            "d-FL95Q19q7MQmFpd7hHD0Ty"
+        )
+        private val DRIVE_SCOPES = listOf(
+            "https://www.googleapis.com/auth/drive",
+            "https://www.googleapis.com/auth/userinfo.email",
+            "openid"
+        )
+        private val COLAB_SCOPES = listOf(
+            "https://www.googleapis.com/auth/cloud-platform",
+            "https://www.googleapis.com/auth/colaboratory",
+            "https://www.googleapis.com/auth/drive.file",
+            "https://www.googleapis.com/auth/userinfo.email",
+            "https://www.googleapis.com/auth/userinfo.profile",
+            "openid"
+        )
+
+        fun nowEpoch(): Long = System.currentTimeMillis() / 1000L
+        fun enc(v: String): String = URLEncoder.encode(v, "UTF-8")
+        fun escapeLit(v: String): String = v.replace("\\", "\\\\").replace("'", "\\'")
+        fun constantTimeEquals(a: String, b: String): Boolean =
+            MessageDigest.isEqual(a.toByteArray(StandardCharsets.UTF_8), b.toByteArray(StandardCharsets.UTF_8))
+
+        fun appendQuery(url: String, query: Map<String, String?>): String {
+            val qs = query.entries.filter { it.value != null }.joinToString("&") { "${enc(it.key)}=${enc(it.value!!)}" }
+            if (qs.isEmpty()) return url
+            return if ('?' in url) "$url&$qs" else "$url?$qs"
+        }
+
+        fun httpCall(
+            method: String,
+            urlStr: String,
+            headers: Map<String, String> = emptyMap(),
+            body: ByteArray? = null,
+            readTimeoutMs: Int = 35_000
+        ): Pair<Int, String> {
+            val conn = URL(urlStr).openConnection() as HttpURLConnection
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = 8_000
+            conn.readTimeout = readTimeoutMs
+            if (method == "PATCH") {
+                conn.requestMethod = "POST"
+                conn.setRequestProperty("X-HTTP-Method-Override", "PATCH")
+            } else {
+                conn.requestMethod = method
+            }
+            for ((k, v) in headers) conn.setRequestProperty(k, v)
+            if (body != null) {
+                conn.doOutput = true
+                conn.outputStream.use { it.write(body) }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..399) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() } ?: ""
+            conn.disconnect()
+            return code to text
+        }
+    }
+}

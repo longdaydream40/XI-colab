@@ -1,0 +1,166 @@
+<UserControl x:Class="Xi.XIcolab.Desktop.Views.DownloadsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:views="clr-namespace:Xi.XIcolab.Desktop.Views">
+    <ScrollViewer x:Name="PageScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" PanningMode="VerticalOnly">
+        <Border Width="{Binding ViewportWidth, ElementName=PageScroll}" Padding="22,10,22,24" MaxWidth="1524">
+        <views:AdaptiveColumns>
+            <Border Style="{StaticResource GlassElevatedCardStyle}" VerticalAlignment="Top">
+                <StackPanel>
+                    <TextBlock Text="{Binding L.DownloadsTitle}" Style="{StaticResource SectionTitleText}" />
+                    <TextBlock Margin="0,3,0,14" Style="{StaticResource SectionSubtitleText}" Text="{Binding L.DownloadsSub}" />
+
+                    <!-- 1-Paste Smart URL Input -->
+                    <TextBlock Text="{Binding L.PasteLinkLabel}" Style="{StaticResource FieldLabelText}" />
+                    <TextBox Text="{Binding DownloadUrlInput, UpdateSourceTrigger=PropertyChanged}"
+                             Style="{StaticResource GlassTextBoxStyle}" Margin="0,0,0,8"
+                             AutomationProperties.Name="Model URL" />
+
+                    <!-- Instant Source Detection Badge -->
+                    <Border Margin="0,0,0,12" Padding="10,6" CornerRadius="{DynamicResource ControlCornerRadius}"
+                            Background="{DynamicResource InfoSoftBrush}" BorderBrush="{DynamicResource InfoBrush}" BorderThickness="1"
+                            Visibility="{Binding DetectedDownloadBadge, Converter={StaticResource StrNotEmptyToVis}}">
+                        <TextBlock Text="{Binding DetectedDownloadBadge}" FontSize="12" FontWeight="Medium" TextWrapping="Wrap" />
+                    </Border>
+
+                    <!-- Inline Quick Civitai API Key Helper -->
+                    <Border Margin="0,0,0,14" Padding="12,10" CornerRadius="{DynamicResource ControlCornerRadius}"
+                            Background="{DynamicResource WarningSoftBrush}" BorderBrush="{DynamicResource WarningBrush}" BorderThickness="1"
+                            Visibility="{Binding ShowQuickCivitaiKeyPrompt, Converter={StaticResource BoolToVis}}">
+                        <StackPanel>
+                            <TextBlock Text="{Binding L.QuickCivitaiHint}" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,8" />
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Content="{Binding L.SaveKey}" Click="QuickSaveCivitai_Click"
+                                        Margin="8,0,0,0" Style="{StaticResource GlassPrimaryButtonStyle}" Padding="14,7" />
+                                <PasswordBox x:Name="QuickCivitaiKeyBox" Style="{StaticResource GlassPasswordBoxStyle}" />
+                            </DockPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- Target Category & Current Instance -->
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="14" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="{Binding L.TargetCategoryLabel}" Style="{StaticResource FieldLabelText}" />
+                            <ComboBox ItemsSource="{Binding WritableModelTargets}" SelectedItem="{Binding DownloadTarget, Mode=TwoWay}"
+                                      Style="{StaticResource GlassComboBoxStyle}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="{Binding L.TargetInstanceLabel}" Style="{StaticResource FieldLabelText}" />
+                            <Border Style="{StaticResource GlassSubTileStyle}" Padding="10,8">
+                                <TextBlock Text="{Binding SessionGpuLabel}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                            </Border>
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- Collapsible Advanced Options -->
+                    <Expander Header="{Binding L.AdvancedOptions}" Foreground="{DynamicResource TextSecondaryBrush}"
+                              Margin="0,0,0,16" IsExpanded="False">
+                        <Border Style="{StaticResource GlassSubTileStyle}" Margin="0,8,0,0" Padding="12">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="2*" />
+                                        <ColumnDefinition Width="12" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="{Binding L.FilenameLabel}" Style="{StaticResource FieldLabelText}" />
+                                        <TextBox Text="{Binding DownloadFilename, UpdateSourceTrigger=PropertyChanged}"
+                                                 Style="{StaticResource GlassTextBoxStyle}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="{Binding L.FormatLabel}" Style="{StaticResource FieldLabelText}" />
+                                        <ComboBox ItemsSource="{Binding DownloadFormats}" SelectedItem="{Binding DownloadFormat, Mode=TwoWay}"
+                                                  Style="{StaticResource GlassComboBoxStyle}" />
+                                    </StackPanel>
+                                </Grid>
+                                <TextBlock Margin="0,0,0,10" Text="{Binding DownloadFilenamePreview}" FontSize="11.5"
+                                           Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" />
+
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="12" />
+                                        <ColumnDefinition Width="2*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="{Binding L.FileIdLabel}" Style="{StaticResource FieldLabelText}" />
+                                        <TextBox Text="{Binding DownloadFileId, UpdateSourceTrigger=PropertyChanged}"
+                                                 Style="{StaticResource GlassTextBoxStyle}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="{Binding L.Sha256Label}" Style="{StaticResource FieldLabelText}" />
+                                        <TextBox Text="{Binding DownloadSha256, UpdateSourceTrigger=PropertyChanged}"
+                                                 Style="{StaticResource GlassTextBoxStyle}" />
+                                    </StackPanel>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </Expander>
+
+                    <Button Content="{Binding DownloadButtonText}" Click="SubmitDownload_Click"
+                            Style="{StaticResource GlassPrimaryButtonStyle}"
+                            IsEnabled="{Binding CanSubmitDownload}" />
+                </StackPanel>
+            </Border>
+
+            <StackPanel>
+                <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,0,16">
+                    <StackPanel>
+                        <DockPanel>
+                            <Button DockPanel.Dock="Right" Content="{Binding L.ManageKeys}" Click="GoSettings_Click"
+                                    Style="{StaticResource GlassSecondaryButtonStyle}" Padding="10,6" />
+                            <TextBlock Text="{Binding L.CredStatusTitle}" Style="{StaticResource SectionTitleText}" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <WrapPanel Margin="0,12,0,0">
+                            <Border Style="{StaticResource GlassSubTileStyle}" Margin="0,0,8,4" Padding="10,6">
+                                <TextBlock Text="{Binding CivitaiSecretBadge}" FontSize="12.5" />
+                            </Border>
+                            <Border Style="{StaticResource GlassSubTileStyle}" Margin="0,0,0,4" Padding="10,6">
+                                <TextBlock Text="{Binding HfSecretBadge}" FontSize="12.5" />
+                            </Border>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource GlassCardStyle}">
+                    <StackPanel>
+                        <TextBlock Text="{Binding L.TaskListTitle}" Style="{StaticResource SectionTitleText}" Margin="0,0,0,12" />
+                        <ItemsControl ItemsSource="{Binding DownloadTasks}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Style="{StaticResource GlassSubTileStyle}" Margin="0,0,0,10">
+                                        <StackPanel>
+                                            <DockPanel>
+                                                <TextBlock DockPanel.Dock="Right" Text="{Binding StateBadge}" FontWeight="SemiBold" Foreground="{DynamicResource AccentPrimaryBrush}" FontSize="12" />
+                                                <TextBlock Text="{Binding Id, StringFormat=#{0}}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" MaxWidth="180" />
+                                            </DockPanel>
+                                            <TextBlock Margin="0,4,0,0" Text="{Binding Filename}" TextWrapping="Wrap"
+                                                       Visibility="{Binding Filename, Converter={StaticResource StrNotEmptyToVis}}" />
+                                            <TextBlock Margin="0,6,0,4" Text="{Binding BytesDisplay}" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                            <ProgressBar Minimum="0" Maximum="100" Value="{Binding ProgressPercent, Mode=OneWay}"
+                                                         Style="{StaticResource GlassProgressBarStyle}"
+                                                         Visibility="{Binding IsRunning, Converter={StaticResource BoolToVis}}" />
+                                            <TextBlock Margin="0,6,0,0" Text="{Binding Sha256, StringFormat=SHA-256: {0}}" FontSize="11.5" Foreground="{DynamicResource SuccessBrush}"
+                                                       Visibility="{Binding Sha256, Converter={StaticResource StrNotEmptyToVis}}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Margin="0,6,0,0" Text="{Binding FriendlyError}" FontSize="12" Foreground="{DynamicResource WarningBrush}"
+                                                       Visibility="{Binding FriendlyError, Converter={StaticResource StrNotEmptyToVis}}" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <TextBlock Text="{Binding L.NoTasksYet}" Style="{StaticResource SectionSubtitleText}"
+                                   Visibility="{Binding HasDownloadTasks, Converter={StaticResource InvBoolToVis}}" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </views:AdaptiveColumns>
+        </Border>
+    </ScrollViewer>
+</UserControl>

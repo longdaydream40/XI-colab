@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Cleartext HTTP is restricted in app code to loopback, Tailscale (100.64.0.0/10), and private LAN (RFC1918). -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

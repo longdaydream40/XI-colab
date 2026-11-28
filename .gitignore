@@ -1,0 +1,75 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Private Local Signing Credentials (NEVER commit)
+LocalSigning.xcconfig
+**/LocalSigning.xcconfig
+*.xcconfig
+*.mobileprovision
+*.provisionprofile
+*.p12
+*.cer
+*.certSigningRequest
+AuthKey_*.p8
+clients/android/.signing/
+**/.signing/
+**/keystore.properties
+*.jks
+*.keystore
+
+# Compiled Application Bundles & Build Artifacts (publish via GitHub Releases)
+*.app/
+*.ipa
+*.xcarchive/
+*.apk
+*.aab
+*.dmg
+*.zip
+*.pkg
+*.exe
+build/
+**/build/
+**/bin/
+**/obj/
+dist/
+Payload/
+*.xcodeproj/project.xcworkspace/
+**/xcuserdata/
+xcuserdata/
+DerivedData/
+.gradle/
+**/.gradle/
+.kotlin/
+**/.kotlin/
+**/local.properties
+.idea/
+*.iml
+
+# Python Virtual Environments & Bytecode
+.venv/
+.venv_win/
+venv/
+ENV/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Secrets, Tokens & Local Credentials (NEVER commit)
+.env
+.env.*
+*token*.json
+*oauth*.json
+*credentials*.json
+pkce_verifier.txt
+
+# Local Generated Media & Temporary Outputs
+outputs/
+models/
+*.mp4
+*.mov
+*.wav
+*.gguf
+*.safetensors

@@ -1,0 +1,48 @@
+{
+  "$schema": "../../xicolab-plugin.schema.json",
+  "schema_version": 1,
+  "id": "starter-txt2img-pack",
+  "name": "Starter ComfyUI Pack (Example)",
+  "version": "1.0.0",
+  "description": "Reference XIcolab plugin manifest demonstrating workflow sync, node config injection, and model downloads.",
+  "author": "XIcolab Contributors",
+  "homepage": "https://github.com/longdaydream40/XI-colab",
+  "tags": ["starter", "example", "txt2img"],
+  "runtime": {
+    "recommended_gpu": "L4",
+    "high_memory": false,
+    "min_vram_gb": 16,
+    "comfy_commit": null,
+    "extra_pip": [],
+    "required_nodes": ["KSampler", "CheckpointLoaderSimple", "CLIPTextEncode", "VAEDecode"],
+    "comfy_settings": {
+      "Comfy.Graph.LinkMarkers": 2
+    }
+  },
+  "workflows": [
+    {
+      "path": "workflows/starter_txt2img.json",
+      "name": "Starter Text-to-Image",
+      "description": "Minimal standard ComfyUI workflow synced to Drive workflows/starter-txt2img-pack/"
+    }
+  ],
+  "sample_inputs": [],
+  "custom_nodes": [],
+  "models": [
+    {
+      "id": "example-vae",
+      "name": "Example VAE Weight",
+      "target": "vae",
+      "source": "huggingface",
+      "repo_id": "stabilityai/sd-vae-ft-mse-original",
+      "revision": "main",
+      "repo_file": "vae-ft-mse-840000-ema-pruned.safetensors",
+      "filename": "vae-ft-mse-840000-ema-pruned.safetensors",
+      "file_format": "safetensors",
+      "sha256": null,
+      "required": true,
+      "preload": true,
+      "notes": "Replace with your workflow's actual checkpoint, diffusion_models, text_encoders, or LoRAs."
+    }
+  ]
+}

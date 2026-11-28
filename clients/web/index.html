@@ -1,0 +1,1710 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="obsidian-luxe">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>XIcolab · Cloud ComfyUI Studio</title>
+  <link rel="icon" type="image/png" href="/assets/xicolab.png" />
+  <link rel="stylesheet" href="/web/styles.css" />
+</head>
+<body>
+  <div class="ambient-backdrop" aria-hidden="true">
+    <div class="ambient-orb orb-1"></div>
+    <div class="ambient-orb orb-2"></div>
+    <div class="ambient-orb orb-3"></div>
+  </div>
+
+  <!-- Toast Banner -->
+  <div id="toast-banner" class="toast-banner hidden" role="status" aria-live="polite" data-tone="info">
+    <span class="toast-dot" aria-hidden="true"></span>
+    <span id="toast-text"></span>
+  </div>
+
+  <!-- Raw Log Detail Modal -->
+  <div id="raw-log-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="raw-log-title">
+    <div class="glass-card glass-elevated modal-card modal-card-wide">
+      <div class="card-header">
+        <div>
+          <h3 id="raw-log-title" class="section-title" data-i18n="rawLogHeader">完整原始日志</h3>
+          <p id="raw-log-subtitle" class="section-subtitle"></p>
+        </div>
+        <div class="inline-controls">
+          <button id="raw-log-copy" class="btn btn-primary btn-sm" type="button">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            <span data-i18n="copyRaw">复制日志</span>
+          </button>
+          <button id="raw-log-close" class="btn btn-secondary btn-sm" type="button" data-i18n="close">关闭</button>
+        </div>
+      </div>
+      <pre id="raw-log-pre" class="raw-log-pre glass-terminal mono-text"></pre>
+    </div>
+  </div>
+
+  <!-- Stop Confirmation Modal -->
+  <div id="stop-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="stop-modal-title">
+    <div class="glass-card glass-elevated modal-card">
+      <h3 id="stop-modal-title" class="section-title" data-i18n="stopModalTitle">确认停止实例？</h3>
+      <p id="stop-modal-body" class="section-subtitle"></p>
+      <div class="modal-actions">
+        <button id="stop-modal-cancel" class="btn btn-secondary" type="button" data-i18n="cancel">取消</button>
+        <button id="stop-modal-confirm" class="btn btn-danger" type="button" data-i18n="confirmStop">确认停止</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Plugin Uninstall Confirmation Modal -->
+  <div id="plugin-uninstall-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="plugin-uninstall-title">
+    <div class="glass-card glass-elevated modal-card">
+      <h3 id="plugin-uninstall-title" class="section-title" data-i18n="pluginUninstallTitle">确认卸载插件？</h3>
+      <p id="plugin-uninstall-body" class="section-subtitle"></p>
+      <label class="glass-subtile toggle-row" for="chk-uninstall-delete-wf">
+        <div>
+          <div class="toggle-title" data-i18n="pluginUninstallDeleteWf">同时删除已导入的网盘工作流文件</div>
+          <div class="muted-label" data-i18n="pluginUninstallDeleteWfSub">网盘中的模型文件会保留</div>
+        </div>
+        <span class="glass-switch">
+          <input id="chk-uninstall-delete-wf" type="checkbox" class="glass-switch-input" />
+          <span class="glass-switch-track" aria-hidden="true"></span>
+        </span>
+      </label>
+      <div class="modal-actions">
+        <button id="plugin-uninstall-cancel" class="btn btn-secondary" type="button" data-i18n="cancel">取消</button>
+        <button id="plugin-uninstall-confirm" class="btn btn-danger" type="button" data-i18n="pluginConfirmUninstall">确认卸载</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Global Command Palette Modal -->
+  <div id="cmd-palette-modal" class="modal-overlay cmd-overlay hidden" role="dialog" aria-modal="true" aria-label="Command Palette">
+    <div class="glass-card glass-elevated cmd-card">
+      <div class="cmd-search-bar">
+        <svg class="icon cmd-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input id="cmd-input" class="cmd-input" type="search" autocomplete="off" spellcheck="false" data-i18n-placeholder="cmdPlaceholder" placeholder="搜索页面、操作或命令..." />
+        <button id="cmd-close" class="btn btn-ghost btn-sm" type="button" aria-label="Close">Esc</button>
+      </div>
+      <div id="cmd-results" class="cmd-results" role="listbox"></div>
+      <div class="cmd-footer">
+        <span class="muted-label"><kbd class="kbd-chip">↑↓</kbd> <span data-i18n="cmdHintNav">选择</span></span>
+        <span class="muted-label"><kbd class="kbd-chip">↵</kbd> <span data-i18n="cmdHintRun">执行</span></span>
+        <span class="muted-label"><kbd class="kbd-chip">Esc</kbd> <span data-i18n="cmdHintClose">关闭</span></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mobile More Navigation Sheet -->
+  <div id="mobile-more-sheet" class="sheet-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="mobile-more-title">
+    <div class="glass-card glass-elevated mobile-sheet-card">
+      <div class="card-header">
+        <h3 id="mobile-more-title" class="section-title" data-i18n="mobMoreTitle">更多功能</h3>
+        <button id="mobile-more-close" class="btn btn-ghost btn-sm" type="button" aria-label="Close">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+        </button>
+      </div>
+      <div class="sheet-tiles-grid">
+        <button class="sheet-tile" data-nav="mappings" type="button">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+          <span data-i18n="navMappings">网盘目录</span>
+        </button>
+        <button class="sheet-tile" data-nav="studio" type="button">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          <span data-i18n="navStudio">热重载开发台</span>
+        </button>
+        <button class="sheet-tile" data-nav="logs" type="button">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+          <span data-i18n="navLogs">日志与反馈</span>
+        </button>
+        <button class="sheet-tile" data-nav="settings" type="button">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="21" y1="4" x2="14" y2="4"/><line x1="10" y1="4" x2="3" y2="4"/><line x1="21" y1="12" x2="12" y2="12"/><line x1="8" y1="12" x2="3" y2="12"/><line x1="21" y1="20" x2="16" y2="20"/><line x1="12" y1="20" x2="3" y2="20"/><circle cx="12" cy="4" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="14" cy="20" r="2"/></svg>
+          <span data-i18n="navSettings">设置与授权</span>
+        </button>
+        <button id="btn-sheet-cmd" class="sheet-tile sheet-tile-accent" type="button">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <span data-i18n="cmdTrigger">快捷命令</span>
+        </button>
+      </div>
+      <div class="sheet-quick-prefs">
+        <div class="theme-switcher" role="group" aria-label="Theme">
+          <button class="theme-pill active" data-theme-set="obsidian-luxe" type="button">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+            <span data-i18n="themeDark">深色</span>
+          </button>
+          <button class="theme-pill" data-theme-set="peach-souffle" type="button">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+            <span data-i18n="themeLight">浅色</span>
+          </button>
+        </div>
+        <div class="theme-switcher lang-switcher" role="group" aria-label="Language">
+          <button class="theme-pill active" data-lang-set="zh" type="button">中文</button>
+          <button class="theme-pill" data-lang-set="en" type="button">EN</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Sidebar -->
+    <aside class="glass-sidebar" aria-label="Main Navigation">
+      <div class="brand-header">
+        <img src="/assets/xicolab.png" class="brand-avatar" alt="XIcolab" />
+        <div class="brand-copy">
+          <div class="brand-title-row">
+            <div class="brand-title">XIcolab</div>
+            <span id="sidebar-cluster-pill" class="glass-badge badge-muted sidebar-cluster-pill">
+              <span class="badge-dot" aria-hidden="true"></span>
+              <span id="sidebar-cluster-text" class="tabular-nums num">0</span>
+            </span>
+          </div>
+          <div class="brand-sub" data-i18n="brandSub">云端 ComfyUI 控制台</div>
+        </div>
+      </div>
+
+      <button id="btn-open-cmd" class="cmd-trigger-btn" type="button">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <span class="cmd-trigger-label" data-i18n="cmdTrigger">快捷命令</span>
+        <kbd id="cmd-kbd-hint" class="kbd-chip">⌘K</kbd>
+      </button>
+
+      <nav class="nav-list" aria-label="Primary sections">
+        <button class="nav-item active" data-nav="dashboard" type="button">
+          <span class="nav-icon">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>
+          </span>
+          <span class="nav-label" data-i18n="navDashboard">实例与启动</span>
+        </button>
+
+        <button class="nav-item" data-nav="workbench" type="button">
+          <span class="nav-icon">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/><path d="m10 8 4 2.5-4 2.5V8Z"/></svg>
+          </span>
+          <span class="nav-label" data-i18n="navWorkbench">ComfyUI 画布</span>
+          <span id="nav-workbench-dot" class="live-dot hidden" aria-hidden="true"></span>
+        </button>
+
+        <button class="nav-item" data-nav="mappings" type="button">
+          <span class="nav-icon">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
+          </span>
+          <span class="nav-label" data-i18n="navMappings">网盘目录</span>
+        </button>
+
+        <button class="nav-item" data-nav="downloads" type="button">
+          <span class="nav-icon">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14.9A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.24"/><path d="M12 12v9"/><path d="m8 17 4 4 4-4"/></svg>
+          </span>
+          <span class="nav-label" data-i18n="navDownloads">模型下载</span>
+          <span id="nav-downloads-badge" class="nav-badge tabular-nums hidden num">0</span>
+        </button>
+
+        <button id="tab-plugins" class="nav-item" data-nav="plugins" type="button">
+          <span class="nav-icon">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><path d="m3.3 7 7.7 4.73a2 2 0 0 0 2 0L20.7 7"/></svg>
+          </span>
+          <span class="nav-label" data-i18n="navPlugins">插件中心</span>
+          <span id="nav-plugins-dot" class="live-dot hidden" aria-hidden="true"></span>
+        </button>
+
+        <button class="nav-item" data-nav="studio" type="button">
+          <span class="nav-icon">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          </span>
+          <span class="nav-label" data-i18n="navStudio">热重载开发台</span>
+          <span id="nav-studio-dot" class="live-dot hidden" aria-hidden="true"></span>
+        </button>
+
+        <button class="nav-item" data-nav="logs" type="button">
+          <span class="nav-icon">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+          </span>
+          <span class="nav-label" data-i18n="navLogs">日志与反馈</span>
+        </button>
+
+        <button class="nav-item" data-nav="settings" type="button">
+          <span class="nav-icon">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="21" y1="4" x2="14" y2="4"/><line x1="10" y1="4" x2="3" y2="4"/><line x1="21" y1="12" x2="12" y2="12"/><line x1="8" y1="12" x2="3" y2="12"/><line x1="21" y1="20" x2="16" y2="20"/><line x1="12" y1="20" x2="3" y2="20"/><circle cx="12" cy="4" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="14" cy="20" r="2"/></svg>
+          </span>
+          <span class="nav-label" data-i18n="navSettings">设置与授权</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="glass-subtile sidebar-metrics kv-list">
+          <div class="metric-row kv-row">
+            <span class="muted-label" data-i18n="balanceShort">算力余额</span>
+            <strong id="sidebar-balance" class="tabular-nums num">—</strong>
+          </div>
+          <div class="metric-row kv-row">
+            <span class="muted-label" data-i18n="latencyShort">延迟</span>
+            <span class="rtt-readout">
+              <span id="sidebar-rtt" class="mono-text tabular-nums num">—</span>
+              <span id="sidebar-rtt-bars" class="rtt-bars" data-rtt-tier="none" aria-hidden="true">
+                <span class="rtt-bar"></span>
+                <span class="rtt-bar"></span>
+                <span class="rtt-bar"></span>
+                <span class="rtt-bar"></span>
+              </span>
+            </span>
+          </div>
+        </div>
+
+        <div class="theme-switcher" role="group" aria-label="Theme">
+          <button class="theme-pill active" data-theme-set="obsidian-luxe" type="button">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+            <span data-i18n="themeDark">深色</span>
+          </button>
+          <button class="theme-pill" data-theme-set="peach-souffle" type="button">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+            <span data-i18n="themeLight">浅色</span>
+          </button>
+        </div>
+
+        <div class="theme-switcher lang-switcher" role="group" aria-label="Language">
+          <button class="theme-pill active" data-lang-set="zh" type="button">中文</button>
+          <button class="theme-pill" data-lang-set="en" type="button">EN</button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Column -->
+    <div class="main-column">
+      <header class="top-bar">
+        <div class="top-title-group">
+          <div class="mobile-brand-inline">
+            <img src="/assets/xicolab.png" class="brand-avatar-sm" alt="XIcolab" />
+            <h1 id="page-title" class="page-title" data-i18n="navDashboard">实例与启动</h1>
+          </div>
+          <div id="page-subtitle" class="page-subtitle"></div>
+        </div>
+        <div class="top-actions">
+          <button id="btn-top-cmd" class="btn btn-secondary btn-sm cmd-top-btn" type="button" aria-label="Command Palette">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <kbd id="top-cmd-kbd-hint" class="kbd-chip">⌘K</kbd>
+          </button>
+          <div class="theme-switcher compact-only" role="group" aria-label="Theme">
+            <button class="theme-pill active" data-theme-set="obsidian-luxe" type="button">
+              <span data-i18n="themeDark">深色</span>
+            </button>
+            <button class="theme-pill" data-theme-set="peach-souffle" type="button">
+              <span data-i18n="themeLight">浅色</span>
+            </button>
+          </div>
+          <span id="conn-badge" class="glass-badge badge-muted">
+            <span class="badge-dot" aria-hidden="true"></span>
+            <span id="conn-badge-text"></span>
+          </span>
+          <button id="top-refresh-btn" class="btn btn-ghost btn-sm" type="button">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+            <span data-i18n="refresh">刷新</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Multi-Card Instance Switcher Strip -->
+      <div id="session-switcher-bar" class="session-switcher-bar hidden">
+        <div id="session-chips-list" class="session-chips-list"></div>
+        <button id="btn-switcher-new" class="btn btn-ghost btn-sm" type="button" data-i18n="newInstance">+ 新建实例</button>
+      </div>
+
+      <!-- Offline Recovery Banner -->
+      <div id="offline-banner" class="notice-banner notice-warning hidden">
+        <span id="offline-banner-text"></span>
+        <button id="offline-retry-btn" class="btn btn-secondary btn-sm" type="button" data-i18n="reconnect">重连</button>
+      </div>
+
+      <main class="content-area">
+
+        <!-- ==================== 1. DASHBOARD ==================== -->
+        <section id="view-dashboard" class="view-section active">
+          <!-- Unpaired 2-Step Onboarding Banner -->
+          <div id="unpaired-callout" class="glass-card glass-elevated onboarding-callout">
+            <div class="callout-row">
+              <div>
+                <h2 class="section-title" data-i18n="welcomeTitle">欢迎使用 XIcolab</h2>
+                <p class="section-subtitle" data-i18n="welcomeSub">在设置中连接控制端并完成 Google 授权</p>
+              </div>
+              <button class="btn btn-primary" data-jump="settings" type="button" data-i18n="goSettings">前往设置</button>
+            </div>
+            <div class="onboarding-steps">
+              <div id="unpaired-step-conn" class="glass-subtile onboarding-step" data-step-state="pending">
+                <span class="step-index tabular-nums">1</span>
+                <div>
+                  <div class="toggle-title" data-i18n="onboardStepConn">连接本地控制端</div>
+                  <div class="muted-label" data-i18n="onboardStepConnSub">填入服务地址与配对令牌</div>
+                </div>
+              </div>
+              <div id="unpaired-step-auth" class="glass-subtile onboarding-step" data-step-state="pending">
+                <span class="step-index tabular-nums">2</span>
+                <div>
+                  <div class="toggle-title" data-i18n="onboardStepAuth">授权 Google Drive 与 Colab</div>
+                  <div class="muted-label" data-i18n="onboardStepAuthSub">用于挂载网盘与调度实例</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="split-grid grid-dashboard">
+            <div class="stack-col">
+              <!-- Hero Instance Telemetry Card -->
+              <article id="hero-session-card" class="glass-card glass-elevated hero-session-card">
+                <div class="card-header">
+                  <div>
+                    <h2 id="session-hero-title" class="section-title" data-i18n="instanceStatusTitle">当前实例状态</h2>
+                    <p id="session-detail-text" class="section-subtitle"></p>
+                  </div>
+                  <div class="row">
+                    <span id="session-phase-badge" class="glass-badge badge-muted">
+                      <span class="badge-dot" aria-hidden="true"></span>
+                      <span id="session-phase-text"></span>
+                    </span>
+                    <button id="btn-refresh-hero" class="btn btn-ghost btn-sm" type="button">
+                      <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+                      <span data-i18n="refresh">刷新</span>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- 5-Step Horizontal Lifecycle Stepper -->
+                <ol id="lifecycle-stepper" class="lifecycle-stepper" aria-label="Instance Lifecycle">
+                  <li class="stepper-node" data-step="queued" data-step-state="pending">
+                    <span class="stepper-dot" aria-hidden="true"></span>
+                    <span class="stepper-label" data-i18n="stepQueued">排队</span>
+                  </li>
+                  <li class="stepper-node" data-step="allocating" data-step-state="pending">
+                    <span class="stepper-dot" aria-hidden="true"></span>
+                    <span class="stepper-label" data-i18n="stepAllocating">分配</span>
+                  </li>
+                  <li class="stepper-node" data-step="booting" data-step-state="pending">
+                    <span class="stepper-dot" aria-hidden="true"></span>
+                    <span class="stepper-label" data-i18n="stepBooting">启动</span>
+                  </li>
+                  <li class="stepper-node" data-step="running" data-step-state="pending">
+                    <span class="stepper-dot" aria-hidden="true"></span>
+                    <span class="stepper-label" data-i18n="stepRunning">运行中</span>
+                  </li>
+                  <li class="stepper-node" data-step="stopping" data-step-state="pending">
+                    <span class="stepper-dot" aria-hidden="true"></span>
+                    <span class="stepper-label" data-i18n="stepStopping">回收</span>
+                  </li>
+                </ol>
+
+                <!-- 4 KPI Tiles -->
+                <div class="metric-grid-4">
+                  <div class="glass-subtile">
+                    <div class="tile-label" data-i18n="specLabel">运行规格</div>
+                    <div id="metric-gpu" class="tile-value tabular-nums">—</div>
+                  </div>
+                  <div class="glass-subtile">
+                    <div class="tile-label" data-i18n="queueLabel">任务队列</div>
+                    <div id="metric-queue" class="tile-value tabular-nums num">—</div>
+                  </div>
+                  <div class="glass-subtile">
+                    <div class="tile-label" data-i18n="idleLabel">空闲计时</div>
+                    <div id="metric-idle" class="tile-value tabular-nums num">—</div>
+                  </div>
+                  <div class="glass-subtile">
+                    <div class="tile-label" data-i18n="maxRuntimeLabel">运行时限</div>
+                    <div id="metric-max-runtime" class="tile-value tabular-nums num">—</div>
+                  </div>
+                </div>
+
+                <!-- Deploy Progress -->
+                <div id="deploy-progress-wrap" class="progress-block hidden">
+                  <div class="progress-label-row">
+                    <span class="muted-label" data-i18n="progressTitle">部署进度</span>
+                    <strong id="deploy-progress-pct" class="accent-text tabular-nums num">0%</strong>
+                  </div>
+                  <progress id="deploy-progress-bar" class="glass-progress" value="0" max="100"></progress>
+                </div>
+
+                <div id="session-notices" class="notice-stack"></div>
+
+                <div id="session-mounts-wrap" class="mounts-wrap hidden">
+                  <div class="muted-label" data-i18n="mountsTitle">已挂载目录</div>
+                  <div id="session-mounts-list" class="chip-wrap"></div>
+                </div>
+
+                <div class="button-row hero-action-row">
+                  <button id="btn-open-workbench-hero" class="btn btn-primary hidden" type="button">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>
+                    <span data-i18n="openCanvas">打开 ComfyUI 画布</span>
+                  </button>
+                  <button id="btn-go-downloads-hero" class="btn btn-primary hidden" type="button">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>
+                    <span data-i18n="goDownloadModel">去下载模型</span>
+                  </button>
+                  <button id="btn-hot-restart-hero" class="btn btn-secondary hidden" type="button">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                    <span data-i18n="hotRestartComfy">热重启 ComfyUI</span>
+                  </button>
+                  <button id="btn-stop-session" class="btn btn-danger hidden" type="button">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+                    <span data-i18n="stopInstance">停止并释放</span>
+                  </button>
+                </div>
+
+                <div id="running-idle-panel" class="glass-subtile idle-live-panel hidden">
+                  <div class="row-between">
+                    <label for="running-idle-slider" class="field-label">
+                      <span data-i18n="liveIdlePrefix">空闲自动关机：</span>
+                      <strong id="running-idle-val" class="accent-text tabular-nums num">30</strong>
+                      <span data-i18n="minutesUnit">分钟</span>
+                    </label>
+                    <button id="btn-apply-running-idle" class="btn btn-secondary btn-sm" type="button" data-i18n="apply">应用</button>
+                  </div>
+                  <input id="running-idle-slider" class="glass-slider" type="range" min="5" max="120" step="5" value="30" />
+                </div>
+              </article>
+
+              <!-- Launch Studio Card -->
+              <article id="launch-card" class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title" data-i18n="launchCardTitle">启动新实例</h2>
+                    <p class="section-subtitle" data-i18n="launchCardSub">可同时运行多台实例，CPU 模式用于下载模型</p>
+                  </div>
+                </div>
+
+                <div id="gpu-cards" class="gpu-selector-grid"></div>
+                <p id="selected-gpu-hint" class="hint-text"></p>
+
+                <label class="glass-subtile toggle-row" for="chk-high-memory">
+                  <div>
+                    <div class="toggle-title" data-i18n="highMemCheck">大内存模式</div>
+                    <div class="muted-label" data-i18n="highMemHint">按需开启</div>
+                  </div>
+                  <span class="glass-switch">
+                    <input id="chk-high-memory" type="checkbox" class="glass-switch-input" />
+                    <span class="glass-switch-track" aria-hidden="true"></span>
+                  </span>
+                </label>
+
+                <div class="slider-pair">
+                  <div>
+                    <div class="row-between">
+                      <label for="slider-idle" class="field-label" data-i18n="idleSettingLabel">空闲自动关机</label>
+                      <strong id="label-idle-val" class="accent-text tabular-nums num">30</strong>
+                    </div>
+                    <input id="slider-idle" class="glass-slider" type="range" min="5" max="120" step="5" value="30" />
+                  </div>
+                  <div>
+                    <div class="row-between">
+                      <label for="slider-max-runtime" class="field-label" data-i18n="maxRuntimeSettingLabel">最长运行时限</label>
+                      <strong id="label-max-runtime-val" class="accent2-text tabular-nums num">240</strong>
+                    </div>
+                    <input id="slider-max-runtime" class="glass-slider" type="range" min="20" max="720" step="20" value="240" />
+                  </div>
+                </div>
+                <p class="hint-text" data-i18n="maxRuntimeNote">到达时限后自动保存并释放实例。</p>
+
+                <div id="launch-actions-row" class="button-row">
+                  <button id="btn-dashboard-preflight" class="btn btn-secondary" type="button" data-i18n="optionalPreflight">网盘自检</button>
+                  <button id="btn-start-session" class="btn btn-primary" type="button" disabled data-i18n="launchNow">立即启动</button>
+                </div>
+              </article>
+            </div>
+
+            <div class="stack-col">
+              <!-- Compute Units & Burn-Rate Hours-Left Card -->
+              <article class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title" data-i18n="usageTitle">Colab 计算单元</h2>
+                    <p class="section-subtitle" data-i18n="usageSub">账号余额与消耗速率</p>
+                  </div>
+                  <button id="btn-refresh-usage" class="btn btn-ghost btn-sm" type="button">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+                    <span data-i18n="refresh">刷新</span>
+                  </button>
+                </div>
+
+                <div class="metric-grid-2">
+                  <div class="glass-subtile">
+                    <div class="tile-label" data-i18n="balanceLabel">剩余额度</div>
+                    <div id="usage-balance" class="tile-value-lg accent-text tabular-nums num">—</div>
+                  </div>
+                  <div class="glass-subtile">
+                    <div class="tile-label" data-i18n="burnRateLabel">消耗速率</div>
+                    <div id="usage-burn" class="tile-value tabular-nums num">—</div>
+                    <div id="usage-active-count" class="muted-label tabular-nums num"></div>
+                  </div>
+                </div>
+
+                <div class="glass-subtile row-between hours-left-tile">
+                  <span class="tile-label" data-i18n="hoursLeftLabel">按当前速率预计可用</span>
+                  <strong id="usage-hours-left" class="accent2-text tabular-nums num">—</strong>
+                </div>
+
+                <div id="usage-stale-notice" class="notice-banner notice-warning hidden" data-i18n="usageStale">当前为缓存余额，稍后自动更新。</div>
+
+                <div class="account-summary-list kv-list">
+                  <div class="account-row kv-row">
+                    <span class="account-provider">
+                      <span id="dash-drive-dot" class="status-dot" aria-hidden="true"></span>
+                      <span class="muted-label">Google Drive</span>
+                    </span>
+                    <span id="dash-drive-email" class="truncate-text"></span>
+                  </div>
+                  <div class="account-row kv-row">
+                    <span class="account-provider">
+                      <span id="dash-colab-dot" class="status-dot" aria-hidden="true"></span>
+                      <span class="muted-label">Google Colab</span>
+                    </span>
+                    <span id="dash-colab-email" class="truncate-text"></span>
+                  </div>
+                </div>
+              </article>
+
+              <!-- Environment Readiness Card -->
+              <article class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title" data-i18n="envReadinessTitle">环境就绪度</h2>
+                    <p class="section-subtitle" data-i18n="envReadinessSub">网盘目录与插件状态</p>
+                  </div>
+                </div>
+
+                <div class="readiness-stack">
+                  <div class="glass-subtile readiness-item">
+                    <div class="row-between">
+                      <div>
+                        <div class="toggle-title" data-i18n="preflightTitle">网盘目录状态</div>
+                        <div id="dash-mappings-count" class="muted-label"></div>
+                      </div>
+                      <div class="inline-controls">
+                        <span id="dash-preflight-badge" class="glass-badge badge-muted"></span>
+                        <button class="btn btn-secondary btn-sm" data-jump="mappings" type="button" data-i18n="manageFolders">管理目录</button>
+                      </div>
+                    </div>
+                    <div id="dash-preflight-status" class="preflight-box muted-text"></div>
+                  </div>
+
+                  <div class="glass-subtile readiness-item">
+                    <div class="row-between">
+                      <div>
+                        <div class="toggle-title" data-i18n="navPlugins">插件中心</div>
+                        <div id="dash-plugins-count" class="muted-label"></div>
+                      </div>
+                      <div class="inline-controls">
+                        <span id="dash-plugins-badge" class="glass-badge badge-muted"></span>
+                        <button class="btn btn-secondary btn-sm" data-jump="plugins" type="button" data-i18n="managePlugins">管理插件</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </article>
+
+              <!-- Live Recent Activity Card -->
+              <article class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title" data-i18n="recentEventsTitle">近期动态</h2>
+                    <p id="dash-archive-pending" class="section-subtitle"></p>
+                  </div>
+                  <button class="btn btn-secondary btn-sm" data-jump="logs" type="button" data-i18n="allLogs">全部日志</button>
+                </div>
+                <div id="dash-events-list" class="event-mini-list"></div>
+              </article>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 2. WORKBENCH / FULLSCREEN CANVAS ==================== -->
+        <section id="view-workbench" class="view-section">
+          <div id="workbench-empty" class="glass-card glass-elevated center-empty-card">
+            <div class="empty-icon-wrap" aria-hidden="true">
+              <svg class="icon icon-xl" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/><path d="m10 8 4 2.5-4 2.5V8Z"/></svg>
+            </div>
+            <h2 class="section-title" data-i18n="canvasNotReady">画布尚未就绪</h2>
+            <p id="workbench-empty-desc" class="section-subtitle" data-i18n="canvasNotReadySub">启动 GPU 实例后即可在此使用 ComfyUI 画布。</p>
+            <div class="button-row center-row">
+              <button class="btn btn-primary" data-jump="dashboard" type="button" data-i18n="goDashboard">前往实例页</button>
+              <button id="btn-wb-refresh-state" class="btn btn-secondary" type="button">
+                <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+                <span data-i18n="refresh">刷新</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="workbench-ready" class="stack-col wb-ready-shell hidden">
+            <article class="glass-card glass-elevated wb-toolbar-card">
+              <div class="wb-toolbar-row">
+                <div class="wb-toolbar-left">
+                  <span id="wb-gpu-badge" class="glass-badge badge-success">
+                    <span class="badge-dot" aria-hidden="true"></span>
+                    <span id="wb-gpu-text"></span>
+                  </span>
+                  <span id="wb-url-display" class="mono-text truncate-text wb-url-chip">https://••••••.trycloudflare.com</span>
+                  <button id="btn-wb-toggle-url" class="btn-link" type="button" data-i18n="showUrl">显示</button>
+                </div>
+                <div class="button-row wb-toolbar-actions">
+                  <button id="btn-wb-hot-restart" class="btn btn-secondary btn-sm" type="button">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                    <span data-i18n="hotRestartShort">热重启</span>
+                  </button>
+                  <button id="btn-wb-reload-frame" class="btn btn-secondary btn-sm" type="button">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+                    <span data-i18n="reloadCanvas">刷新画布</span>
+                  </button>
+                  <button id="btn-wb-fullscreen" class="btn btn-primary btn-sm" type="button">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                    <span data-i18n="fullscreen">全屏显示</span>
+                  </button>
+                  <button id="btn-wb-toggle-creds" class="btn btn-secondary btn-sm" type="button">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></svg>
+                    <span data-i18n="credsDrawerBtn">凭据</span>
+                  </button>
+                  <button id="btn-wb-stop" class="btn btn-danger btn-sm" type="button" data-i18n="stopShort">停止</button>
+                </div>
+              </div>
+
+              <!-- Collapsible Credentials Drawer -->
+              <div id="wb-cred-drawer" class="wb-cred-drawer" data-open="false">
+                <div class="wb-cred-inline-bar">
+                  <span class="muted-label">
+                    <span data-i18n="authUserLabel">账号：</span>
+                    <strong id="wb-user-display" class="mono-text">xicolab</strong>
+                    <button id="btn-wb-copy-user" class="btn-link" type="button" data-i18n="copy">复制</button>
+                  </span>
+                  <span class="muted-label">
+                    <span data-i18n="authPassLabel">密码：</span>
+                    <span id="wb-pass-display" class="mono-text">••••••••••••</span>
+                    <button id="btn-wb-toggle-pass" class="btn-link" type="button" data-i18n="showPass">显示密码</button>
+                  </span>
+                  <button id="btn-wb-copy-pass" class="btn btn-ghost btn-sm" type="button">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    <span data-i18n="copyPassword">复制密码</span>
+                  </button>
+                  <button id="btn-wb-open-tab" class="btn btn-ghost btn-sm" type="button">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                    <span data-i18n="openBrowser">新标签页打开</span>
+                  </button>
+                  <button id="btn-wb-copy-url" class="btn-link" type="button" data-i18n="copyUrl">复制链接</button>
+                  <span class="muted-label wb-auth-tip" data-i18n="authBrowserTip">若浏览器要求登录，粘贴已复制的密码即可。</span>
+                </div>
+              </div>
+            </article>
+
+            <!-- Full-Bleed Embedded ComfyUI Canvas Frame -->
+            <div id="wb-canvas-wrap" class="canvas-frame-wrap">
+              <div id="wb-fullscreen-bar" class="canvas-fullscreen-bar hidden">
+                <button id="btn-wb-fs-copy-pass" class="btn btn-secondary btn-sm" type="button">
+                  <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  <span data-i18n="copyPassword">复制密码</span>
+                </button>
+                <button id="btn-wb-fs-restart" class="btn btn-secondary btn-sm" type="button">
+                  <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                  <span data-i18n="hotRestartShort">热重启</span>
+                </button>
+                <button id="btn-wb-exit-fullscreen" class="btn btn-primary btn-sm" type="button" data-i18n="exitFullscreen">退出全屏 (Esc)</button>
+              </div>
+              <iframe id="wb-canvas-frame" class="canvas-iframe" title="XIcolab ComfyUI Canvas" allow="fullscreen; clipboard-read; clipboard-write" allowfullscreen></iframe>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 3. MAPPINGS ==================== -->
+        <section id="view-mappings" class="view-section">
+          <div id="mappings-locked-banner" class="notice-banner notice-warning hidden" data-i18n="mappingsLocked">实例运行中，目录配置已锁定。</div>
+
+          <div class="split-grid grid-mappings">
+            <div class="stack-col">
+              <!-- Quick Standard ComfyUI Preset Wizard -->
+              <article class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title" data-i18n="presetTitle">快捷目录模板</h2>
+                    <p class="section-subtitle" data-i18n="presetSub">选择根目录，一键生成常用目录</p>
+                  </div>
+                </div>
+                <div class="chip-wrap preset-preview-chips" aria-label="Standard ComfyUI categories">
+                  <span class="mono text-3">checkpoints</span>
+                  <span class="mono text-3">loras</span>
+                  <span class="mono text-3">vae</span>
+                  <span class="mono text-3">controlnet</span>
+                  <span class="mono text-3">clip</span>
+                  <span class="mono text-3">unet</span>
+                  <span class="mono text-3">workflows</span>
+                  <span class="mono text-3">input</span>
+                  <span class="mono text-3">output</span>
+                  <span class="mono text-3">logs</span>
+                </div>
+                <div class="inline-form">
+                  <input id="input-preset-root" class="glass-input mono-text" type="text" data-i18n-placeholder="rootIdPlaceholder" placeholder="选择或粘贴根目录 ID" />
+                  <button id="btn-apply-preset" class="btn btn-primary" type="button" data-i18n="applyPreset">套用模板</button>
+                </div>
+              </article>
+
+              <!-- Categorized Folder Mappings Card -->
+              <article class="glass-card glass-elevated">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title"><span data-i18n="mappingsTitle">云盘目录映射</span> (<span id="mappings-count-badge" class="tabular-nums num">0</span>)</h2>
+                    <p class="section-subtitle" data-i18n="mappingsSub">模型、工作流与输出对应的网盘目录</p>
+                  </div>
+                  <span id="mappings-dirty-pill" class="glass-badge badge-warning hidden" data-i18n="unsavedChanges">未保存更改</span>
+                </div>
+
+                <div class="mapping-editor-bar">
+                  <select id="select-map-category" class="glass-input" aria-label="Category"></select>
+                  <input id="input-map-folder-id" class="glass-input mono-text" type="text" data-i18n-placeholder="folderIdPlaceholder" placeholder="文件夹 ID" />
+                  <input id="input-map-relative" class="glass-input mono-text" type="text" data-i18n-placeholder="relativePlaceholder" placeholder="子目录路径（可选）" />
+                  <button id="btn-add-mapping" class="btn btn-secondary" type="button" data-i18n="addOrUpdate">添加 / 更新</button>
+                </div>
+
+                <div id="mappings-list" class="item-list"></div>
+
+                <div class="button-row">
+                  <button id="btn-reset-mappings" class="btn btn-secondary hidden" type="button" data-i18n="reset">还原</button>
+                  <button id="btn-save-mappings" class="btn btn-primary" type="button" data-i18n="saveMappings">保存目录配置</button>
+                  <button id="btn-run-preflight" class="btn btn-secondary" type="button" data-i18n="checkFolders">检查目录</button>
+                </div>
+              </article>
+
+              <!-- Collapsible Bundle & SSD Preload Settings -->
+              <details class="glass-card glass-accordion">
+                <summary class="accordion-summary">
+                  <span class="section-title" data-i18n="advancedBundleTitle">镜像包与预热清单（可选）</span>
+                  <svg class="icon icon-sm accordion-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                </summary>
+                <div class="form-stack accordion-body">
+                  <div class="field-group">
+                    <label for="input-bundle-sha" class="field-label" data-i18n="bundleShaLabel">镜像包 SHA-256（可选）</label>
+                    <input id="input-bundle-sha" class="glass-input mono-text" type="text" spellcheck="false" />
+                  </div>
+                  <div class="field-group">
+                    <label for="input-req-sha" class="field-label" data-i18n="reqShaLabel">依赖清单 SHA-256（可选）</label>
+                    <input id="input-req-sha" class="glass-input mono-text" type="text" spellcheck="false" />
+                  </div>
+                  <div class="field-group">
+                    <label for="input-req-nodes" class="field-label" data-i18n="reqNodesLabel">必检节点（逗号分隔，可选）</label>
+                    <input id="input-req-nodes" class="glass-input" type="text" />
+                  </div>
+                  <div class="field-group">
+                    <label for="input-req-models" class="field-label" data-i18n="reqModelsLabel">启动预热模型（每行一条：分类:文件名）</label>
+                    <textarea id="input-req-models" class="glass-input mono-text" rows="4" spellcheck="false"></textarea>
+                  </div>
+                </div>
+              </details>
+            </div>
+
+            <div class="stack-col">
+              <!-- Interactive Google Drive Explorer -->
+              <article class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title" data-i18n="driveBrowserTitle">Google Drive 浏览器</h2>
+                    <p class="section-subtitle" data-i18n="driveBrowserSub">浏览并选择要绑定的目录</p>
+                  </div>
+                  <button id="btn-drive-refresh" class="btn btn-ghost btn-sm" type="button">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+                    <span data-i18n="refresh">刷新</span>
+                  </button>
+                </div>
+
+                <div id="drive-breadcrumbs" class="breadcrumb-bar"></div>
+
+                <div class="search-input-wrap">
+                  <svg class="icon icon-sm search-input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                  <input id="input-drive-search" class="glass-input search-input-padded" type="search" autocomplete="off" data-i18n-placeholder="driveSearchPlaceholder" placeholder="筛选当前目录..." />
+                </div>
+
+                <div id="drive-use-current-wrap" class="hidden">
+                  <button id="btn-drive-use-current" class="btn btn-primary btn-full" type="button" data-i18n="selectCurrentFolder">选用当前目录</button>
+                </div>
+                <div id="drive-error-box" class="notice-banner notice-danger hidden"></div>
+                <div id="drive-folder-list" class="item-list"></div>
+                <button id="btn-drive-more" class="btn btn-secondary btn-full hidden" type="button" data-i18n="loadMore">加载更多</button>
+              </article>
+
+              <!-- Preflight Verification Matrix -->
+              <article class="glass-card glass-elevated">
+                <div class="card-header">
+                  <h2 class="section-title" data-i18n="checkResultTitle">检查结果</h2>
+                  <span id="preflight-summary-badge" class="glass-badge badge-muted"></span>
+                </div>
+                <div id="preflight-report-body" class="preflight-report"></div>
+              </article>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 4. DOWNLOADS (1-PASTE SMART UI) ==================== -->
+        <section id="view-downloads" class="view-section">
+          <div id="downloads-not-running-banner" class="notice-banner notice-info">
+            <span data-i18n="dlNeedRunning">请先启动一台实例，推荐 CPU 下载模式。</span>
+            <button id="btn-dl-launch-cpu" class="btn btn-primary btn-sm" type="button" data-i18n="launchCpuQuick">启动 CPU 下载实例</button>
+          </div>
+
+          <div class="split-grid grid-downloads">
+            <article class="glass-card glass-elevated">
+              <div class="card-header">
+                <div>
+                  <h2 class="section-title" data-i18n="downloadsTitle">下载模型到网盘</h2>
+                  <p class="section-subtitle" data-i18n="downloadsSub">粘贴 Civitai、Hugging Face 或 HTTPS 链接</p>
+                </div>
+              </div>
+
+              <div class="form-stack">
+                <!-- Hero 1-Paste Omnibox -->
+                <div class="field-group">
+                  <label for="dl-url-input" class="field-label" data-i18n="pasteLinkLabel">模型链接</label>
+                  <div class="inline-form omnibox-wrap">
+                    <input id="dl-url-input" class="glass-input omnibox-input mono-text" type="url" spellcheck="false" placeholder="https://civitai.com/models/...  or  https://huggingface.co/..." />
+                    <button id="btn-dl-clear-url" class="btn btn-secondary btn-sm hidden" type="button" data-i18n="clear">清除</button>
+                  </div>
+                </div>
+
+                <div id="dl-detected-badge" class="notice-banner notice-info hidden" data-source=""></div>
+
+                <!-- Inline Quick Civitai API Key Helper -->
+                <div id="dl-quick-civitai-wrap" class="notice-banner notice-warning quick-key-box hidden">
+                  <div class="quick-key-text" data-i18n="quickCivitaiHint">下载 Civitai 模型需要 API Key，可在 civitai.com/user/account 生成。</div>
+                  <div class="inline-form">
+                    <input id="dl-quick-civitai-input" class="glass-input" type="password" autocomplete="off" placeholder="Civitai API Key" />
+                    <button id="btn-dl-quick-civitai-save" class="btn btn-primary btn-sm" type="button" data-i18n="saveKey">保存密钥</button>
+                  </div>
+                </div>
+
+                <!-- Quick Category Chip Bar -->
+                <div class="field-group">
+                  <span class="field-label" data-i18n="quickCategoryLabel">常用模型分类</span>
+                  <div id="dl-quick-categories" class="chip-wrap quick-cat-bar"></div>
+                </div>
+
+                <div class="form-grid-2">
+                  <div class="field-group">
+                    <label for="dl-target" class="field-label" data-i18n="targetCategoryLabel">保存到分类</label>
+                    <select id="dl-target" class="glass-input"></select>
+                  </div>
+                  <div class="field-group">
+                    <span class="field-label" data-i18n="targetInstanceLabel">执行下载的实例</span>
+                    <div id="dl-active-instance" class="glass-subtile tile-value-sm">—</div>
+                  </div>
+                </div>
+
+                <!-- Collapsible Advanced Options -->
+                <details class="advanced-details glass-accordion">
+                  <summary class="advanced-summary">
+                    <span data-i18n="advancedOptions">高级选项</span>
+                    <svg class="icon icon-sm accordion-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                  </summary>
+                  <div class="form-stack advanced-inner">
+                    <div class="form-grid-2">
+                      <div class="field-group">
+                        <label for="dl-filename" class="field-label" data-i18n="filenameLabel">自定义文件名（可选）</label>
+                        <input id="dl-filename" class="glass-input mono-text" type="text" spellcheck="false" />
+                      </div>
+                      <div class="field-group">
+                        <label for="dl-format" class="field-label" data-i18n="formatLabel">文件格式</label>
+                        <select id="dl-format" class="glass-input">
+                          <option value="">auto</option>
+                          <option value="safetensors">safetensors</option>
+                          <option value="gguf">gguf</option>
+                          <option value="pt">pt</option>
+                          <option value="pth">pth</option>
+                          <option value="ckpt">ckpt</option>
+                          <option value="bin">bin</option>
+                          <option value="onnx">onnx</option>
+                          <option value="sft">sft</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div class="form-grid-2">
+                      <div class="field-group">
+                        <label for="dl-file-id" class="field-label" data-i18n="fileIdLabel">Civitai 文件 ID（可选）</label>
+                        <input id="dl-file-id" class="glass-input tabular-nums" type="number" min="1" />
+                      </div>
+                      <div class="field-group">
+                        <label for="dl-sha256" class="field-label" data-i18n="sha256Label">SHA-256 校验码（可选）</label>
+                        <input id="dl-sha256" class="glass-input mono-text" type="text" spellcheck="false" />
+                      </div>
+                    </div>
+                  </div>
+                </details>
+
+                <button id="btn-submit-download" class="btn btn-primary btn-full" type="button" disabled></button>
+              </div>
+            </article>
+
+            <div class="stack-col">
+              <article class="glass-card">
+                <div class="card-header">
+                  <h2 class="section-title" data-i18n="credStatusTitle">下载站点密钥</h2>
+                  <button class="btn btn-secondary btn-sm" data-jump="settings" type="button" data-i18n="manageKeys">管理密钥</button>
+                </div>
+                <div class="chip-wrap">
+                  <span id="dl-civitai-badge" class="glass-badge badge-muted"></span>
+                  <span id="dl-hf-badge" class="glass-badge badge-muted"></span>
+                </div>
+              </article>
+
+              <article class="glass-card">
+                <div class="card-header">
+                  <h2 class="section-title"><span data-i18n="taskListTitle">下载进度</span> (<span id="dl-tasks-count" class="tabular-nums num">0</span>)</h2>
+                </div>
+                <div id="dl-tasks-list" class="item-list"></div>
+              </article>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 5. PLUGINS CENTER ==================== -->
+        <section id="view-plugins" class="view-section">
+          <div id="plugins-conflicts-banner" class="notice-banner notice-danger hidden"></div>
+
+          <div class="split-grid grid-downloads">
+            <div class="stack-col">
+              <!-- Repo Inspector Card -->
+              <article class="glass-card glass-elevated">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title" data-i18n="pluginsImportTitle">导入插件仓库</h2>
+                    <p class="section-subtitle" data-i18n="pluginsImportSub">粘贴含 xicolab-plugin.json 的仓库或清单链接</p>
+                  </div>
+                </div>
+
+                <div class="form-stack">
+                  <div class="field-group">
+                    <div class="row-between">
+                      <label for="plugin-url-input" class="field-label" data-i18n="pluginRepoUrlLabel">仓库地址或清单链接</label>
+                      <button id="btn-plugin-sample-fill" class="btn-link sample-hint-pill" type="button" data-i18n="pluginSampleFill">填入示例</button>
+                    </div>
+                    <div class="inline-form">
+                      <input id="plugin-url-input" class="glass-input mono-text" type="url" spellcheck="false" data-i18n-placeholder="pluginRepoPlaceholder" placeholder="https://github.com/owner/repo" />
+                      <button id="btn-plugin-inspect" class="btn btn-primary" type="button" data-i18n="pluginInspectBtn">解析预览</button>
+                    </div>
+                  </div>
+
+                  <div id="plugin-inspect-error" class="notice-banner notice-danger hidden"></div>
+
+                  <div id="plugin-preview-panel" class="plugin-preview-box hidden">
+                    <div class="row-between">
+                      <div>
+                        <h3 id="plugin-preview-name" class="section-title"></h3>
+                        <p id="plugin-preview-meta" class="muted-text"></p>
+                      </div>
+                      <span id="plugin-preview-gpu" class="glass-badge badge-info hidden"></span>
+                    </div>
+                    <p id="plugin-preview-desc" class="muted-text"></p>
+                    <div id="plugin-preview-tags" class="chip-wrap"></div>
+
+                    <div id="plugin-preview-security" class="notice-banner notice-info hidden" data-security="pinned"></div>
+                    <div id="plugin-preview-warnings" class="notice-banner notice-warning hidden"></div>
+                    <div id="plugin-preview-conflicts" class="notice-banner notice-danger hidden"></div>
+                    <div id="plugin-preview-folders-notice" class="notice-banner notice-info hidden"></div>
+
+                    <div id="plugin-preview-root-wrap" class="field-group hidden">
+                      <label for="plugin-root-id-input" class="field-label" data-i18n="pluginRootIdLabel">网盘根目录 ID（用于补建缺失目录）</label>
+                      <input id="plugin-root-id-input" class="glass-input mono-text" type="text" data-i18n-placeholder="rootIdPlaceholder" placeholder="选择或粘贴根目录 ID" />
+                    </div>
+
+                    <div class="plugin-preview-section">
+                      <div class="field-label" data-i18n="pluginPreviewNodes">自定义节点与工作流</div>
+                      <div id="plugin-preview-nodes-list" class="item-list"></div>
+                    </div>
+
+                    <div class="plugin-preview-section">
+                      <div class="field-label" data-i18n="pluginPreviewModels">模型清单（网盘已有的会跳过）</div>
+                      <div id="plugin-preview-models-list" class="item-list"></div>
+                    </div>
+
+                    <div class="plugin-options-grid">
+                      <label class="glass-subtile toggle-row" for="chk-plugin-auto-folders">
+                        <span class="toggle-title" data-i18n="pluginOptAutoFolders">自动补建缺失网盘目录</span>
+                        <span class="glass-switch">
+                          <input id="chk-plugin-auto-folders" type="checkbox" class="glass-switch-input" checked />
+                          <span class="glass-switch-track" aria-hidden="true"></span>
+                        </span>
+                      </label>
+                      <label class="glass-subtile toggle-row" for="chk-plugin-auto-cpu">
+                        <span class="toggle-title" data-i18n="pluginOptAutoCpu">需要时自动启动并释放 CPU 实例</span>
+                        <span class="glass-switch">
+                          <input id="chk-plugin-auto-cpu" type="checkbox" class="glass-switch-input" checked />
+                          <span class="glass-switch-track" aria-hidden="true"></span>
+                        </span>
+                      </label>
+                    </div>
+
+                    <div class="button-row">
+                      <button id="btn-plugin-install-deploy" class="btn btn-primary" type="button" data-i18n="pluginInstallAndDeploy">导入并部署</button>
+                      <button id="btn-plugin-install-only" class="btn btn-secondary" type="button" data-i18n="pluginInstallOnly">仅导入配置</button>
+                    </div>
+                  </div>
+                </div>
+              </article>
+            </div>
+
+            <div class="stack-col">
+              <!-- Live Multi-Stage Deploy Job Card -->
+              <article id="plugin-deploy-card" class="glass-card glass-elevated hidden">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title" data-i18n="pluginDeployTitle">部署进度</h2>
+                    <p id="plugin-deploy-subtitle" class="section-subtitle"></p>
+                  </div>
+                  <div class="inline-controls">
+                    <span id="plugin-deploy-badge" class="glass-badge badge-info"></span>
+                    <button id="btn-plugin-cancel-job" class="btn btn-danger btn-sm hidden" type="button" data-i18n="cancel">取消</button>
+                  </div>
+                </div>
+
+                <!-- 4-Step Deploy Stepper -->
+                <ol id="plugin-deploy-stepper" class="lifecycle-stepper deploy-stepper" aria-label="Plugin Deploy Stages">
+                  <li class="stepper-node" data-dstep="folders" data-step-state="pending">
+                    <span class="stepper-dot" aria-hidden="true"></span>
+                    <span class="stepper-label" data-i18n="dstepFolders">网盘目录</span>
+                  </li>
+                  <li class="stepper-node" data-dstep="workflows" data-step-state="pending">
+                    <span class="stepper-dot" aria-hidden="true"></span>
+                    <span class="stepper-label" data-i18n="dstepWorkflows">工作流</span>
+                  </li>
+                  <li class="stepper-node" data-dstep="cpu" data-step-state="pending">
+                    <span class="stepper-dot" aria-hidden="true"></span>
+                    <span class="stepper-label" data-i18n="dstepCpu">CPU 实例</span>
+                  </li>
+                  <li class="stepper-node" data-dstep="models" data-step-state="pending">
+                    <span class="stepper-dot" aria-hidden="true"></span>
+                    <span class="stepper-label" data-i18n="dstepModels">模型下载</span>
+                  </li>
+                </ol>
+
+                <progress id="plugin-deploy-progress" class="glass-progress" value="0" max="100"></progress>
+                <div id="plugin-deploy-error" class="notice-banner notice-danger hidden"></div>
+                <div id="plugin-deploy-items" class="item-list"></div>
+              </article>
+
+              <!-- Installed Plugins Card -->
+              <article class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title"><span data-i18n="pluginsInstalledTitle">已安装插件</span> (<span id="plugins-count-badge" class="tabular-nums num">0</span>)</h2>
+                    <p class="section-subtitle" data-i18n="pluginsInstalledSub">启用的插件会在 GPU 启动时自动部署</p>
+                  </div>
+                  <button id="btn-plugins-refresh" class="btn btn-ghost btn-sm" type="button">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+                    <span data-i18n="refresh">刷新</span>
+                  </button>
+                </div>
+                <div id="plugins-installed-list" class="item-list"></div>
+              </article>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 6. HOT-RELOAD STUDIO ==================== -->
+        <section id="view-studio" class="view-section">
+          <div id="studio-no-gpu-banner" class="notice-banner notice-warning">
+            <span data-i18n="studioNoGpuBanner">开发台需要一台运行中的 GPU 实例。</span>
+            <button id="btn-studio-go-dashboard" class="btn btn-primary btn-sm" type="button" data-jump="dashboard" data-i18n="goDashboard">前往实例页</button>
+          </div>
+
+          <!-- Top Hero Action Strip -->
+          <article class="glass-card glass-elevated studio-hero-strip">
+            <div class="studio-strip-row">
+              <div class="studio-strip-meta">
+                <span id="studio-session-pill" class="glass-badge badge-muted">
+                  <span class="badge-dot" aria-hidden="true"></span>
+                  <span id="studio-session-text"></span>
+                </span>
+                <span id="studio-devmode-badge" class="glass-badge badge-muted"></span>
+                <span id="studio-restart-result" class="muted-label"></span>
+              </div>
+              <div class="button-row">
+                <button id="btn-studio-restart" class="btn btn-primary btn-sm" type="button">
+                  <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                  <span data-i18n="hotRestartComfy">热重启 ComfyUI</span>
+                </button>
+                <button id="btn-studio-refresh-caps" class="btn btn-ghost btn-sm" type="button">
+                  <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+                  <span data-i18n="studioRefreshCaps">刷新能力</span>
+                </button>
+              </div>
+            </div>
+          </article>
+
+          <div class="split-grid grid-studio">
+            <!-- Studio Left Column: Live Runtime Logs + ComfyUI API Proxy -->
+            <div class="stack-col">
+              <!-- Live Runtime Log Console -->
+              <article class="glass-card glass-elevated">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title" data-i18n="studioLogTitle">实时日志</h2>
+                    <p class="section-subtitle" data-i18n="studioLogSub">ComfyUI、依赖与启动脚本输出</p>
+                  </div>
+                </div>
+
+                <!-- 4 Log Source Tabs -->
+                <div class="row">
+                  <div class="source-tabs" role="tablist" aria-label="Log sources">
+                    <button class="source-pill active" data-log-source="comfyui" type="button" role="tab" aria-selected="true" data-i18n="logSrcComfyui">ComfyUI 主日志</button>
+                    <button class="source-pill" data-log-source="plugin_deps" type="button" role="tab" aria-selected="false" data-i18n="logSrcPluginDeps">插件依赖</button>
+                    <button class="source-pill" data-log-source="dependencies" type="button" role="tab" aria-selected="false" data-i18n="logSrcDeps">核心依赖</button>
+                    <button class="source-pill" data-log-source="startup" type="button" role="tab" aria-selected="false" data-i18n="logSrcStartup">启动引导</button>
+                  </div>
+                  <span class="spacer" aria-hidden="true"></span>
+                  <div class="inline-controls studio-log-controls">
+                    <select id="studio-log-tail" class="glass-input input-sm tabular-nums" aria-label="Log tail lines">
+                      <option value="50">50</option>
+                      <option value="100">100</option>
+                      <option value="200" selected>200</option>
+                      <option value="500">500</option>
+                      <option value="1000">1000</option>
+                    </select>
+                    <label class="inline-switch-label" for="chk-studio-log-autopoll">
+                      <span id="studio-log-live-dot" class="live-dot hidden" aria-hidden="true"></span>
+                      <span class="muted-label" data-i18n="studioAutoPoll">自动轮询</span>
+                      <span class="glass-switch">
+                        <input id="chk-studio-log-autopoll" type="checkbox" class="glass-switch-input" />
+                        <span class="glass-switch-track" aria-hidden="true"></span>
+                      </span>
+                    </label>
+                    <button id="btn-studio-log-refresh" class="btn btn-ghost btn-sm" type="button" data-i18n="refresh">刷新</button>
+                    <button id="btn-studio-log-copy" class="btn btn-secondary btn-sm" type="button">
+                      <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                      <span data-i18n="copy">复制</span>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Filter Bar -->
+                <div class="inline-form studio-filter-bar">
+                  <input id="studio-log-filter" class="glass-input mono-text" type="search" autocomplete="off" spellcheck="false" data-i18n-placeholder="studioLogFilterPh" placeholder="过滤关键词，如 Traceback / ERROR" />
+                  <span id="studio-log-match-badge" class="glass-badge badge-info tabular-nums hidden"></span>
+                  <button id="btn-studio-log-filter-clear" class="btn btn-secondary btn-sm hidden" type="button" data-i18n="clear">清除</button>
+                </div>
+
+                <div class="terminal-wrap">
+                  <pre id="studio-log-pre" class="glass-terminal mono-text"></pre>
+                  <button id="btn-studio-log-bottom" class="terminal-scroll-pill hidden" type="button" data-i18n="scrollToBottom">回到底部</button>
+                </div>
+              </article>
+
+              <!-- ComfyUI API Proxy Explorer -->
+              <article class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title" data-i18n="studioProxyTitle">ComfyUI API 调试</h2>
+                    <p class="section-subtitle" data-i18n="studioProxySub">经控制端隧道调用 ComfyUI REST 接口</p>
+                  </div>
+                </div>
+
+                <div class="chip-wrap proxy-presets" role="group" aria-label="API presets">
+                  <button class="filter-pill mono-text" data-proxy-preset="/system_stats" type="button">GET /system_stats</button>
+                  <button class="filter-pill mono-text" data-proxy-preset="/queue" type="button">GET /queue</button>
+                  <button class="filter-pill mono-text" data-proxy-preset="/object_info" type="button">GET /object_info</button>
+                  <button class="filter-pill mono-text" data-proxy-preset="/history" type="button">GET /history</button>
+                  <button class="filter-pill mono-text" data-proxy-preset="/prompt" type="button">POST /prompt</button>
+                </div>
+
+                <div class="inline-form proxy-request-bar">
+                  <select id="studio-proxy-method" class="glass-input input-sm mono-text" aria-label="HTTP Method">
+                    <option value="GET" selected>GET</option>
+                    <option value="POST">POST</option>
+                    <option value="DELETE">DELETE</option>
+                  </select>
+                  <input id="studio-proxy-path" class="glass-input mono-text" type="text" value="/system_stats" spellcheck="false" placeholder="/system_stats" />
+                  <button id="btn-studio-proxy-send" class="btn btn-primary btn-sm" type="button">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                    <span data-i18n="studioProxySend">发送请求</span>
+                  </button>
+                </div>
+
+                <div id="studio-proxy-body-wrap" class="field-group hidden">
+                  <div class="row-between">
+                    <label for="studio-proxy-body" class="field-label" data-i18n="studioProxyBodyLabel">JSON 请求体</label>
+                    <button id="btn-studio-proxy-format" class="btn-link" type="button" data-i18n="studioProxyFormat">格式化 JSON</button>
+                  </div>
+                  <textarea id="studio-proxy-body" class="glass-input studio-code-editor mono-text" rows="5" spellcheck="false" placeholder="{&quot;prompt&quot;: {}}"></textarea>
+                </div>
+
+                <div class="row-between proxy-response-bar">
+                  <div class="inline-controls">
+                    <span id="studio-proxy-status-badge" class="glass-badge badge-muted tabular-nums">—</span>
+                    <span id="studio-proxy-latency" class="muted-label mono-text tabular-nums num"></span>
+                  </div>
+                  <button id="btn-studio-proxy-copy" class="btn btn-secondary btn-sm" type="button">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    <span data-i18n="studioProxyCopy">复制 JSON</span>
+                  </button>
+                </div>
+
+                <pre id="studio-proxy-output" class="glass-terminal studio-json-pre mono-text"></pre>
+              </article>
+            </div>
+
+            <!-- Studio Right Column: Node/Core Hot-Sync + Runtime Pip Installer -->
+            <div class="stack-col">
+              <!-- Node & Core Hot-Sync Panel -->
+              <article class="glass-card glass-elevated">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title" data-i18n="studioSyncTitle">代码热同步</h2>
+                    <p class="section-subtitle" data-i18n="studioSyncSub">推送节点源码并热重启生效</p>
+                  </div>
+                </div>
+
+                <div class="source-tabs" role="tablist" aria-label="Sync target">
+                  <button class="source-pill active" data-sync-mode="node" type="button" role="tab" aria-selected="true" data-i18n="syncModeNode">自定义节点</button>
+                  <button class="source-pill" data-sync-mode="core" type="button" role="tab" aria-selected="false">
+                    <span data-i18n="syncModeCore">ComfyUI 核心</span>
+                    <span id="tab-sync-core-lock" class="lock-icon-inline" aria-hidden="true">
+                      <svg class="icon icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                    </span>
+                  </button>
+                </div>
+
+                <div id="studio-sync-node-wrap" class="field-group">
+                  <label for="studio-sync-node-name" class="field-label" data-i18n="syncNodeNameLabel">节点目录名（custom_nodes/&lt;name&gt;）</label>
+                  <input id="studio-sync-node-name" class="glass-input mono-text" type="text" spellcheck="false" data-i18n-placeholder="syncNodeNamePh" placeholder="my-custom-node" />
+                </div>
+
+                <div id="studio-sync-core-notice" class="notice-banner notice-warning hidden" data-i18n="syncCoreDevNotice">修改 ComfyUI 核心需在控制端启用开发者模式（XICOLAB_DEV_MODE=1）。</div>
+
+                <div class="form-stack">
+                  <div class="field-group">
+                    <label for="studio-sync-file-path" class="field-label" data-i18n="syncRelPathLabel">相对文件路径</label>
+                    <input id="studio-sync-file-path" class="glass-input mono-text" type="text" spellcheck="false" data-i18n-placeholder="syncRelPathPh" placeholder="nodes/example.py" />
+                  </div>
+
+                  <label class="glass-subtile toggle-row" for="chk-studio-sync-delete">
+                    <div>
+                      <div class="toggle-title" data-i18n="syncDeleteLabel">删除此文件</div>
+                      <div class="muted-label" data-i18n="syncDeleteSub">推送时移除远端文件，无需内容</div>
+                    </div>
+                    <span class="glass-switch">
+                      <input id="chk-studio-sync-delete" type="checkbox" class="glass-switch-input" />
+                      <span class="glass-switch-track" aria-hidden="true"></span>
+                    </span>
+                  </label>
+
+                  <div class="field-group">
+                    <label for="studio-sync-file-content" class="field-label" data-i18n="syncContentLabel">文件内容（UTF-8）</label>
+                    <textarea id="studio-sync-file-content" class="glass-input studio-code-editor mono-text" rows="6" spellcheck="false" data-i18n-placeholder="syncContentPh" placeholder="# 粘贴文件内容"></textarea>
+                  </div>
+
+                  <button id="btn-studio-sync-stage" class="btn btn-secondary btn-full" type="button" data-i18n="syncStageBtn">+ 加入队列</button>
+                </div>
+
+                <!-- Staged Queue -->
+                <div class="staged-queue-box">
+                  <div class="row-between">
+                    <span class="field-label"><span data-i18n="syncQueueTitle">待推送文件</span> (<span id="studio-sync-queue-count" class="tabular-nums num">0</span>)</span>
+                    <span id="studio-sync-queue-size" class="muted-label mono-text tabular-nums num">0 B</span>
+                  </div>
+                  <div id="studio-sync-queue-list" class="item-list"></div>
+                </div>
+
+                <label class="glass-subtile toggle-row" for="chk-studio-sync-restart">
+                  <div>
+                    <div class="toggle-title" data-i18n="syncAutoRestartLabel">推送后自动热重启 ComfyUI</div>
+                    <div class="muted-label" data-i18n="syncAutoRestartSub">大批量文件自动分片推送</div>
+                  </div>
+                  <span class="glass-switch">
+                    <input id="chk-studio-sync-restart" type="checkbox" class="glass-switch-input" checked />
+                    <span class="glass-switch-track" aria-hidden="true"></span>
+                  </span>
+                </label>
+
+                <div class="button-row">
+                  <button id="btn-studio-sync-push" class="btn btn-primary" type="button" disabled data-i18n="syncPushBtn">推送热同步</button>
+                  <button id="btn-studio-sync-clear" class="btn btn-secondary" type="button" disabled data-i18n="syncClearBtn">清空队列</button>
+                </div>
+
+                <div id="studio-sync-result" class="notice-banner notice-info hidden"></div>
+              </article>
+
+              <!-- Runtime Pip Installer -->
+              <article class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title" data-i18n="studioPipTitle">安装 Python 依赖</h2>
+                    <p class="section-subtitle" data-i18n="studioPipSub">追加 pip 包，PyTorch 与 CUDA 版本保持锁定</p>
+                  </div>
+                  <span class="text-3 row">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10"/><path d="m9 12 2 2 4-4"/></svg>
+                    <span data-i18n="studioPipShield">constraints.txt 保护</span>
+                  </span>
+                </div>
+
+                <div class="form-stack">
+                  <div class="field-group">
+                    <label for="studio-pip-packages" class="field-label" data-i18n="studioPipPkgLabel">Python 包（每行一个）</label>
+                    <textarea id="studio-pip-packages" class="glass-input mono-text" rows="4" spellcheck="false" data-i18n-placeholder="studioPipPkgPh" placeholder="onnxruntime-gpu&#10;insightface==0.7.3"></textarea>
+                  </div>
+
+                  <label class="glass-subtile toggle-row" for="chk-studio-pip-restart">
+                    <div>
+                      <div class="toggle-title" data-i18n="studioPipRestartLabel">安装后自动热重启 ComfyUI</div>
+                      <div class="muted-label" data-i18n="studioPipRestartSub">让新依赖立即生效</div>
+                    </div>
+                    <span class="glass-switch">
+                      <input id="chk-studio-pip-restart" type="checkbox" class="glass-switch-input" />
+                      <span class="glass-switch-track" aria-hidden="true"></span>
+                    </span>
+                  </label>
+
+                  <button id="btn-studio-pip-install" class="btn btn-primary btn-full" type="button" data-i18n="studioPipInstallBtn">安装依赖</button>
+                  <pre id="studio-pip-result" class="glass-terminal studio-json-pre mono-text hidden"></pre>
+                </div>
+              </article>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 7. LOGS & FEEDBACK ==================== -->
+        <section id="view-logs" class="view-section">
+          <div class="split-grid grid-logs">
+            <article class="glass-card">
+              <div class="card-header">
+                <div>
+                  <h2 class="section-title"><span data-i18n="logsTitle">运行日志</span> (<span id="events-total-count" class="tabular-nums num">0</span>)</h2>
+                  <p class="section-subtitle" data-i18n="logsSub">点击记录查看详情，清理仅影响本浏览器</p>
+                </div>
+                <div class="inline-controls">
+                  <select id="select-events-limit" class="glass-input input-sm tabular-nums" aria-label="Event limit">
+                    <option value="50">50</option>
+                    <option value="70" selected>70</option>
+                    <option value="150">150</option>
+                    <option value="250">250</option>
+                  </select>
+                  <button id="btn-refresh-events" class="btn btn-ghost btn-sm" type="button" data-i18n="refresh">刷新</button>
+                  <button id="btn-clear-logs-local" class="btn btn-secondary btn-sm" type="button" data-i18n="clearLocal">清理</button>
+                  <button id="btn-restore-logs-local" class="btn btn-secondary btn-sm hidden" type="button" data-i18n="restoreLocal">恢复</button>
+                </div>
+              </div>
+
+              <!-- Search & Event Category Filter Pills -->
+              <div class="events-filter-toolbar">
+                <div class="search-input-wrap">
+                  <svg class="icon icon-sm search-input-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                  <input id="input-events-search" class="glass-input search-input-padded" type="search" autocomplete="off" data-i18n-placeholder="eventsSearchPh" placeholder="搜索事件、错误或会话 ID" />
+                </div>
+                <div class="chip-wrap event-filter-pills" role="group" aria-label="Filter events">
+                  <button class="filter-pill active" data-event-filter="all" type="button" data-i18n="filterAll">全部</button>
+                  <button class="filter-pill" data-event-filter="errors" type="button" data-i18n="filterErrors">错误与警告</button>
+                  <button class="filter-pill" data-event-filter="downloads" type="button" data-i18n="filterDownloads">下载</button>
+                  <button class="filter-pill" data-event-filter="sessions" type="button" data-i18n="filterSessions">实例</button>
+                  <button class="filter-pill" data-event-filter="plugins" type="button" data-i18n="filterPlugins">插件</button>
+                </div>
+              </div>
+
+              <div id="events-full-list" class="item-list"></div>
+            </article>
+
+            <article class="glass-card glass-elevated">
+              <div class="card-header">
+                <div>
+                  <h2 class="section-title" data-i18n="feedbackTitle">问题反馈</h2>
+                  <p class="section-subtitle" data-i18n="feedbackSub">提交后保存到网盘日志目录</p>
+                </div>
+                <span id="logs-archive-badge" class="glass-badge badge-muted"></span>
+              </div>
+
+              <div class="form-stack">
+                <div class="field-group">
+                  <label for="fb-category" class="field-label" data-i18n="categoryLabel">分类</label>
+                  <select id="fb-category" class="glass-input">
+                    <option value="issue" data-i18n="fbIssue">问题排查</option>
+                    <option value="general" data-i18n="fbGeneral">常规建议</option>
+                    <option value="mapping" data-i18n="fbMapping">网盘目录</option>
+                    <option value="download" data-i18n="fbDownload">模型下载</option>
+                  </select>
+                </div>
+                <div class="field-group">
+                  <label for="fb-text" class="field-label" data-i18n="fbContentLabel">说明内容</label>
+                  <textarea id="fb-text" class="glass-input" rows="4"></textarea>
+                </div>
+                <button id="btn-submit-feedback" class="btn btn-primary btn-full" type="button" data-i18n="submitFeedback">发送反馈</button>
+              </div>
+
+              <div class="receipts-section">
+                <h3 class="sub-heading" data-i18n="receiptsTitle">发送记录</h3>
+                <div id="archive-receipts-list" class="item-list"></div>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- ==================== 8. SETTINGS & AUTH ==================== -->
+        <section id="view-settings" class="view-section">
+          <div class="split-grid grid-settings">
+            <div class="stack-col">
+              <!-- Language Switcher Card -->
+              <article class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title" data-i18n="languageTitle">界面语言 / Language</h2>
+                    <p class="section-subtitle" data-i18n="languageSub">切换中文或英文界面</p>
+                  </div>
+                </div>
+                <div class="theme-cards-grid">
+                  <button class="theme-card-option active" data-lang-set="zh" type="button">
+                    <div class="theme-card-copy">
+                      <strong>简体中文</strong>
+                      <span>Chinese (Simplified)</span>
+                    </div>
+                  </button>
+                  <button class="theme-card-option" data-lang-set="en" type="button">
+                    <div class="theme-card-copy">
+                      <strong>English</strong>
+                      <span>英文</span>
+                    </div>
+                  </button>
+                </div>
+              </article>
+
+              <!-- Theme Switcher Card with Pure-CSS Mini UI Previews -->
+              <article class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title" data-i18n="themeTitle">外观主题</h2>
+                    <p class="section-subtitle" data-i18n="themeSub">深色或浅色主题</p>
+                  </div>
+                </div>
+                <div class="theme-cards-grid">
+                  <button class="theme-card-option theme-preview-card active" data-theme-set="obsidian-luxe" type="button">
+                    <span class="theme-mini-ui mini-luxe" aria-hidden="true">
+                      <span class="mini-sidebar">
+                        <span class="mini-dot"></span>
+                        <span class="mini-nav-line active"></span>
+                        <span class="mini-nav-line"></span>
+                        <span class="mini-nav-line"></span>
+                      </span>
+                      <span class="mini-main">
+                        <span class="mini-card">
+                          <span class="mini-accent-bar"></span>
+                          <span class="mini-line"></span>
+                        </span>
+                        <span class="mini-card mini-card-sm">
+                          <span class="mini-line"></span>
+                        </span>
+                      </span>
+                    </span>
+                    <div class="theme-card-copy">
+                      <strong data-i18n="themeDark">深色</strong>
+                      <span data-i18n="themeDarkSub">深色 · 石墨</span>
+                    </div>
+                  </button>
+                  <button class="theme-card-option theme-preview-card" data-theme-set="peach-souffle" type="button">
+                    <span class="theme-mini-ui mini-peach" aria-hidden="true">
+                      <span class="mini-sidebar">
+                        <span class="mini-dot"></span>
+                        <span class="mini-nav-line active"></span>
+                        <span class="mini-nav-line"></span>
+                        <span class="mini-nav-line"></span>
+                      </span>
+                      <span class="mini-main">
+                        <span class="mini-card">
+                          <span class="mini-accent-bar"></span>
+                          <span class="mini-line"></span>
+                        </span>
+                        <span class="mini-card mini-card-sm">
+                          <span class="mini-line"></span>
+                        </span>
+                      </span>
+                    </span>
+                    <div class="theme-card-copy">
+                      <strong data-i18n="themeLight">浅色</strong>
+                      <span data-i18n="themeLightSub">浅色 · 纸白</span>
+                    </div>
+                  </button>
+                </div>
+              </article>
+
+              <!-- Controller Connection Card -->
+              <article class="glass-card glass-elevated">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title" data-i18n="connectionTitle">控制端连接</h2>
+                    <p class="section-subtitle" data-i18n="connectionSub">控制端地址与配对令牌</p>
+                  </div>
+                </div>
+
+                <div class="form-stack">
+                  <div class="field-group">
+                    <label for="input-server-url" class="field-label" data-i18n="serverUrlLabel">服务地址</label>
+                    <input id="input-server-url" class="glass-input mono-text" type="text" spellcheck="false" placeholder="http://127.0.0.1:8765" />
+                  </div>
+                  <div class="field-group">
+                    <label for="input-pairing-token" class="field-label" data-i18n="tokenLabel">配对令牌</label>
+                    <div class="password-input-wrap">
+                      <input id="input-pairing-token" class="glass-input mono-text" type="password" autocomplete="off" spellcheck="false" />
+                      <button id="btn-toggle-token-vis" class="btn btn-secondary btn-sm" type="button" data-i18n="show">显示</button>
+                    </div>
+                  </div>
+                  <label class="glass-subtile toggle-row" for="chk-session-storage">
+                    <div>
+                      <div class="toggle-title" data-i18n="rememberTabTitle">在当前标签页记住令牌</div>
+                      <div class="muted-label" data-i18n="rememberTabSub">关闭标签页后自动清除</div>
+                    </div>
+                    <span class="glass-switch">
+                      <input id="chk-session-storage" type="checkbox" class="glass-switch-input" checked />
+                      <span class="glass-switch-track" aria-hidden="true"></span>
+                    </span>
+                  </label>
+
+                  <div id="conn-error-box" class="notice-banner notice-danger hidden"></div>
+
+                  <div class="button-row">
+                    <button id="btn-save-connect" class="btn btn-primary" type="button" data-i18n="saveAndConnect">保存并连接</button>
+                    <button id="btn-ping-server" class="btn btn-secondary" type="button" data-i18n="pingTest">测速</button>
+                    <button id="btn-clear-token" class="btn btn-danger hidden" type="button" data-i18n="clearToken">清除令牌</button>
+                  </div>
+                </div>
+              </article>
+            </div>
+
+            <div class="stack-col">
+              <!-- Visual 2-Step Google OAuth Stepper Card -->
+              <article class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title" data-i18n="googleAuthTitle">Google 账号授权</h2>
+                    <p class="section-subtitle" data-i18n="googleAuthSub">分两步授权 Drive 与 Colab</p>
+                  </div>
+                </div>
+
+                <div class="metric-grid-2 oauth-stepper">
+                  <div id="oauth-step-1" class="glass-subtile oauth-step-card" data-step-state="pending">
+                    <div class="oauth-step-head">
+                      <span class="step-index tabular-nums">1</span>
+                      <span class="tile-label" data-i18n="step1Drive">第 1 步 · Drive</span>
+                    </div>
+                    <div id="oauth-drive-email" class="tile-value-sm truncate-text"></div>
+                  </div>
+                  <div id="oauth-step-2" class="glass-subtile oauth-step-card" data-step-state="pending">
+                    <div class="oauth-step-head">
+                      <span class="step-index tabular-nums">2</span>
+                      <span class="tile-label" data-i18n="step2Colab">第 2 步 · Colab</span>
+                    </div>
+                    <div id="oauth-colab-email" class="tile-value-sm truncate-text"></div>
+                  </div>
+                </div>
+
+                <div id="oauth-active-lock" class="notice-banner notice-warning hidden" data-i18n="oauthLocked">请先停止运行中的实例再切换 Google 账号。</div>
+
+                <div id="oauth-start-wrap" class="button-row">
+                  <button id="btn-begin-oauth" class="btn btn-primary btn-full" type="button" data-i18n="beginAuth">开始 / 重新授权</button>
+                </div>
+
+                <div id="oauth-flow-panel" class="oauth-flow-box hidden">
+                  <div id="oauth-step-desc" class="oauth-step-title"></div>
+                  <div class="button-row">
+                    <button id="btn-oauth-open-url" class="btn btn-secondary btn-sm" type="button" data-i18n="openAuthPage">打开授权页</button>
+                    <button id="btn-oauth-poll" class="btn btn-secondary btn-sm" type="button" data-i18n="checkAuth">检查进度</button>
+                    <button id="btn-oauth-cancel" class="btn btn-danger btn-sm" type="button" data-i18n="cancel">取消</button>
+                  </div>
+                  <div id="oauth-code-wrap" class="form-stack hidden">
+                    <label for="input-oauth-code" class="field-label" data-i18n="pasteCodeLabel">粘贴授权码</label>
+                    <div class="inline-form">
+                      <input id="input-oauth-code" class="glass-input mono-text" type="text" autocomplete="off" spellcheck="false" />
+                      <button id="btn-oauth-complete" class="btn btn-primary" type="button" data-i18n="submitCode">提交</button>
+                    </div>
+                  </div>
+                </div>
+              </article>
+
+              <!-- Encrypted Site Keys Card -->
+              <article class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title" data-i18n="siteKeysTitle">模型站点密钥</h2>
+                    <p class="section-subtitle" data-i18n="siteKeysSub">用于 Civitai 与 Hugging Face 授权下载</p>
+                  </div>
+                </div>
+
+                <div class="form-stack">
+                  <div class="field-group">
+                    <div class="row-between">
+                      <label for="input-civitai-key" class="field-label">Civitai API Key</label>
+                      <span id="sec-civitai-status" class="glass-badge badge-muted"></span>
+                    </div>
+                    <div class="inline-form">
+                      <input id="input-civitai-key" class="glass-input" type="password" autocomplete="off" />
+                      <button id="btn-save-civitai" class="btn btn-primary btn-sm" type="button" data-i18n="save">保存</button>
+                      <button id="btn-clear-civitai" class="btn btn-danger btn-sm" type="button" data-i18n="clear">清除</button>
+                    </div>
+                  </div>
+
+                  <div class="field-group">
+                    <div class="row-between">
+                      <label for="input-hf-token" class="field-label">Hugging Face Token</label>
+                      <span id="sec-hf-status" class="glass-badge badge-muted"></span>
+                    </div>
+                    <div class="inline-form">
+                      <input id="input-hf-token" class="glass-input" type="password" autocomplete="off" />
+                      <button id="btn-save-hf" class="btn btn-primary btn-sm" type="button" data-i18n="save">保存</button>
+                      <button id="btn-clear-hf" class="btn btn-danger btn-sm" type="button" data-i18n="clear">清除</button>
+                    </div>
+                  </div>
+                </div>
+              </article>
+
+              <!-- Keyboard Shortcuts Reference Card -->
+              <article class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h2 class="section-title" data-i18n="shortcutsTitle">键盘快捷键</h2>
+                    <p class="section-subtitle" data-i18n="shortcutsSub">在任意页面可用</p>
+                  </div>
+                </div>
+                <div class="shortcuts-list">
+                  <div class="shortcut-row">
+                    <span class="muted-label" data-i18n="shortcutCmd">打开命令面板</span>
+                    <span class="shortcut-keys"><kbd class="kbd-chip">⌘K</kbd> / <kbd class="kbd-chip">Ctrl+K</kbd></span>
+                  </div>
+                  <div class="shortcut-row">
+                    <span class="muted-label" data-i18n="shortcutNav">切换到第 1–8 个页面</span>
+                    <span class="shortcut-keys"><kbd class="kbd-chip">1</kbd> – <kbd class="kbd-chip">8</kbd></span>
+                  </div>
+                  <div class="shortcut-row">
+                    <span class="muted-label" data-i18n="shortcutFullscreen">切换画布全屏</span>
+                    <span class="shortcut-keys"><kbd class="kbd-chip">F11</kbd></span>
+                  </div>
+                  <div class="shortcut-row">
+                    <span class="muted-label" data-i18n="shortcutRefresh">刷新状态</span>
+                    <span class="shortcut-keys"><kbd class="kbd-chip">R</kbd></span>
+                  </div>
+                  <div class="shortcut-row">
+                    <span class="muted-label" data-i18n="shortcutEsc">关闭弹窗或退出全屏</span>
+                    <span class="shortcut-keys"><kbd class="kbd-chip">Esc</kbd></span>
+                  </div>
+                </div>
+              </article>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Mobile Bottom Navigation Bar (5 Tabs) -->
+  <nav class="mobile-bottom-bar" aria-label="Mobile Navigation">
+    <button class="mobile-nav-item active" data-nav="dashboard" type="button">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>
+      <small data-i18n="mobDashboard">实例</small>
+    </button>
+    <button class="mobile-nav-item" data-nav="workbench" type="button">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/><path d="m10 8 4 2.5-4 2.5V8Z"/></svg>
+      <small data-i18n="mobWorkbench">画布</small>
+    </button>
+    <button class="mobile-nav-item" data-nav="downloads" type="button">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14.9A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.24"/><path d="M12 12v9"/><path d="m8 17 4 4 4-4"/></svg>
+      <small data-i18n="mobDownloads">下载</small>
+    </button>
+    <button class="mobile-nav-item" data-nav="plugins" type="button">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><path d="m3.3 7 7.7 4.73a2 2 0 0 0 2 0L20.7 7"/></svg>
+      <small data-i18n="mobPlugins">插件</small>
+    </button>
+    <button id="btn-mobile-more" class="mobile-nav-item" type="button">
+      <span class="mobile-more-icon-wrap">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/><circle cx="5" cy="12" r="1.5"/></svg>
+        <span id="mobile-more-dot" class="live-dot hidden" aria-hidden="true"></span>
+      </span>
+      <small data-i18n="mobMore">更多</small>
+    </button>
+  </nav>
+
+  <script src="/web/app.js" defer></script>
+</body>
+</html>

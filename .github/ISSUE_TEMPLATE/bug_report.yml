@@ -1,0 +1,59 @@
+name: Bug Report / 问题反馈
+description: Report a bug or unexpected behavior in XIcolab / 提交程序缺陷或异常行为
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please make sure you do **not** include personal OAuth JSON secrets, pairing tokens, Civitai/HF keys, or private server credentials.
+        提交前请确认已移除个人 OAuth JSON、配对令牌、站点密钥或私网凭据。
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Component / 受影响模块
+      options:
+        - Controller Backend (comfy_backend)
+        - Web Console (clients/web)
+        - Windows Desktop (XIcolab-Windows-x64.exe)
+        - Android App (XIcolab-Android.apk)
+        - Plugin Protocol (xicolab-plugin.json)
+        - Linux Installer (scripts/install-server.sh)
+        - Documentation
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Run Mode / 运行模式
+      options:
+        - Local Direct Mode (Serverless) / 本机直连（免服务器）
+        - Remote Server Mode / 远程控制端
+        - Not Applicable / 不适用
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: XIcolab Version / 版本号
+      placeholder: "e.g. v1.3.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What Happened? / 问题描述与复现步骤
+      description: Describe the expected behavior, actual behavior, and steps to reproduce.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted Logs / 脱敏日志（可选）
+      description: Paste relevant error messages or JSON event logs after redacting secrets.
+      render: text

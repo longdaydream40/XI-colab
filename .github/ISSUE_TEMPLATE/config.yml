@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private) / 安全漏洞私密反馈
+    url: https://github.com/longdaydream40/XI-colab/security/advisories/new
+    about: Report security issues privately instead of opening a public issue.
+  - name: Documentation & Guides / 使用与部署文档
+    url: https://github.com/longdaydream40/XI-colab/blob/main/README.md
+    about: Check deployment guides, plugin protocol spec, and API reference first.
