@@ -13,7 +13,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 
 /**
- * Loopback-only HTTP/1.1 server (127.0.0.1) hosting the native XIcolab /v1/* API and /google/callback on Android.
+ * Loopback-only HTTP/1.1 server (127.0.0.1) hosting the native XIcolab /v1/ API and /google/callback on Android.
  */
 class LocalHttpServer(
     val engine: LocalControllerEngine,
