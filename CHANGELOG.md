@@ -2,6 +2,14 @@
 
 All notable changes to **XIcolab** are documented in this file.
 
+## [1.4.0] - 2026-11-29
+
+### Highlights
+- **Autumn Pond Techo Default UI (Web, Windows & Android)**: Introduced the new Hobonichi-inspired **Autumn Pond Techo（秋池手帐）** theme as the default visual design across all three clients — warm dot-grid washi paper canvas, detached floating frosted-glass sidebars & mobile pill dock, translucent washi tape strips, hanko ink seals, subtle drifting autumn leaves (respecting reduced-motion preferences), and an 11-piece cohesive die-cut Japanese watercolor sticker pack (`assets/techo/`).
+- **Theme-Matched Brand Emblem**: Added an exact geometry-preserving warm cream / pale pond-blue / walnut-ink variant of the XIcolab brand mark for Autumn Techo mode while keeping the original dark emblem for monochrome themes.
+- **3-Way Live Theme Switcher**: Instant toggle between **Autumn Techo (秋池)**, **Dark · Graphite (深色)**, and **Light · Paper (浅色)** across Web Console (including `⌘K / Ctrl+K` cycling & Settings preview cards), Windows WPF Desktop, and Android Jetpack Compose App, preserving all existing workflows and controls.
+- **Same-Origin Techo Asset Serving & Build Polish**: Added strict allowlisted `/assets/techo/{asset}` route in `comfy_backend/api.py` without weakening Web CSP, expanded web & Android unit tests, and resolved remaining CS8602 nullable warnings in Windows tests.
+
 ## [1.3.0] - 2026-11-29
 
 Initial public open-source release under **GNU GPL v3.0**.
