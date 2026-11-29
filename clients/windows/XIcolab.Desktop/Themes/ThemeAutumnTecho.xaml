@@ -81,6 +81,8 @@
     <SolidColorBrush x:Key="OnAccentPrimaryBrush" Color="#FDFBF7" />
     <SolidColorBrush x:Key="AccentSecondaryBrush" Color="#C46542" />
     <SolidColorBrush x:Key="AccentSoftBrush" Color="#489EC4DF" />
+    <SolidColorBrush x:Key="NavActiveBorderBrush" Color="#9ABED8" />
+    <SolidColorBrush x:Key="NavIndicatorBrush" Color="Transparent" />
 
     <!-- Natural Moss, Ginkgo, Vermilion, Pond Info Semantic Tones -->
     <SolidColorBrush x:Key="SuccessBrush" Color="#467D53" />
@@ -93,6 +95,7 @@
     <SolidColorBrush x:Key="InfoSoftBrush" Color="#224B7EA5" />
 
     <Color x:Key="GlassShadowColor">#243D2B1F</Color>
+    <CornerRadius x:Key="SidebarCornerRadius">22</CornerRadius>
     <CornerRadius x:Key="CardCornerRadius">16</CornerRadius>
     <CornerRadius x:Key="ControlCornerRadius">10</CornerRadius>
     <CornerRadius x:Key="PillCornerRadius">20</CornerRadius>

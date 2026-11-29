@@ -61,7 +61,8 @@
                                 <StackPanel>
                                     <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
                                         <Border Width="14" Height="14" CornerRadius="7" Background="#0A0A0B" BorderBrush="#2E2E34" BorderThickness="1" Margin="0,0,4,0" />
-                                        <Border Width="14" Height="14" CornerRadius="7" Background="#D4AF37" />
+                                        <Border Width="14" Height="14" CornerRadius="7" Background="#EDEDEF" Margin="0,0,4,0" />
+                                        <Border Width="14" Height="14" CornerRadius="7" Background="#E5484D" />
                                     </StackPanel>
                                     <TextBlock Text="{Binding L.ThemeDark}" FontWeight="Bold" />
                                     <TextBlock Margin="0,3,0,0" Text="{Binding L.ThemeDarkSub}" FontSize="11" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" />
@@ -71,8 +72,9 @@
                                          Style="{StaticResource GlassNavButtonStyle}" Padding="10,12">
                                 <StackPanel>
                                     <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
-                                        <Border Width="14" Height="14" CornerRadius="7" Background="#FFF5F9" BorderBrush="#E9ABC7" BorderThickness="1" Margin="0,0,4,0" />
-                                        <Border Width="14" Height="14" CornerRadius="7" Background="#A61957" />
+                                        <Border Width="14" Height="14" CornerRadius="7" Background="#F1F0EC" BorderBrush="#CCC8BF" BorderThickness="1" Margin="0,0,4,0" />
+                                        <Border Width="14" Height="14" CornerRadius="7" Background="#1C1917" Margin="0,0,4,0" />
+                                        <Border Width="14" Height="14" CornerRadius="7" Background="#DC2626" />
                                     </StackPanel>
                                     <TextBlock Text="{Binding L.ThemeLight}" FontWeight="Bold" />
                                     <TextBlock Margin="0,3,0,0" Text="{Binding L.ThemeLightSub}" FontSize="11" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" />

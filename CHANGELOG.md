@@ -2,6 +2,11 @@
 
 All notable changes to **XIcolab** are documented in this file.
 
+## [1.4.1] - 2026-11-29
+
+### Highlights
+- **Windows Quiet Precision Parity (Dark · Graphite & Light · Paper)**: Upgraded Windows Desktop's `ThemeObsidianLuxe.xaml` and `ThemePeachSouffle.xaml` to match Web Console and Android App 1:1 — retiring the legacy navy-gold and pink-peach palettes in favor of crisp monochrome Graphite (`#0A0A0B` / `#121214` / `#EDEDEF`) and Paper (`#F1F0EC` / `#FAF9F6` / `#1C1917`) surfaces, subtle hairline borders, 2px brand-red active sidebar indicators (`#E5484D` / `#DC2626`), and updated Settings swatches & subtitles while keeping **Autumn Pond Techo（秋池手帐）** intact.
+
 ## [1.4.0] - 2026-11-29
 
 ### Highlights

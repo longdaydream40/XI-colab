@@ -12,7 +12,7 @@
     <ApplicationIcon>../../../assets/brand/xicolab.ico</ApplicationIcon>
     <Product>XIcolab</Product>
     <AssemblyTitle>XIcolab</AssemblyTitle>
-    <Version>1.4.0</Version>
+    <Version>1.4.1</Version>
     <IncludeNativeLibrariesForSelfExtract Condition="'$(PublishSingleFile)' == 'true'">true</IncludeNativeLibrariesForSelfExtract>
     <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>
     <SatelliteResourceLanguages>zh-Hans;en</SatelliteResourceLanguages>

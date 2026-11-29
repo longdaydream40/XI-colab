@@ -130,7 +130,7 @@ def create_api(controller, api_key):
 
     api = FastAPI(
         title="XIcolab Control API",
-        version="1.4.0",
+        version="1.4.1",
         lifespan=lifespan,
         docs_url=None,
         redoc_url=None,

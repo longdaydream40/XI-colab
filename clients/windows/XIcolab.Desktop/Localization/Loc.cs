@@ -153,8 +153,8 @@ public sealed class Loc : INotifyPropertyChanged
     public string ThemeTitle => Pick("外观主题", "Appearance");
     public string ThemeSub => Pick("秋池手帐、深色与浅色主题即时切换。", "Switch between Autumn Techo, Dark and Light themes.");
     public string ThemeTechoSub => Pick("秋池手帐 · 棕白蓝拼贴", "Autumn Pond · Techo Collage");
-    public string ThemeDarkSub => Pick("曜石深底 · 暖金点缀", "Obsidian Glass · Warm Gold");
-    public string ThemeLightSub => Pick("蜜桃浅底 · 柔和通透", "Peach Glass · Soft Daylight");
+    public string ThemeDarkSub => Pick("深色 · 石墨", "Dark · Graphite");
+    public string ThemeLightSub => Pick("浅色 · 纸白", "Light · Paper");
     public string ConnectionTitle => Pick("控制端连接", "Controller Connection");
     public string RunModeLabel => Pick("运行模式", "Run Mode");
     public string ModeLocalDirect => Pick("本机直连（免服务器）", "Local Direct (Serverless)");

@@ -95,7 +95,7 @@
                     Background="{DynamicResource GlassSidebarBrush}"
                     BorderBrush="{DynamicResource GlassBorderBrush}"
                     BorderThickness="1"
-                    CornerRadius="22"
+                    CornerRadius="{DynamicResource SidebarCornerRadius}"
                     Padding="14,18"
                     Visibility="{Binding ShouldHideChrome, Converter={StaticResource InvBoolToVis}}">
                 <Border.Effect>
