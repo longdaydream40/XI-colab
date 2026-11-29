@@ -104,8 +104,16 @@
                 <DockPanel>
                     <StackPanel DockPanel.Dock="Top" Margin="4,0,4,18">
                         <DockPanel>
-                            <Border Width="40" Height="40" CornerRadius="10" ClipToBounds="True">
-                                <Image Source="Assets/XIcolab.png" Stretch="Uniform" AutomationProperties.Name="XIcolab" />
+                            <Border Width="40" Height="40" CornerRadius="10" ClipToBounds="True"
+                                    BorderBrush="{DynamicResource GlassBorderBrush}" BorderThickness="1">
+                                <Grid>
+                                    <Image Source="Assets/XIcolab.png" Stretch="Uniform" AutomationProperties.Name="XIcolab"
+                                           Visibility="{Binding IsAutumnTecho, Converter={StaticResource InvBoolToVis}}" />
+                                    <Image Source="pack://application:,,,/XIcolab.Desktop;component/Assets/Techo/xicolab_techo.png"
+                                           Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"
+                                           AutomationProperties.Name="XIcolab"
+                                           Visibility="{Binding IsAutumnTecho, Converter={StaticResource BoolToVis}}" />
+                                </Grid>
                             </Border>
                             <StackPanel Margin="11,0,0,0" VerticalAlignment="Center">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">

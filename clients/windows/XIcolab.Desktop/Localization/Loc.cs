@@ -35,7 +35,7 @@ public sealed class Loc : INotifyPropertyChanged
     public string ThemeTecho => Pick("秋池", "Techo");
     public string ThemeDark => Pick("深色", "Dark");
     public string ThemeLight => Pick("浅色", "Light");
-    public string TechoWelcomeTitle => Pick("欢迎回到秋池工作台 · XIcolab", "Welcome to XIcolab");
+    public string TechoWelcomeTitle => Pick("欢迎回到工作台 · XIcolab", "Welcome to XIcolab");
     public string TechoWelcomeSub => Pick("云端 ComfyUI 创作手帐 — 随时随地，从容开卡。", "Cloud ComfyUI Studio — calm, crafted, ready anywhere.");
     public string NavDashboard => Pick("实例与启动", "Instances");
     public string NavWorkbench => Pick("ComfyUI 画布", "Canvas");

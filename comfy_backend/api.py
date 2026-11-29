@@ -55,6 +55,7 @@ TECHO_ASSETS = frozenset(
         "teacup.png",
         "paper_boat.png",
         "wind_chime.png",
+        "xicolab_techo.png",
     }
 )
 WEB_HEADERS = {

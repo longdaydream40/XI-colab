@@ -675,10 +675,14 @@ private fun CompactTopHeader(ui: ComfyUiState, vm: ComfyViewModel) {
 
 @Composable
 private fun BrandAvatar(modifier: Modifier = Modifier) {
+    val pal = LocalGlassPalette.current
+    val shape = RoundedCornerShape(if (pal.isTecho) 8.dp else 6.dp)
+    val res = if (pal.isTecho) R.drawable.techo_xicolab_avatar else R.drawable.xicolab_avatar
+    val borderMod = if (pal.isTecho) Modifier.border(1.dp, pal.glassBorderTop, shape) else Modifier
     Image(
-        painterResource(R.drawable.xicolab_avatar),
+        painterResource(res),
         contentDescription = "XIcolab",
-        modifier = modifier.size(28.dp).clip(RoundedCornerShape(6.dp))
+        modifier = modifier.size(28.dp).clip(shape).then(borderMod)
     )
 }
 

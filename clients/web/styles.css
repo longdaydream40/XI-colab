@@ -3398,9 +3398,11 @@ details.glass-card.glass-accordion { display: block; padding: 0; }
   transform: rotate(10deg);
 }
 
-[data-theme="autumn-techo"] .brand-avatar {
+[data-theme="autumn-techo"] .brand-avatar,
+[data-theme="autumn-techo"] .brand-avatar-sm {
   border-radius: 10px;
-  box-shadow: 0 2px 8px rgba(61, 43, 31, 0.12);
+  border: 1px solid rgba(200, 187, 166, 0.72);
+  box-shadow: 0 2px 8px rgba(61, 43, 31, 0.10);
 }
 
 [data-theme="autumn-techo"] .cmd-trigger-btn {

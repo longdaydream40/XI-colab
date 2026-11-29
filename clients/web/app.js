@@ -305,7 +305,7 @@
       themeTechoSub: "秋池 · 手帐",
       themeDarkSub: "深色 · 石墨",
       themeLightSub: "浅色 · 纸白",
-      techoWelcomeTitle: "欢迎回到秋池工作台 · XIcolab",
+      techoWelcomeTitle: "欢迎回到工作台 · XIcolab",
       techoWelcomeSub: "云端 ComfyUI 创作手帐 — 随时随地，从容开卡。",
       refresh: "刷新",
       reconnect: "重连",
@@ -1866,6 +1866,12 @@
     state.theme = resolveTheme(theme);
     document.documentElement.dataset.theme = state.theme;
     localStorage.setItem("xicolab_theme", state.theme);
+    const brandSrc = state.theme === "autumn-techo"
+      ? "/assets/techo/xicolab_techo.png"
+      : "/assets/xicolab.png";
+    document.querySelectorAll(".brand-avatar, .brand-avatar-sm").forEach((img) => {
+      if (img.getAttribute("src") !== brandSrc) img.setAttribute("src", brandSrc);
+    });
     document.querySelectorAll("[data-theme-set]").forEach((btn) => {
       const isActive = btn.dataset.themeSet === state.theme;
       btn.classList.toggle("active", isActive);

@@ -193,7 +193,7 @@ private fun TechoJournalHeaderBanner(isWideLayout: Boolean) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = t("秋池工作台 · XIcolab", "Welcome to XIcolab"),
+                    text = t("欢迎回到工作台 · XIcolab", "Welcome to XIcolab"),
                     style = MaterialTheme.typography.headlineSmall,
                     fontFamily = FontFamily.Serif,
                     fontWeight = FontWeight.Bold,
