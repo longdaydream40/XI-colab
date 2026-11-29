@@ -71,6 +71,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.xicolab.studio.R
 import app.xicolab.studio.model.ControlEventItem
 import app.xicolab.studio.model.HumanLabels
 import app.xicolab.studio.security.AppThemeMode
@@ -87,6 +88,7 @@ import app.xicolab.studio.ui.theme.GlassTextField
 import app.xicolab.studio.ui.theme.LocalGlassPalette
 import app.xicolab.studio.ui.theme.MonochromeListContainer
 import app.xicolab.studio.ui.theme.StatusDot
+import app.xicolab.studio.ui.theme.TechoSticker
 import app.xicolab.studio.ui.theme.monochromeSwitchColors
 import app.xicolab.studio.viewmodel.ComfyUiState
 import app.xicolab.studio.viewmodel.ComfyViewModel
@@ -193,10 +195,24 @@ private fun ThemeAppearanceCard(ui: ComfyUiState, vm: ComfyViewModel) {
     GlassCard {
         GlassSectionHeader(
             title = t("外观主题", "Appearance"),
-            subtitle = t("深色与浅色主题即时切换", "Switch between Dark and Light themes")
+            subtitle = t("秋池手帐、深色与浅色主题即时切换", "Switch between Autumn Techo, Dark and Light themes"),
+            trailing = if (pal.isTecho) {
+                { TechoSticker(drawableRes = R.drawable.techo_ginkgo_leaf, width = 34.dp) }
+            } else null
         )
         Spacer(Modifier.height(12.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ThemeOptionCard(
+                title = t("秋池", "Techo"),
+                subtitle = t("秋池 · 手帐", "Autumn · Techo"),
+                selected = ui.themeMode == AppThemeMode.AUTUMN_TECHO,
+                previewBg = Color(0xFFF6F1E7),
+                previewRail = Color(0xFFE6F1F8),
+                previewLine = Color(0xFFDFD5C5),
+                previewRed = Color(0xFF5D8FB5),
+                onClick = { vm.setThemeMode(AppThemeMode.AUTUMN_TECHO) },
+                modifier = Modifier.weight(1f)
+            )
             ThemeOptionCard(
                 title = t("深色", "Dark"),
                 subtitle = t("深色 · 石墨", "Dark · Graphite"),

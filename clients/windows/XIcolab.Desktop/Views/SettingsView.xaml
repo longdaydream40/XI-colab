@@ -30,24 +30,52 @@
                     </StackPanel>
                 </Border>
 
-                <!-- Theme Card -->
+                <!-- Theme Card (3 Themes: Autumn Techo default + Dark + Light) -->
                 <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,0,16">
                     <StackPanel>
-                        <TextBlock Text="{Binding L.ThemeTitle}" Style="{StaticResource SectionTitleText}" />
-                        <TextBlock Margin="0,3,0,12" Style="{StaticResource SectionSubtitleText}" Text="{Binding L.ThemeSub}" />
-                        <UniformGrid Columns="2">
-                            <RadioButton GroupName="SettingsTheme" IsChecked="{Binding IsLuxeTheme}" Margin="0,0,8,0"
-                                         Style="{StaticResource GlassNavButtonStyle}" Padding="14,12">
+                        <DockPanel Margin="0,0,0,12">
+                            <Image DockPanel.Dock="Right" Source="pack://application:,,,/XIcolab.Desktop;component/Assets/Techo/ginkgo_leaf.png"
+                                   Width="42" Margin="8,-10,0,-8" VerticalAlignment="Top"
+                                   Style="{StaticResource TechoStickerImageStyle}"
+                                   Visibility="{Binding IsAutumnTecho, Converter={StaticResource BoolToVis}}" />
+                            <StackPanel>
+                                <TextBlock Text="{Binding L.ThemeTitle}" Style="{StaticResource SectionTitleText}" />
+                                <TextBlock Margin="0,3,0,0" Style="{StaticResource SectionSubtitleText}" Text="{Binding L.ThemeSub}" />
+                            </StackPanel>
+                        </DockPanel>
+                        <UniformGrid Columns="3">
+                            <RadioButton GroupName="SettingsTheme" IsChecked="{Binding IsAutumnTecho}" Margin="0,0,6,0"
+                                         Style="{StaticResource GlassNavButtonStyle}" Padding="10,12">
                                 <StackPanel>
-                                    <TextBlock Text="{Binding L.ThemeDark}" FontWeight="Bold" />
-                                    <TextBlock Margin="0,3,0,0" Text="{Binding L.ThemeDarkSub}" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                        <Border Width="14" Height="14" CornerRadius="7" Background="#F6F1E7" BorderBrush="#DFD5C5" BorderThickness="1" Margin="0,0,4,0" />
+                                        <Border Width="14" Height="14" CornerRadius="7" Background="#5D8FB5" Margin="0,0,4,0" />
+                                        <Border Width="14" Height="14" CornerRadius="7" Background="#7A5A46" />
+                                    </StackPanel>
+                                    <TextBlock Text="{Binding L.ThemeTecho}" FontWeight="Bold" />
+                                    <TextBlock Margin="0,3,0,0" Text="{Binding L.ThemeTechoSub}" FontSize="11" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" />
                                 </StackPanel>
                             </RadioButton>
-                            <RadioButton GroupName="SettingsTheme" IsChecked="{Binding IsCuteTheme}" Margin="8,0,0,0"
-                                         Style="{StaticResource GlassNavButtonStyle}" Padding="14,12">
+                            <RadioButton GroupName="SettingsTheme" IsChecked="{Binding IsLuxeTheme}" Margin="3,0,3,0"
+                                         Style="{StaticResource GlassNavButtonStyle}" Padding="10,12">
                                 <StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                        <Border Width="14" Height="14" CornerRadius="7" Background="#0A0A0B" BorderBrush="#2E2E34" BorderThickness="1" Margin="0,0,4,0" />
+                                        <Border Width="14" Height="14" CornerRadius="7" Background="#D4AF37" />
+                                    </StackPanel>
+                                    <TextBlock Text="{Binding L.ThemeDark}" FontWeight="Bold" />
+                                    <TextBlock Margin="0,3,0,0" Text="{Binding L.ThemeDarkSub}" FontSize="11" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                </StackPanel>
+                            </RadioButton>
+                            <RadioButton GroupName="SettingsTheme" IsChecked="{Binding IsCuteTheme}" Margin="6,0,0,0"
+                                         Style="{StaticResource GlassNavButtonStyle}" Padding="10,12">
+                                <StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                        <Border Width="14" Height="14" CornerRadius="7" Background="#FFF5F9" BorderBrush="#E9ABC7" BorderThickness="1" Margin="0,0,4,0" />
+                                        <Border Width="14" Height="14" CornerRadius="7" Background="#A61957" />
+                                    </StackPanel>
                                     <TextBlock Text="{Binding L.ThemeLight}" FontWeight="Bold" />
-                                    <TextBlock Margin="0,3,0,0" Text="{Binding L.ThemeLightSub}" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                    <TextBlock Margin="0,3,0,0" Text="{Binding L.ThemeLightSub}" FontSize="11" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" />
                                 </StackPanel>
                             </RadioButton>
                         </UniformGrid>

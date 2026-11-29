@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.xicolab.studio.R
 import app.xicolab.studio.model.HumanLabels
 import app.xicolab.studio.model.InstalledPlugin
 import app.xicolab.studio.model.PluginDeployJob
@@ -59,6 +60,7 @@ import app.xicolab.studio.ui.theme.GlassTextField
 import app.xicolab.studio.ui.theme.LocalGlassPalette
 import app.xicolab.studio.ui.theme.MonochromeListContainer
 import app.xicolab.studio.ui.theme.StatusDot
+import app.xicolab.studio.ui.theme.TechoSticker
 import app.xicolab.studio.ui.theme.monochromeCheckboxColors
 import app.xicolab.studio.ui.theme.monochromeSwitchColors
 import app.xicolab.studio.viewmodel.ComfyUiState
@@ -141,7 +143,10 @@ private fun ImportPluginCard(
     GlassCard {
         GlassSectionHeader(
             title = t("导入插件仓库", "Import Plugin Repository"),
-            subtitle = t("粘贴含 xicolab-plugin.json 的仓库或清单链接", "Paste a repo or manifest URL with xicolab-plugin.json")
+            subtitle = t("粘贴含 xicolab-plugin.json 的仓库或清单链接", "Paste a repo or manifest URL with xicolab-plugin.json"),
+            trailing = if (pal.isTecho) {
+                { TechoSticker(drawableRes = R.drawable.techo_kitten_play, width = 72.dp) }
+            } else null
         )
         Spacer(Modifier.height(12.dp))
         GlassTextField(

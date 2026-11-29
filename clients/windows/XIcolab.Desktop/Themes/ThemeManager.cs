@@ -6,6 +6,7 @@ namespace Xi.XIcolab.Desktop.Themes;
 
 public static class ThemeManager
 {
+    private const string TechoUri = "Themes/ThemeAutumnTecho.xaml";
     private const string LuxeUri = "Themes/ThemeObsidianLuxe.xaml";
     private const string CuteUri = "Themes/ThemePeachSouffle.xaml";
 
@@ -17,10 +18,16 @@ public static class ThemeManager
         var merged = app.Resources.MergedDictionaries;
         var existingTheme = merged.FirstOrDefault(d =>
             d.Source is not null &&
-            (d.Source.OriginalString.EndsWith(LuxeUri, StringComparison.OrdinalIgnoreCase) ||
+            (d.Source.OriginalString.EndsWith(TechoUri, StringComparison.OrdinalIgnoreCase) ||
+             d.Source.OriginalString.EndsWith(LuxeUri, StringComparison.OrdinalIgnoreCase) ||
              d.Source.OriginalString.EndsWith(CuteUri, StringComparison.OrdinalIgnoreCase)));
 
-        var themePath = mode == AppThemeMode.ObsidianLuxe ? LuxeUri : CuteUri;
+        var themePath = mode switch
+        {
+            AppThemeMode.ObsidianLuxe => LuxeUri,
+            AppThemeMode.PeachSouffle => CuteUri,
+            _ => TechoUri
+        };
         var nextUri = new Uri($"pack://application:,,,/XIcolab.Desktop;component/{themePath}");
         var nextDict = new ResourceDictionary { Source = nextUri };
 

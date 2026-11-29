@@ -59,7 +59,7 @@ enum class AppDestination(val titleZh: String, val titleEn: String, val shortZh:
 data class DriveBreadcrumb(val id: String, val name: String)
 
 data class ComfyUiState(
-    val themeMode: AppThemeMode = AppThemeMode.OBSIDIAN_LUXE,
+    val themeMode: AppThemeMode = AppThemeMode.AUTUMN_TECHO,
     val language: AppLanguage = AppLanguage.ZH,
     val destination: AppDestination = AppDestination.DASHBOARD,
     // Connection & Dual-Mode Engine

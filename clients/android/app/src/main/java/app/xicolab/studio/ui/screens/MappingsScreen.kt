@@ -57,6 +57,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.xicolab.studio.R
 import app.xicolab.studio.model.HumanLabels
 import app.xicolab.studio.model.RequestValidators
 import app.xicolab.studio.ui.i18n.t
@@ -69,6 +70,7 @@ import app.xicolab.studio.ui.theme.GlassTextField
 import app.xicolab.studio.ui.theme.LocalGlassPalette
 import app.xicolab.studio.ui.theme.MonochromeListContainer
 import app.xicolab.studio.ui.theme.StatusDot
+import app.xicolab.studio.ui.theme.TechoSticker
 import app.xicolab.studio.viewmodel.ComfyUiState
 import app.xicolab.studio.viewmodel.ComfyViewModel
 
@@ -196,10 +198,14 @@ private fun StandardPresetCard(
     onPickFromBrowser: () -> Unit,
     onApply: () -> Unit
 ) {
+    val pal = LocalGlassPalette.current
     GlassCard {
         GlassSectionHeader(
             title = t("快捷目录模板", "Quick Folder Preset"),
-            subtitle = t("选择网盘根目录，一键映射标准目录", "Pick a Drive root folder to map standard folders")
+            subtitle = t("选择网盘根目录，一键映射标准目录", "Pick a Drive root folder to map standard folders"),
+            trailing = if (pal.isTecho) {
+                { TechoSticker(drawableRes = R.drawable.techo_wind_chime, width = 34.dp) }
+            } else null
         )
         Spacer(Modifier.height(12.dp))
         GlassTextField(value = rootId, onValueChange = onRootIdChange, label = t("根目录 ID", "Root Folder ID"), enabled = !locked)

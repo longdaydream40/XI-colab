@@ -37,10 +37,27 @@ from .store import stamp
 ROOT_DIR = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT_DIR / "clients" / "web"
 BRAND_DIR = ROOT_DIR / "assets" / "brand"
+TECHO_DIR = ROOT_DIR / "assets" / "techo"
 WEB_ASSETS = {
     "styles.css": "text/css; charset=utf-8",
     "app.js": "application/javascript; charset=utf-8",
 }
+TECHO_ASSETS = frozenset(
+    {
+        "kitten_peek.png",
+        "kitten_nap.png",
+        "kitten_play.png",
+        "pond_stamp.png",
+        "stone_lantern.png",
+        "maple_branch.png",
+        "ginkgo_leaf.png",
+        "maple_leaf.png",
+        "teacup.png",
+        "paper_boat.png",
+        "wind_chime.png",
+        "xicolab_techo.png",
+    }
+)
 WEB_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; "
@@ -187,6 +204,15 @@ def create_api(controller, api_key):
             if target.is_file():
                 return FileResponse(target, media_type="image/png", headers=WEB_HEADERS)
         raise Problem("not_found", "Brand icon not found.", 404)
+
+    @api.get("/assets/techo/{asset}", include_in_schema=False)
+    def techo_asset(asset: str):
+        if asset not in TECHO_ASSETS:
+            raise Problem("not_found", "Techo asset was not found.", 404)
+        target = TECHO_DIR / asset
+        if not target.is_file():
+            raise Problem("not_found", "Techo asset was not found.", 404)
+        return FileResponse(target, media_type="image/png", headers=WEB_HEADERS)
 
     @api.get("/v1/ping", dependencies=auth)
     def ping():

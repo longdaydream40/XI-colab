@@ -32,8 +32,11 @@ public sealed class Loc : INotifyPropertyChanged
     // Brand & Navigation
     public string AppTitle => Pick("XIcolab · 云端工作台", "XIcolab · Cloud Studio");
     public string BrandSub => Pick("云端 ComfyUI 控制台", "Cloud ComfyUI Console");
+    public string ThemeTecho => Pick("秋池", "Techo");
     public string ThemeDark => Pick("深色", "Dark");
     public string ThemeLight => Pick("浅色", "Light");
+    public string TechoWelcomeTitle => Pick("欢迎回到工作台 · XIcolab", "Welcome to XIcolab");
+    public string TechoWelcomeSub => Pick("云端 ComfyUI 创作手帐 — 随时随地，从容开卡。", "Cloud ComfyUI Studio — calm, crafted, ready anywhere.");
     public string NavDashboard => Pick("实例与启动", "Instances");
     public string NavWorkbench => Pick("ComfyUI 画布", "Canvas");
     public string NavMappings => Pick("网盘目录", "Drive Folders");
@@ -148,7 +151,8 @@ public sealed class Loc : INotifyPropertyChanged
     public string LanguageTitle => Pick("界面语言 / Language", "Language / 界面语言");
     public string LanguageSub => Pick("即时切换中文或英文界面，无需重启。", "Switch between Chinese and English immediately.");
     public string ThemeTitle => Pick("外观主题", "Appearance");
-    public string ThemeSub => Pick("深色高级感与浅色柔和感，即时切换。", "Switch between Dark and Light glass themes.");
+    public string ThemeSub => Pick("秋池手帐、深色与浅色主题即时切换。", "Switch between Autumn Techo, Dark and Light themes.");
+    public string ThemeTechoSub => Pick("秋池手帐 · 棕白蓝拼贴", "Autumn Pond · Techo Collage");
     public string ThemeDarkSub => Pick("曜石深底 · 暖金点缀", "Obsidian Glass · Warm Gold");
     public string ThemeLightSub => Pick("蜜桃浅底 · 柔和通透", "Peach Glass · Soft Daylight");
     public string ConnectionTitle => Pick("控制端连接", "Controller Connection");

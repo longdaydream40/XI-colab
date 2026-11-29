@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -45,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
@@ -52,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.xicolab.studio.R
 import app.xicolab.studio.model.HumanLabels
 import app.xicolab.studio.model.SessionPhase
 import app.xicolab.studio.ui.i18n.t
@@ -68,6 +71,10 @@ import app.xicolab.studio.ui.theme.MonochromeListContainer
 import app.xicolab.studio.ui.theme.MonochromeSlider
 import app.xicolab.studio.ui.theme.QuietMountChip
 import app.xicolab.studio.ui.theme.StatusDot
+import app.xicolab.studio.ui.theme.TechoHankoSeal
+import app.xicolab.studio.ui.theme.TechoSticker
+import app.xicolab.studio.ui.theme.TechoTapeStyle
+import app.xicolab.studio.ui.theme.TechoWashiTape
 import app.xicolab.studio.ui.theme.monochromeSwitchColors
 import app.xicolab.studio.viewmodel.AppDestination
 import app.xicolab.studio.viewmodel.ComfyUiState
@@ -87,6 +94,9 @@ fun DashboardScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean)
             .padding(horizontal = if (isWideLayout) 24.dp else 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        if (LocalGlassPalette.current.isTecho) {
+            TechoJournalHeaderBanner(isWideLayout = isWideLayout)
+        }
         if (!ui.hasSavedToken) {
             UnconfiguredBannerCard(onGoSettings = { vm.selectDestination(AppDestination.SETTINGS) })
         }
@@ -161,6 +171,65 @@ fun DashboardScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean)
 }
 
 @Composable
+private fun TechoJournalHeaderBanner(isWideLayout: Boolean) {
+    val pal = LocalGlassPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 2.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (isWideLayout) {
+            TechoSticker(
+                drawableRes = R.drawable.techo_maple_branch,
+                width = 104.dp,
+                modifier = Modifier.rotate(-5f)
+            )
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = t("欢迎回到工作台 · XIcolab", "Welcome to XIcolab"),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.Bold,
+                    color = pal.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                TechoHankoSeal(char = "秋")
+            }
+            Text(
+                text = t("云端 ComfyUI 创作手帐 — 随时随地，从容开卡。", "Cloud ComfyUI Studio — calm, crafted, ready anywhere."),
+                style = MaterialTheme.typography.bodySmall,
+                color = pal.textSecondary,
+                maxLines = 2
+            )
+        }
+        Box {
+            TechoSticker(
+                drawableRes = R.drawable.techo_pond_stamp,
+                width = if (isWideLayout) 136.dp else 104.dp,
+                modifier = Modifier.rotate(-2.5f)
+            )
+            TechoWashiTape(
+                variant = TechoTapeStyle.BLUE_STRIPE,
+                angle = 22f,
+                width = 52.dp,
+                height = 13.dp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = (-4).dp, y = (-5).dp)
+            )
+        }
+    }
+}
+
+@Composable
 private fun UnconfiguredBannerCard(onGoSettings: () -> Unit) {
     GlassCard {
         GlassSectionHeader(
@@ -199,6 +268,7 @@ private fun SessionHeroCard(
         t("当前实例", "Current Instance")
     }
 
+    Box(modifier = Modifier.fillMaxWidth()) {
     GlassCard {
         GlassSectionHeader(
             title = titleText,
@@ -384,6 +454,14 @@ private fun SessionHeroCard(
             )
         }
     }
+    TechoWashiTape(
+        variant = TechoTapeStyle.BROWN_DOTS,
+        angle = 10f,
+        modifier = Modifier
+            .align(Alignment.TopEnd)
+            .offset(x = (-18).dp, y = (-6).dp)
+    )
+    }
 }
 
 @Composable
@@ -455,6 +533,11 @@ private fun LaunchConfigurationCard(ui: ComfyUiState, vm: ComfyViewModel, isWide
     val gpuChoices = ui.capabilities.gpuChoices
     val cols = if (isWideLayout) 3 else 2
 
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = if (pal.isTecho) 22.dp else 0.dp)
+    ) {
     GlassCard {
         GlassSectionHeader(
             title = t("启动新实例", "Launch New Instance"),
@@ -625,6 +708,21 @@ private fun LaunchConfigurationCard(ui: ComfyUiState, vm: ComfyViewModel, isWide
             )
         }
     }
+    TechoWashiTape(
+        variant = TechoTapeStyle.BLUE_STRIPE,
+        angle = -11f,
+        modifier = Modifier
+            .align(Alignment.TopStart)
+            .offset(x = 16.dp, y = (-6).dp)
+    )
+    TechoSticker(
+        drawableRes = R.drawable.techo_kitten_peek,
+        width = 86.dp,
+        modifier = Modifier
+            .align(Alignment.TopEnd)
+            .offset(x = (-18).dp, y = (-42).dp)
+    )
+    }
 }
 
 @Composable
@@ -633,6 +731,7 @@ private fun BillingUsageCard(ui: ComfyUiState, vm: ComfyViewModel) {
     val usage = ui.snapshot.usage
     val stripShape = RoundedCornerShape(8.dp)
 
+    Box(modifier = Modifier.fillMaxWidth()) {
     GlassCard {
         GlassSectionHeader(
             title = t("Colab 计算单元", "Colab Compute Units"),
@@ -731,6 +830,32 @@ private fun BillingUsageCard(ui: ComfyUiState, vm: ComfyViewModel) {
                 linked = !ui.snapshot.google.colab.isNullOrBlank()
             )
         }
+        if (pal.isTecho) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TechoSticker(drawableRes = R.drawable.techo_teacup, width = 46.dp)
+                TechoHankoSeal(char = "帳")
+            }
+        }
+    }
+    TechoWashiTape(
+        variant = TechoTapeStyle.KRAFT_PLAID,
+        angle = -9f,
+        modifier = Modifier
+            .align(Alignment.TopStart)
+            .offset(x = 16.dp, y = (-6).dp)
+    )
+    TechoSticker(
+        drawableRes = R.drawable.techo_ginkgo_leaf,
+        width = 38.dp,
+        modifier = Modifier
+            .align(Alignment.TopEnd)
+            .offset(x = 4.dp, y = (-12).dp)
+    )
     }
 }
 
@@ -850,6 +975,12 @@ private fun RecentEventsMiniCard(ui: ComfyUiState, vm: ComfyViewModel) {
                         )
                     }
                 }
+            }
+        }
+        if (pal.isTecho) {
+            Spacer(Modifier.height(8.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TechoSticker(drawableRes = R.drawable.techo_stone_lantern, width = 52.dp)
             }
         }
     }

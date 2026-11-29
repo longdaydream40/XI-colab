@@ -48,6 +48,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.xicolab.studio.R
 import app.xicolab.studio.model.DownloadLinkParser
 import app.xicolab.studio.model.DownloadTaskState
 import app.xicolab.studio.model.HumanLabels
@@ -63,6 +64,7 @@ import app.xicolab.studio.ui.theme.GlassTextField
 import app.xicolab.studio.ui.theme.LocalGlassPalette
 import app.xicolab.studio.ui.theme.MonochromeListContainer
 import app.xicolab.studio.ui.theme.StatusDot
+import app.xicolab.studio.ui.theme.TechoSticker
 import app.xicolab.studio.viewmodel.AppDestination
 import app.xicolab.studio.viewmodel.ComfyUiState
 import app.xicolab.studio.viewmodel.ComfyViewModel
@@ -115,7 +117,10 @@ fun DownloadsScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean)
             GlassCard {
                 GlassSectionHeader(
                     title = t("下载模型到网盘", "Download Models to Drive"),
-                    subtitle = t("粘贴 Civitai、Hugging Face 或 HTTPS 链接直写网盘", "Paste Civitai, Hugging Face, or direct HTTPS links to Drive")
+                    subtitle = t("粘贴 Civitai、Hugging Face 或 HTTPS 链接直写网盘", "Paste Civitai, Hugging Face, or direct HTTPS links to Drive"),
+                    trailing = if (pal.isTecho) {
+                        { TechoSticker(drawableRes = R.drawable.techo_paper_boat, width = 66.dp) }
+                    } else null
                 )
                 Spacer(Modifier.height(14.dp))
 

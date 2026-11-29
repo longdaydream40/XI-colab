@@ -67,8 +67,12 @@
                 <Border Style="{StaticResource GlassElevatedCardStyle}" VerticalAlignment="Top">
                     <StackPanel>
                         <DockPanel>
+                            <Image DockPanel.Dock="Right" Source="pack://application:,,,/XIcolab.Desktop;component/Assets/Techo/teacup.png"
+                                   Width="50" Margin="8,-10,0,-8" VerticalAlignment="Top"
+                                   Style="{StaticResource TechoStickerImageStyle}"
+                                   Visibility="{Binding IsAutumnTecho, Converter={StaticResource BoolToVis}}" />
                             <Border DockPanel.Dock="Right" Padding="10,4" CornerRadius="{DynamicResource PillCornerRadius}"
-                                    Background="{DynamicResource AccentSoftBrush}">
+                                    Background="{DynamicResource AccentSoftBrush}" VerticalAlignment="Center">
                                 <TextBlock Text="{Binding ArchivePendingBadge}" FontSize="11.5" Foreground="{DynamicResource AccentPrimaryBrush}" FontWeight="SemiBold" />
                             </Border>
                             <TextBlock Text="{Binding L.FeedbackTitle}" Style="{StaticResource SectionTitleText}" VerticalAlignment="Center" />

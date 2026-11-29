@@ -484,4 +484,82 @@
             </Trigger>
         </Style.Triggers>
     </Style>
+
+    <!-- Autumn Techo Stationery Primitives (Washi Tapes, Hanko Seal, Die-Cut Sticker Shadow) -->
+    <DrawingBrush x:Key="TechoTapeBlueBrush" Viewport="0,0,12,12" ViewportUnits="Absolute" TileMode="Tile">
+        <DrawingBrush.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#A8E8F3FA">
+                    <GeometryDrawing.Geometry>
+                        <RectangleGeometry Rect="0,0,12,12" />
+                    </GeometryDrawing.Geometry>
+                </GeometryDrawing>
+                <GeometryDrawing Brush="#9C9BC2DE">
+                    <GeometryDrawing.Geometry>
+                        <PathGeometry Figures="M0,12 L12,0 L12,5 L5,12 Z M0,0 L5,0 L0,5 Z" />
+                    </GeometryDrawing.Geometry>
+                </GeometryDrawing>
+            </DrawingGroup>
+        </DrawingBrush.Drawing>
+    </DrawingBrush>
+
+    <DrawingBrush x:Key="TechoTapeDotsBrush" Viewport="0,0,10,10" ViewportUnits="Absolute" TileMode="Tile">
+        <DrawingBrush.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#94BC9876">
+                    <GeometryDrawing.Geometry>
+                        <RectangleGeometry Rect="0,0,10,10" />
+                    </GeometryDrawing.Geometry>
+                </GeometryDrawing>
+                <GeometryDrawing Brush="#D6FFFCF6">
+                    <GeometryDrawing.Geometry>
+                        <EllipseGeometry Center="5,5" RadiusX="1.6" RadiusY="1.6" />
+                    </GeometryDrawing.Geometry>
+                </GeometryDrawing>
+            </DrawingGroup>
+        </DrawingBrush.Drawing>
+    </DrawingBrush>
+
+    <DrawingBrush x:Key="TechoTapePlaidBrush" Viewport="0,0,10,10" ViewportUnits="Absolute" TileMode="Tile">
+        <DrawingBrush.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#78C4A686">
+                    <GeometryDrawing.Geometry>
+                        <RectangleGeometry Rect="0,0,10,10" />
+                    </GeometryDrawing.Geometry>
+                </GeometryDrawing>
+                <GeometryDrawing Brush="#88FFFCF6">
+                    <GeometryDrawing.Geometry>
+                        <RectangleGeometry Rect="0,0,1.2,10" />
+                    </GeometryDrawing.Geometry>
+                </GeometryDrawing>
+                <GeometryDrawing Brush="#448A664A">
+                    <GeometryDrawing.Geometry>
+                        <RectangleGeometry Rect="0,0,10,1.2" />
+                    </GeometryDrawing.Geometry>
+                </GeometryDrawing>
+            </DrawingGroup>
+        </DrawingBrush.Drawing>
+    </DrawingBrush>
+
+    <Style x:Key="TechoStickerImageStyle" TargetType="Image">
+        <Setter Property="IsHitTestVisible" Value="False" />
+        <Setter Property="Stretch" Value="Uniform" />
+        <Setter Property="RenderOptions.BitmapScalingMode" Value="HighQuality" />
+        <Setter Property="Effect">
+            <Setter.Value>
+                <DropShadowEffect BlurRadius="10" ShadowDepth="3" Direction="275" Opacity="0.16" Color="#3D2B1F" />
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <Style x:Key="TechoHankoSealStyle" TargetType="Border">
+        <Setter Property="Width" Value="22" />
+        <Setter Property="Height" Value="22" />
+        <Setter Property="CornerRadius" Value="4" />
+        <Setter Property="BorderBrush" Value="#D0C46542" />
+        <Setter Property="BorderThickness" Value="1.5" />
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="IsHitTestVisible" Value="False" />
+    </Style>
 </ResourceDictionary>

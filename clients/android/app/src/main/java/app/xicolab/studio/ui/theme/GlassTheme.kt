@@ -8,6 +8,8 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -36,6 +38,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Spa
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CheckboxColors
@@ -65,11 +68,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -78,7 +88,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.annotation.DrawableRes
 import kotlin.math.roundToInt
+import kotlin.math.sin
+import app.xicolab.studio.R
 import app.xicolab.studio.model.RequestValidators
 import app.xicolab.studio.model.SessionPhase
 import app.xicolab.studio.security.AppThemeMode
@@ -124,29 +137,91 @@ data class GlassPalette(
     val controlRadius: Dp,
     val pillRadius: Dp
 ) {
+    val isTecho: Boolean
+        get() = mode == AppThemeMode.AUTUMN_TECHO
+
     /** Strong hairline for inputs, secondary buttons, and hovered borders. */
     val borderStrong: Color
-        get() = if (isDark) Color(0xFF2E2E34) else Color(0xFFCCC8BF)
+        get() = when {
+            isDark -> Color(0xFF2E2E34)
+            isTecho -> Color(0xFFC8BBA6)
+            else -> Color(0xFFCCC8BF)
+        }
 
     /** Secondary neutral surface (surface-2): wells, chips, segmented tracks, notice bg. */
     val surfaceSubtle: Color
-        get() = if (isDark) Color(0xFF18181B) else Color(0xFFEFEDE8)
+        get() = when {
+            isDark -> Color(0xFF18181B)
+            isTecho -> Color(0xFFF1EADF)
+            else -> Color(0xFFEFEDE8)
+        }
 
     /** Selected/pressed neutral surface (surface-3). */
     val surfaceSelected: Color
         get() = accentSoftBg
 
-    /** Brand-red soft halo for active stepper indicator. */
+    /** Brand accent soft halo for active stepper indicator. */
     val brandSoft: Color
-        get() = if (isDark) Color(0x1FE5484D) else Color(0x14DC2626)
+        get() = when {
+            isDark -> Color(0x1FE5484D)
+            isTecho -> Color(0x285D8FB5)
+            else -> Color(0x14DC2626)
+        }
 
-    /** Terminal/raw log surface stays dark in both themes. */
+    /** Terminal/raw log surface stays dark across all themes. */
     val terminalBg: Color
-        get() = if (isDark) Color(0xFF070708) else Color(0xFF0C0A09)
+        get() = when {
+            isDark -> Color(0xFF070708)
+            isTecho -> Color(0xFF241C17)
+            else -> Color(0xFF0C0A09)
+        }
 
     val terminalFg: Color
-        get() = if (isDark) Color(0xFFD4D4D8) else Color(0xFFE7E5E4)
+        get() = when {
+            isDark -> Color(0xFFD4D4D8)
+            isTecho -> Color(0xFFEFE8DC)
+            else -> Color(0xFFE7E5E4)
+        }
 }
+
+/** Autumn Pond Techo (Direction D — Hobonichi dot-grid washi paper, soft brown · white · pond blue). */
+val AutumnTechoPalette = GlassPalette(
+    mode = AppThemeMode.AUTUMN_TECHO,
+    isDark = false,
+    bgTop = Color(0xFFF6F1E7),
+    bgMid = Color(0xFFF5EFE4),
+    bgBottom = Color(0xFFF2ECE1),
+    orbPrimary = Color(0x668EC2E2),
+    orbSecondary = Color(0x4EE0C29E),
+    orbTertiary = Color(0x6E86B8DA),
+    glassSurfaceTop = Color(0xEEFDFAF4),
+    glassSurfaceBottom = Color(0xE8FBF7EF),
+    glassElevatedTop = Color(0xF6FFFDF8),
+    glassElevatedBottom = Color(0xEEF5EFE4),
+    glassRailBg = Color(0xDCFBF7EF),
+    glassInputBg = Color(0xF5FFFDF9),
+    glassBorderTop = Color(0xFFDFD5C5),
+    glassBorderBottom = Color(0xFFD8CCBA),
+    glassShadow = Color(0x1C3D2B1F),
+    textPrimary = Color(0xFF3D2B1F),
+    textSecondary = Color(0xFF6B5344),
+    textMuted = Color(0xFF8C7566),
+    accentPrimary = Color(0xFF5D8FB5),
+    onAccentPrimary = Color(0xFFFDFBF7),
+    accentSecondary = Color(0xFF5D8FB5),
+    accentSoftBg = Color(0x52A8CDE6),
+    success = Color(0xFF467D53),
+    successSoft = Color(0x1E467D53),
+    warning = Color(0xFFB87624),
+    warningSoft = Color(0x1EB87624),
+    danger = Color(0xFFB54A3E),
+    dangerSoft = Color(0x1CB54A3E),
+    info = Color(0xFF4B7EA5),
+    infoSoft = Color(0x1E4B7EA5),
+    cardRadius = 16.dp,
+    controlRadius = 10.dp,
+    pillRadius = 999.dp
+)
 
 /** Dark · Graphite ("obsidian-luxe" wire key preserved). */
 val ObsidianLuxePalette = GlassPalette(
@@ -226,7 +301,7 @@ val PeachSoufflePalette = GlassPalette(
     pillRadius = 999.dp
 )
 
-val LocalGlassPalette = staticCompositionLocalOf { ObsidianLuxePalette }
+val LocalGlassPalette = staticCompositionLocalOf { AutumnTechoPalette }
 
 private val ReadableTypography = Typography(
     headlineSmall = TextStyle(
@@ -300,6 +375,7 @@ fun XIcolabGlassTheme(
     content: @Composable () -> Unit
 ) {
     val palette = when (mode) {
+        AppThemeMode.AUTUMN_TECHO -> AutumnTechoPalette
         AppThemeMode.OBSIDIAN_LUXE -> ObsidianLuxePalette
         AppThemeMode.PEACH_SOUFFLE -> PeachSoufflePalette
     }
@@ -358,8 +434,205 @@ fun AmbientGlassBackdrop(
             .fillMaxSize()
             .background(bgColor)
     ) {
+        if (pal.isTecho) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                // Soft watercolor washes tucked along left/bottom/top-right edges
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(pal.orbPrimary, Color.Transparent),
+                        center = Offset(size.width * 0.08f, size.height * 0.12f),
+                        radius = size.minDimension * 0.65f
+                    ),
+                    radius = size.minDimension * 0.65f,
+                    center = Offset(size.width * 0.08f, size.height * 0.12f)
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(pal.orbTertiary, Color.Transparent),
+                        center = Offset(size.width * 0.14f, size.height * 0.90f),
+                        radius = size.minDimension * 0.72f
+                    ),
+                    radius = size.minDimension * 0.72f,
+                    center = Offset(size.width * 0.14f, size.height * 0.90f)
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(pal.orbSecondary, Color.Transparent),
+                        center = Offset(size.width * 0.92f, size.height * 0.22f),
+                        radius = size.minDimension * 0.56f
+                    ),
+                    radius = size.minDimension * 0.56f,
+                    center = Offset(size.width * 0.92f, size.height * 0.22f)
+                )
+
+                // Crisp 20dp Hobonichi dot grid
+                val step = 20.dp.toPx()
+                val dotRadius = 1.dp.toPx()
+                val dotColor = Color(0x368A725C)
+                var y = step / 2f
+                while (y < size.height) {
+                    var x = step / 2f
+                    while (x < size.width) {
+                        drawCircle(color = dotColor, radius = dotRadius, center = Offset(x, y))
+                        x += step
+                    }
+                    y += step
+                }
+            }
+
+            // Gentle drifting autumn leaves in outer margins (zero touch interference)
+            val leafTransition = rememberInfiniteTransition(label = "techo_leaves")
+            val progressA by leafTransition.animateFloat(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 26000, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "leaf_a"
+            )
+            val progressB by leafTransition.animateFloat(
+                initialValue = 0.45f,
+                targetValue = 1.45f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 32000, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart
+                ),
+                label = "leaf_b"
+            )
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val hPx = with(LocalDensity.current) { maxHeight.toPx() }.coerceAtLeast(400f)
+                val wPx = with(LocalDensity.current) { maxWidth.toPx() }.coerceAtLeast(300f)
+                val pB = progressB % 1f
+                Image(
+                    painter = painterResource(R.drawable.techo_maple_leaf),
+                    contentDescription = null,
+                    modifier = Modifier
+                        .size(24.dp)
+                        .graphicsLayer {
+                            translationX = wPx * 0.88f + sin(progressA * 6.28f) * 24f
+                            translationY = -40f + progressA * (hPx + 90f)
+                            rotationZ = progressA * 260f
+                            alpha = if (progressA < 0.08f) progressA * 3.8f else if (progressA > 0.9f) (1f - progressA) * 3f else 0.30f
+                        }
+                )
+                Image(
+                    painter = painterResource(R.drawable.techo_ginkgo_leaf),
+                    contentDescription = null,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .graphicsLayer {
+                            translationX = wPx * 0.06f + sin(pB * 6.28f) * 18f
+                            translationY = -40f + pB * (hPx + 90f)
+                            rotationZ = -pB * 220f
+                            alpha = if (pB < 0.08f) pB * 3.5f else if (pB > 0.9f) (1f - pB) * 2.8f else 0.28f
+                        }
+                )
+            }
+        }
         content()
     }
+}
+
+enum class TechoTapeStyle { BLUE_STRIPE, BROWN_DOTS, KRAFT_PLAID }
+
+@Composable
+fun TechoWashiTape(
+    variant: TechoTapeStyle,
+    modifier: Modifier = Modifier,
+    angle: Float = -10f,
+    width: Dp = 64.dp,
+    height: Dp = 15.dp
+) {
+    if (!LocalGlassPalette.current.isTecho) return
+    Canvas(
+        modifier = modifier
+            .size(width = width, height = height)
+            .rotate(angle)
+            .clip(RoundedCornerShape(2.dp))
+    ) {
+        when (variant) {
+            TechoTapeStyle.BLUE_STRIPE -> {
+                drawRect(Color(0xAEE8F3FA))
+                val stripe = 8.dp.toPx()
+                var x = -size.height
+                while (x < size.width + size.height) {
+                    drawLine(
+                        color = Color(0x9C9BC2DE),
+                        start = Offset(x, size.height),
+                        end = Offset(x + size.height, 0f),
+                        strokeWidth = stripe * 0.45f
+                    )
+                    x += stripe
+                }
+            }
+            TechoTapeStyle.BROWN_DOTS -> {
+                drawRect(Color(0x94BC9876))
+                val step = 7.dp.toPx()
+                var y = step * 0.5f
+                while (y < size.height) {
+                    var x = step * 0.5f
+                    while (x < size.width) {
+                        drawCircle(Color(0xD8FFFCF6), radius = 1.4.dp.toPx(), center = Offset(x, y))
+                        x += step
+                    }
+                    y += step
+                }
+            }
+            TechoTapeStyle.KRAFT_PLAID -> {
+                drawRect(Color(0x7AC4A686))
+                val step = 7.dp.toPx()
+                var x = 0f
+                while (x < size.width) {
+                    drawRect(Color(0x88FFFCF6), topLeft = Offset(x, 0f), size = Size(1.dp.toPx(), size.height))
+                    x += step
+                }
+                var y = 0f
+                while (y < size.height) {
+                    drawRect(Color(0x448A664A), topLeft = Offset(0f, y), size = Size(size.width, 1.dp.toPx()))
+                    y += step
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TechoHankoSeal(
+    char: String,
+    modifier: Modifier = Modifier
+) {
+    if (!LocalGlassPalette.current.isTecho) return
+    Box(
+        modifier = modifier
+            .size(21.dp)
+            .rotate(-5f)
+            .border(1.4.dp, Color(0xD2C46542), RoundedCornerShape(4.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = char,
+            color = Color(0xD8C46542),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            fontFamily = FontFamily.Serif
+        )
+    }
+}
+
+@Composable
+fun TechoSticker(
+    @DrawableRes drawableRes: Int,
+    width: Dp,
+    modifier: Modifier = Modifier
+) {
+    if (!LocalGlassPalette.current.isTecho) return
+    Image(
+        painter = painterResource(drawableRes),
+        contentDescription = null,
+        contentScale = ContentScale.Fit,
+        modifier = modifier.width(width)
+    )
 }
 
 @Composable
@@ -660,7 +933,7 @@ fun ThemeSwitcherPill(
     compact: Boolean = false
 ) {
     val pal = LocalGlassPalette.current
-    val trackShape = RoundedCornerShape(pal.controlRadius)
+    val trackShape = RoundedCornerShape(if (pal.isTecho) 999.dp else pal.controlRadius)
     Surface(
         modifier = modifier,
         shape = trackShape,
@@ -672,6 +945,14 @@ fun ThemeSwitcherPill(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            ThemeChipItem(
+                selected = current == AppThemeMode.AUTUMN_TECHO,
+                label = t("秋池", "Techo"),
+                icon = Icons.Rounded.Spa,
+                compact = compact,
+                modifier = if (compact) Modifier else Modifier.weight(1f, fill = false),
+                onClick = { onSelect(AppThemeMode.AUTUMN_TECHO) }
+            )
             ThemeChipItem(
                 selected = current == AppThemeMode.OBSIDIAN_LUXE,
                 label = t("深色", "Dark"),
@@ -702,7 +983,7 @@ private fun ThemeChipItem(
     onClick: () -> Unit
 ) {
     val pal = LocalGlassPalette.current
-    val chipShape = RoundedCornerShape(4.dp)
+    val chipShape = RoundedCornerShape(if (pal.isTecho) 999.dp else 4.dp)
     val bg = when {
         !selected -> Color.Transparent
         pal.isDark -> pal.surfaceSelected
@@ -720,20 +1001,23 @@ private fun ThemeChipItem(
             .clip(chipShape)
             .background(bg)
             .clickable(onClick = onClick)
-            .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = 5.dp),
+            .padding(horizontal = if (compact) 6.dp else 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
         Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(13.dp))
-        Spacer(Modifier.width(4.dp))
-        Text(
-            text = label,
-            color = fg,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1,
-            softWrap = false
-        )
+        if (!compact || selected) {
+            Spacer(Modifier.width(3.dp))
+            Text(
+                text = label,
+                color = fg,
+                style = MaterialTheme.typography.labelMedium,
+                fontSize = if (compact) 11.sp else 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
     }
 }
 

@@ -57,7 +57,15 @@ def test_web_ui_served_same_origin_with_strict_security_headers(tmp_path):
     css = api.get("/web/styles.css")
     assert css.status_code == 200
     assert css.headers["content-type"].startswith("text/css")
+    assert "autumn-techo" in css.text
     assert "obsidian-luxe" in css.text and "peach-souffle" in css.text
+
+    sticker = api.get("/assets/techo/kitten_peek.png")
+    assert sticker.status_code == 200
+    assert sticker.headers["content-type"].startswith("image/png")
+    assert api.get("/assets/techo/xicolab_techo.png").status_code == 200
+    assert api.get("/assets/techo/nonexistent.png").status_code == 404
+    assert api.get("/assets/techo/..%2Fbrand%2Fxicolab.png").status_code == 404
 
     js = api.get("/web/app.js")
     assert js.status_code == 200

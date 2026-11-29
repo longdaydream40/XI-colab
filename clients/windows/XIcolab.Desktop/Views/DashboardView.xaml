@@ -7,10 +7,56 @@
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
-            <Border Grid.Row="0" Margin="0,0,0,16"
+            <!-- Autumn Techo Journal Greeting Banner (visible only in Autumn Techo theme) -->
+            <Grid Grid.Row="0" Margin="0,2,0,18"
+                  Visibility="{Binding IsAutumnTecho, Converter={StaticResource BoolToVis}}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Image Grid.Column="0" Source="pack://application:,,,/XIcolab.Desktop;component/Assets/Techo/maple_branch.png"
+                       Width="112" VerticalAlignment="Center" Margin="-4,0,14,0" Style="{StaticResource TechoStickerImageStyle}">
+                    <Image.RenderTransform>
+                        <RotateTransform Angle="-6" />
+                    </Image.RenderTransform>
+                </Image>
+                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="{Binding L.TechoWelcomeTitle}" FontFamily="Georgia, SimSun, Microsoft YaHei UI"
+                                   FontSize="22" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" />
+                        <Border Style="{StaticResource TechoHankoSealStyle}" Margin="10,0,0,0" VerticalAlignment="Center">
+                            <Border.RenderTransform>
+                                <RotateTransform Angle="-5" />
+                            </Border.RenderTransform>
+                            <TextBlock Text="秋" FontFamily="SimSun, Georgia" FontSize="12" FontWeight="Bold"
+                                       Foreground="#D4C46542" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                    </StackPanel>
+                    <TextBlock Margin="0,4,0,0" Text="{Binding L.TechoWelcomeSub}" FontSize="13"
+                               Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" />
+                </StackPanel>
+                <Grid Grid.Column="2" Margin="16,0,6,0" VerticalAlignment="Center">
+                    <Image Source="pack://application:,,,/XIcolab.Desktop;component/Assets/Techo/pond_stamp.png"
+                           Width="148" Style="{StaticResource TechoStickerImageStyle}" RenderTransformOrigin="0.5,0.5">
+                        <Image.RenderTransform>
+                            <RotateTransform Angle="-2.5" />
+                        </Image.RenderTransform>
+                    </Image>
+                    <Border Width="64" Height="16" CornerRadius="2" Background="{StaticResource TechoTapeBlueBrush}"
+                            HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-6,8,0" IsHitTestVisible="False">
+                        <Border.RenderTransform>
+                            <RotateTransform Angle="22" />
+                        </Border.RenderTransform>
+                    </Border>
+                </Grid>
+            </Grid>
+
+            <Border Grid.Row="1" Margin="0,0,0,16"
                     Style="{StaticResource GlassElevatedCardStyle}"
                     Visibility="{Binding HasSavedToken, Converter={StaticResource InvBoolToVis}}">
                 <DockPanel>
@@ -23,9 +69,10 @@
                 </DockPanel>
             </Border>
 
-            <views:AdaptiveColumns Grid.Row="1" LeftShare="0.56">
+            <views:AdaptiveColumns Grid.Row="2" LeftShare="0.56">
                 <StackPanel>
-                    <Border Style="{StaticResource GlassElevatedCardStyle}" Margin="0,0,0,18">
+                    <Grid Margin="0,0,0,28">
+                        <Border Style="{StaticResource GlassElevatedCardStyle}">
                         <StackPanel>
                             <DockPanel>
                                 <Border DockPanel.Dock="Right" Padding="12,5" CornerRadius="{DynamicResource PillCornerRadius}"
@@ -134,9 +181,19 @@
                             </Border>
                         </StackPanel>
                     </Border>
+                        <!-- Washi tape pin on Active Instance card (Autumn Techo) -->
+                        <Border Width="76" Height="18" CornerRadius="2" Background="{StaticResource TechoTapeDotsBrush}"
+                                HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-8,22,0" IsHitTestVisible="False"
+                                Visibility="{Binding IsAutumnTecho, Converter={StaticResource BoolToVis}}">
+                            <Border.RenderTransform>
+                                <RotateTransform Angle="10" />
+                            </Border.RenderTransform>
+                        </Border>
+                    </Grid>
 
-                    <!-- Multi-card Launch Card -->
-                    <Border Style="{StaticResource GlassCardStyle}">
+                    <!-- Multi-card Launch Card with Peeking Kitten & Washi Tape -->
+                    <Grid Margin="0,10,0,0">
+                        <Border Style="{StaticResource GlassCardStyle}">
                         <StackPanel>
                             <TextBlock Text="{Binding L.LaunchCardTitle}" Style="{StaticResource SectionTitleText}" />
                             <TextBlock Margin="0,3,0,14" Text="{Binding L.LaunchCardSub}" Style="{StaticResource SectionSubtitleText}" />
@@ -210,10 +267,31 @@
                             </WrapPanel>
                         </StackPanel>
                     </Border>
+                        <Border Width="76" Height="18" CornerRadius="2" Background="{StaticResource TechoTapeBlueBrush}"
+                                HorizontalAlignment="Left" VerticalAlignment="Top" Margin="18,-8,0,0" IsHitTestVisible="False"
+                                Visibility="{Binding IsAutumnTecho, Converter={StaticResource BoolToVis}}">
+                            <Border.RenderTransform>
+                                <RotateTransform Angle="-11" />
+                            </Border.RenderTransform>
+                        </Border>
+                        <Image Source="pack://application:,,,/XIcolab.Desktop;component/Assets/Techo/kitten_peek.png"
+                               Width="104" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-52,96,0"
+                               Style="{StaticResource TechoStickerImageStyle}"
+                               Visibility="{Binding IsAutumnTecho, Converter={StaticResource BoolToVis}}" />
+                        <Image Source="pack://application:,,,/XIcolab.Desktop;component/Assets/Techo/maple_leaf.png"
+                               Width="42" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-6,-10"
+                               Style="{StaticResource TechoStickerImageStyle}"
+                               Visibility="{Binding IsAutumnTecho, Converter={StaticResource BoolToVis}}">
+                            <Image.RenderTransform>
+                                <RotateTransform Angle="14" />
+                            </Image.RenderTransform>
+                        </Image>
+                    </Grid>
                 </StackPanel>
 
                 <StackPanel>
-                    <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,0,18">
+                    <Grid Margin="0,0,0,18">
+                        <Border Style="{StaticResource GlassCardStyle}" Padding="20,20,20,46">
                         <StackPanel>
                             <DockPanel>
                                 <Button DockPanel.Dock="Right" Content="{Binding L.RefreshBalance}" Click="RefreshUsage_Click"
@@ -258,6 +336,27 @@
                             </StackPanel>
                         </StackPanel>
                     </Border>
+                        <Border Width="76" Height="18" CornerRadius="2" Background="{StaticResource TechoTapePlaidBrush}"
+                                HorizontalAlignment="Left" VerticalAlignment="Top" Margin="18,-8,0,0" IsHitTestVisible="False"
+                                Visibility="{Binding IsAutumnTecho, Converter={StaticResource BoolToVis}}">
+                            <Border.RenderTransform>
+                                <RotateTransform Angle="-10" />
+                            </Border.RenderTransform>
+                        </Border>
+                        <Image Source="pack://application:,,,/XIcolab.Desktop;component/Assets/Techo/ginkgo_leaf.png"
+                               Width="46" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-14,-6,0"
+                               Style="{StaticResource TechoStickerImageStyle}"
+                               Visibility="{Binding IsAutumnTecho, Converter={StaticResource BoolToVis}}" />
+                        <Image Source="pack://application:,,,/XIcolab.Desktop;component/Assets/Techo/teacup.png"
+                               Width="54" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="14,0,0,-14"
+                               Style="{StaticResource TechoStickerImageStyle}"
+                               Visibility="{Binding IsAutumnTecho, Converter={StaticResource BoolToVis}}" />
+                        <Border Style="{StaticResource TechoHankoSealStyle}" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                Margin="0,0,16,12" Visibility="{Binding IsAutumnTecho, Converter={StaticResource BoolToVis}}">
+                            <TextBlock Text="帳" FontFamily="SimSun, Georgia" FontSize="12" FontWeight="Bold"
+                                       Foreground="#D4C46542" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                    </Grid>
 
                     <Border Style="{StaticResource GlassCardStyle}" Margin="0,0,0,18">
                         <StackPanel>
@@ -271,7 +370,8 @@
                         </StackPanel>
                     </Border>
 
-                    <Border Style="{StaticResource GlassCardStyle}">
+                    <Grid>
+                        <Border Style="{StaticResource GlassCardStyle}" Padding="20,20,20,34">
                         <StackPanel>
                             <DockPanel Margin="0,0,0,10">
                                 <Button DockPanel.Dock="Right" Content="{Binding L.AllLogs}" Click="GoLogs_Click"
@@ -305,6 +405,18 @@
                                        Visibility="{Binding HasRecentEvents, Converter={StaticResource InvBoolToVis}}" />
                         </StackPanel>
                     </Border>
+                        <Border Width="76" Height="18" CornerRadius="2" Background="{StaticResource TechoTapeBlueBrush}"
+                                HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="18,0,0,-8" IsHitTestVisible="False"
+                                Visibility="{Binding IsAutumnTecho, Converter={StaticResource BoolToVis}}">
+                            <Border.RenderTransform>
+                                <RotateTransform Angle="12" />
+                            </Border.RenderTransform>
+                        </Border>
+                        <Image Source="pack://application:,,,/XIcolab.Desktop;component/Assets/Techo/stone_lantern.png"
+                               Width="62" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-8,-12"
+                               Style="{StaticResource TechoStickerImageStyle}"
+                               Visibility="{Binding IsAutumnTecho, Converter={StaticResource BoolToVis}}" />
+                    </Grid>
                 </StackPanel>
             </views:AdaptiveColumns>
         </Grid>
