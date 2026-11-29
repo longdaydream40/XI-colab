@@ -245,8 +245,8 @@ using var pluginStateDoc = JsonDocument.Parse("""
 }
 """);
 var pSnap = ControlSnapshotModel.FromJson(pluginStateDoc.RootElement) ?? throw new Exception("Snapshot parsed null");
-AssertTrue(pSnap.Plugins.Count == 1 && pSnap.Plugins[0].Id == "starter-pack" && pSnap.Plugins[0].ModelIds.Count == 2, "Snapshot plugins parsed");
-AssertTrue(pSnap.PluginConflicts.Count == 1, "Snapshot plugin conflicts parsed");
+AssertTrue(pSnap.Plugins is not null && pSnap.Plugins.Count == 1 && pSnap.Plugins[0].Id == "starter-pack" && pSnap.Plugins[0].ModelIds.Count == 2, "Snapshot plugins parsed");
+AssertTrue(pSnap.PluginConflicts is not null && pSnap.PluginConflicts.Count == 1, "Snapshot plugin conflicts parsed");
 AssertTrue(pSnap.PluginDeploy is not null && pSnap.PluginDeploy.IsActive, "Active plugin deploy job parsed");
 AssertTrue(Math.Abs(pSnap.PluginDeploy!.Items[0].ProgressPercent - 25.0) < 0.01, "Plugin item progress parsed");
 AssertTrue(PhaseHelpers.FriendlyError("plugin_conflict").Contains("冲突"), "Plugin conflict friendly error");

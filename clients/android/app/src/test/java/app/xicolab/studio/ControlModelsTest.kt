@@ -163,6 +163,8 @@ class ControlModelsTest {
         val pf = PreflightResult.fromJson(JSONObject("""{"id":"pf1","ok":true,"folders":{},"errors":{},"expires":2000.0}"""))
         assertTrue(pf.isValidAt(1900.0))
         assertFalse(pf.isValidAt(2001.0))
+        assertEquals(AppThemeMode.AUTUMN_TECHO, AppThemeMode.fromWireKey("autumn_techo"))
+        assertEquals(AppThemeMode.AUTUMN_TECHO, AppThemeMode.fromWireKey(null))
         assertEquals(AppThemeMode.OBSIDIAN_LUXE, AppThemeMode.fromWireKey("obsidian_luxe"))
         assertEquals(AppThemeMode.PEACH_SOUFFLE, AppThemeMode.fromWireKey("peach_souffle"))
         assertNotNull(RequestValidators.validateMappingsForSave(MappingsConfig(folders = mapOf("logs" to FolderBinding("Logs12345678"), "bundle" to FolderBinding("Bundle123456")))))

@@ -15,8 +15,16 @@
                     <!-- Left: Import & Preview -->
                     <Border Style="{StaticResource GlassElevatedCardStyle}">
                         <StackPanel>
-                            <TextBlock Text="{Binding L.PluginsImportTitle}" Style="{StaticResource SectionTitleText}" />
-                            <TextBlock Margin="0,3,0,14" Style="{StaticResource SectionSubtitleText}" Text="{Binding L.PluginsImportSub}" />
+                            <DockPanel Margin="0,0,0,14">
+                                <Image DockPanel.Dock="Right" Source="pack://application:,,,/XIcolab.Desktop;component/Assets/Techo/kitten_play.png"
+                                       Width="86" Margin="12,-16,0,-10" VerticalAlignment="Top"
+                                       Style="{StaticResource TechoStickerImageStyle}"
+                                       Visibility="{Binding IsAutumnTecho, Converter={StaticResource BoolToVis}}" />
+                                <StackPanel>
+                                    <TextBlock Text="{Binding L.PluginsImportTitle}" Style="{StaticResource SectionTitleText}" />
+                                    <TextBlock Margin="0,3,0,0" Style="{StaticResource SectionSubtitleText}" Text="{Binding L.PluginsImportSub}" />
+                                </StackPanel>
+                            </DockPanel>
 
                             <TextBlock Text="{Binding L.PluginRepoUrlLabel}" Style="{StaticResource FieldLabelText}" />
                             <DockPanel Margin="0,0,0,10">

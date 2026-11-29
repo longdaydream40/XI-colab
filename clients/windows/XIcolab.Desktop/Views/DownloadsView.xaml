@@ -7,8 +7,16 @@
         <views:AdaptiveColumns>
             <Border Style="{StaticResource GlassElevatedCardStyle}" VerticalAlignment="Top">
                 <StackPanel>
-                    <TextBlock Text="{Binding L.DownloadsTitle}" Style="{StaticResource SectionTitleText}" />
-                    <TextBlock Margin="0,3,0,14" Style="{StaticResource SectionSubtitleText}" Text="{Binding L.DownloadsSub}" />
+                    <DockPanel Margin="0,0,0,14">
+                        <Image DockPanel.Dock="Right" Source="pack://application:,,,/XIcolab.Desktop;component/Assets/Techo/paper_boat.png"
+                               Width="82" Margin="12,-14,0,-8" VerticalAlignment="Top"
+                               Style="{StaticResource TechoStickerImageStyle}"
+                               Visibility="{Binding IsAutumnTecho, Converter={StaticResource BoolToVis}}" />
+                        <StackPanel>
+                            <TextBlock Text="{Binding L.DownloadsTitle}" Style="{StaticResource SectionTitleText}" />
+                            <TextBlock Margin="0,3,0,0" Style="{StaticResource SectionSubtitleText}" Text="{Binding L.DownloadsSub}" />
+                        </StackPanel>
+                    </DockPanel>
 
                     <!-- 1-Paste Smart URL Input -->
                     <TextBlock Text="{Binding L.PasteLinkLabel}" Style="{StaticResource FieldLabelText}" />

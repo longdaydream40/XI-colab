@@ -75,7 +75,7 @@ public partial class MainWindow : Window
             return;
         }
         bool compact = ActualWidth > 0 && ActualWidth < 1100;
-        SidebarColumn.Width = new GridLength(compact ? 196 : 256);
+        SidebarColumn.Width = new GridLength(compact ? 210 : 264);
     }
 
     private async void TopRefresh_Click(object sender, RoutedEventArgs e)

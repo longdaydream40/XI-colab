@@ -62,9 +62,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -245,7 +248,8 @@ private fun SessionSwitcherBar(ui: ComfyUiState, vm: ComfyViewModel) {
     val pal = LocalGlassPalette.current
     val en = ui.language.isEn
     val activeId = ui.activeSession.id
-    Column(modifier = Modifier.fillMaxWidth().background(pal.bgTop)) {
+    val barBg = if (pal.isTecho) pal.bgTop.copy(alpha = 0.86f) else pal.bgTop
+    Column(modifier = Modifier.fillMaxWidth().background(barBg)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -338,13 +342,36 @@ private fun DestinationHost(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: 
 @Composable
 private fun GlassNavigationSidebar(ui: ComfyUiState, vm: ComfyViewModel, expanded: Boolean) {
     val pal = LocalGlassPalette.current
+    val isTecho = pal.isTecho
+    val railShape = RoundedCornerShape(if (isTecho) 22.dp else 0.dp)
+    val railContainerMod = if (isTecho) {
+        Modifier
+            .padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 4.dp)
+            .width(if (expanded) 236.dp else 68.dp)
+            .fillMaxHeight()
+            .shadow(10.dp, railShape, ambientColor = pal.glassShadow, spotColor = pal.glassShadow)
+            .clip(railShape)
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        Color(0xD8FFFDF9),
+                        Color(0xC8F9F4EB),
+                        Color(0xCEE6F1F8)
+                    )
+                )
+            )
+            .border(1.dp, Color(0xECFFFDF8), railShape)
+            .padding(vertical = 16.dp, horizontal = if (expanded) 12.dp else 8.dp)
+    } else {
+        Modifier
+            .width(if (expanded) 228.dp else 64.dp)
+            .fillMaxHeight()
+            .background(pal.glassRailBg)
+            .padding(vertical = 14.dp, horizontal = if (expanded) 10.dp else 8.dp)
+    }
     Row(modifier = Modifier.fillMaxHeight()) {
         Column(
-            modifier = Modifier
-                .width(if (expanded) 228.dp else 64.dp)
-                .fillMaxHeight()
-                .background(pal.glassRailBg)
-                .padding(vertical = 14.dp, horizontal = if (expanded) 10.dp else 8.dp),
+            modifier = railContainerMod,
             horizontalAlignment = if (expanded) Alignment.Start else Alignment.CenterHorizontally
         ) {
             Row(
@@ -357,12 +384,23 @@ private fun GlassNavigationSidebar(ui: ComfyUiState, vm: ComfyViewModel, expande
                 BrandAvatar()
                 if (expanded) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "XIcolab",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = pal.textPrimary,
-                            maxLines = 1
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text(
+                                text = "XIcolab",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontFamily = if (isTecho) FontFamily.Serif else FontFamily.Default,
+                                fontWeight = FontWeight.Bold,
+                                color = pal.textPrimary,
+                                maxLines = 1
+                            )
+                            if (isTecho) {
+                                Image(
+                                    painter = painterResource(R.drawable.techo_maple_leaf),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
                         Text(
                             text = t("云端 ComfyUI 控制台", "Cloud ComfyUI Studio"),
                             style = MaterialTheme.typography.labelSmall,
@@ -390,13 +428,13 @@ private fun GlassNavigationSidebar(ui: ComfyUiState, vm: ComfyViewModel, expande
 
             Spacer(Modifier.height(16.dp))
 
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (isTecho) 4.dp else 2.dp)) {
                 AppDestination.entries.forEach { dest ->
                     val selected = ui.destination == dest
-                    val itemShape = RoundedCornerShape(pal.controlRadius)
+                    val itemShape = RoundedCornerShape(if (isTecho) 999.dp else pal.controlRadius)
                     val bg = if (selected) pal.surfaceSelected else Color.Transparent
-                    val iconTint = if (selected) pal.textPrimary else pal.textMuted
-                    val labelColor = if (selected) pal.textPrimary else pal.textSecondary
+                    val iconTint = if (selected) (if (isTecho) Color(0xFF3E6B8E) else pal.textPrimary) else pal.textMuted
+                    val labelColor = if (selected) (if (isTecho) Color(0xFF2C475D) else pal.textPrimary) else pal.textSecondary
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -404,7 +442,7 @@ private fun GlassNavigationSidebar(ui: ComfyUiState, vm: ComfyViewModel, expande
                             .background(bg)
                             .clickable { vm.selectDestination(dest) }
                     ) {
-                        if (selected) {
+                        if (selected && !isTecho) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.CenterStart)
@@ -488,12 +526,14 @@ private fun GlassNavigationSidebar(ui: ComfyUiState, vm: ComfyViewModel, expande
                 )
             }
         }
-        Box(
-            modifier = Modifier
-                .fillMaxHeight()
-                .width(1.dp)
-                .background(pal.glassBorderTop)
-        )
+        if (!isTecho) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(1.dp)
+                    .background(pal.glassBorderTop)
+            )
+        }
     }
 }
 
@@ -502,7 +542,8 @@ private fun DesktopLikeTopStatusBar(ui: ComfyUiState, vm: ComfyViewModel, showCo
     val pal = LocalGlassPalette.current
     val en = ui.language.isEn
     val session = ui.activeSession
-    Column(modifier = Modifier.fillMaxWidth().background(pal.bgTop)) {
+    val topBg = if (pal.isTecho) pal.bgTop.copy(alpha = 0.88f) else pal.bgTop
+    Column(modifier = Modifier.fillMaxWidth().background(topBg)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -578,7 +619,8 @@ private fun CompactTopHeader(ui: ComfyUiState, vm: ComfyViewModel) {
         ui.isConnected -> pal.success
         else -> pal.textMuted
     }
-    Column(modifier = Modifier.fillMaxWidth().background(pal.bgTop)) {
+    val headerBg = if (pal.isTecho) pal.bgTop.copy(alpha = 0.88f) else pal.bgTop
+    Column(modifier = Modifier.fillMaxWidth().background(headerBg)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -648,6 +690,77 @@ private fun FloatingGlassBottomBar(
     onSelect: (AppDestination) -> Unit
 ) {
     val pal = LocalGlassPalette.current
+    if (pal.isTecho) {
+        val dockShape = RoundedCornerShape(20.dp)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(58.dp)
+                    .shadow(10.dp, dockShape, ambientColor = pal.glassShadow, spotColor = pal.glassShadow)
+                    .clip(dockShape)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color(0xE0FFFDF9), Color(0xD4EDF5FA))
+                        )
+                    )
+                    .border(1.dp, Color(0xECFFFDF8), dockShape)
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AppDestination.entries.forEach { dest ->
+                    val selected = current == dest
+                    val fg = if (selected) Color(0xFF2C475D) else pal.textMuted
+                    val pillBg = if (selected) Color(0xC6C4DEF0) else Color.Transparent
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(pillBg)
+                            .clickable { onSelect(dest) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Box {
+                            Icon(
+                                imageVector = destinationIcon(dest),
+                                contentDescription = dest.shortTitle(ui.language),
+                                tint = fg,
+                                modifier = Modifier.size(19.dp)
+                            )
+                            if (dest == AppDestination.WORKBENCH && workbenchReady) {
+                                StatusDot(
+                                    color = pal.success,
+                                    size = 6.dp,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 5.dp, y = (-2).dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = dest.shortTitle(ui.language),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            color = fg,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()

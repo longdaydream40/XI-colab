@@ -14,12 +14,13 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 enum class AppThemeMode(val wireKey: String) {
+    AUTUMN_TECHO("autumn_techo"),
     OBSIDIAN_LUXE("obsidian_luxe"),
     PEACH_SOUFFLE("peach_souffle");
 
     companion object {
         fun fromWireKey(raw: String?): AppThemeMode =
-            entries.firstOrNull { it.wireKey == raw } ?: OBSIDIAN_LUXE
+            entries.firstOrNull { it.wireKey == raw } ?: AUTUMN_TECHO
     }
 }
 

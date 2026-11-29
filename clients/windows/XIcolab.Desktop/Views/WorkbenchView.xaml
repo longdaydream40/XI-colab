@@ -19,6 +19,10 @@
                 Style="{StaticResource GlassElevatedCardStyle}"
                 Visibility="{Binding IsWorkbenchReady, Converter={StaticResource InvBoolToVis}}">
             <StackPanel HorizontalAlignment="Center">
+                <Image Source="pack://application:,,,/XIcolab.Desktop;component/Assets/Techo/kitten_nap.png"
+                       Width="156" Margin="0,0,0,10" HorizontalAlignment="Center"
+                       Style="{StaticResource TechoStickerImageStyle}"
+                       Visibility="{Binding IsAutumnTecho, Converter={StaticResource BoolToVis}}" />
                 <TextBlock Text="{Binding L.CanvasNotReady}" Style="{StaticResource SectionTitleText}" HorizontalAlignment="Center" />
                 <TextBlock Margin="0,10,0,18" TextAlignment="Center" Style="{StaticResource SectionSubtitleText}"
                            Text="{Binding L.CanvasNotReadySub}" />

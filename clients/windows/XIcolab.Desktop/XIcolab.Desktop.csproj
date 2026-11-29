@@ -22,6 +22,7 @@
     <ProjectReference Include="..\XIcolab.Client\XIcolab.Client.csproj" />
     <Resource Include="../../../assets/brand/xicolab.ico" Link="Assets/XIcolab.ico" />
     <Resource Include="../../../assets/brand/xicolab_icon.png" Link="Assets/XIcolab.png" />
+    <Resource Include="../../../assets/techo/*.png" Link="Assets/Techo/%(Filename)%(Extension)" />
     <EmbeddedResource Include="../../../comfy_backend/worker.py" LogicalName="XIcolab.Worker.worker.py" />
     <EmbeddedResource Include="../../../comfy_backend/transfer.py" LogicalName="XIcolab.Worker.transfer.py" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2903.40" />

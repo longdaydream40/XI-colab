@@ -70,8 +70,8 @@
 ### 三端体验与运维能力
 - **无服务器「本机直连」双模式（Windows EXE & Android APK）**：没有 Linux 服务器也能开箱即用！Windows 桌面端与 Android 客户端均内置原生控制引擎，可在设置页一键切换 **本机直连（免服务器）** 或 **远程控制端** 模式：本机直接完成 Google Drive / Colab 两步授权、开卡、模型下载、插件部署与 ComfyUI 全屏画布，无需在电脑或手机上安装 Python（Android 端自动启用前台保活服务维持心跳与每小时网盘令牌续签；Windows 端回环服务同时可直接供本机 AI Agent / Skills 调用）。
 - **代码化 / AI Agent 热重载调优 ComfyUI**：支持通过 `/v1/comfy/*` 接口对运行中的云端 ComfyUI 进行不释放 GPU 的秒级热重启、拉取实时日志、热同步自定义节点代码与配置、`constraints.txt` 保护下的运行时 `pip` 安装，以及 ComfyUI HTTP API 代理；开启 `--dev-mode` 后还可按需热同步核心源码，并在源码根预留 [`skills/`](skills/README.md) 目录供用户自由扩展 Agent Skills。
-- **三端统一界面 & 真全屏画布**：Web 网页端与 Android 端已升级为极简高对比 **Quiet Precision（深色 · 石墨 / 浅色 · 纸白）** 界面（Windows 桌面端视觉统一同步跟进中）；三端均支持原生真全屏 ComfyUI 画布（Windows 无边框全屏 `F11` / `Esc` + WebView2、Android 沉浸式隐藏系统栏全屏、Web Fullscreen API）。
-- **双主题 & 中英文即时切换**：内置深浅双主题与 **简体中文 / English** 双语界面，设置页即时切换无需重启；Web 端支持 `⌘K / Ctrl+K` 命令面板。
+- **三端统一手帐视觉 & 真全屏画布**：Web 网页端、Windows 桌面端与 Android 客户端全面同步新增默认 **秋池手帐（Autumn Pond Techo）** 设计——以温暖和纸点阵底面、悬浮毛玻璃侧栏/底栏、和纸胶带、邮票与 11 枚日系水彩模切小贴纸（小猫、锦鲤池塘、红叶银杏、石灯笼、抹茶茶碗、折纸船、风铃等）及轻柔飘叶动效构建治愈感，同时完整保留 **深色 · 石墨** 与 **浅色 · 纸白** 两套极简主题一键切回；三端均支持原生真全屏 ComfyUI 画布（Windows 无边框全屏 `F11` / `Esc` + WebView2、Android 沉浸式隐藏系统栏全屏、Web Fullscreen API）。
+- **三主题 & 中英文即时切换**：内置 **秋池手帐 / 深色 / 浅色** 三套外观主题与 **简体中文 / English** 双语界面，设置页与侧栏即时切换无需重启；Web 端支持 `⌘K / Ctrl+K` 命令面板。
 - **事件日志与反馈归档**：实时展示实例状态流转、503 重试、下载进度与释放确认记录；支持点击查看原始 JSON 日志、本机一键清理视图，以及提交问题反馈（控制端自动脱敏所有令牌与密钥后异步归档至 Google Drive `logs` 目录）。
 
 ---
@@ -81,22 +81,32 @@
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/screenshots/web-dark-dashboard.png" alt="深色多卡控制台" />
-      <p align="center"><sub>深色主题 · 多卡并行切换（L4 运行中 + CPU 下载中）</sub></p>
+      <img src="docs/screenshots/web-techo-dashboard.png" alt="秋池手帐多卡控制台" />
+      <p align="center"><sub>秋池手帐（默认主题）· 悬浮毛玻璃侧栏 + 模切水彩贴纸拼贴</sub></p>
     </td>
     <td width="50%">
-      <img src="docs/screenshots/web-light-downloads.png" alt="浅色一键模型下载" />
-      <p align="center"><sub>浅色主题 · 一键粘贴智能识别 & 实时下载进度</sub></p>
+      <img src="docs/screenshots/web-techo-en.png" alt="秋池手帐英文界面" />
+      <p align="center"><sub>秋池手帐 · 完整英文界面与即时中英文切换</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/screenshots/web-dark-en.png" alt="英文界面模式" />
-      <p align="center"><sub>完整英文界面 · 设置页即时中英文切换</sub></p>
+      <img src="docs/screenshots/web-dark-dashboard.png" alt="深色多卡控制台" />
+      <p align="center"><sub>深色 · 石墨主题 · 多卡并行切换（L4 运行中 + CPU 下载中）</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/web-light-downloads.png" alt="浅色一键模型下载" />
+      <p align="center"><sub>浅色 · 纸白主题 · 一键粘贴智能识别 &amp; 实时下载进度</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/web-techo-mobile.png" width="260" alt="秋池手帐移动端视图" />
+      <p align="center"><sub>秋池手帐 · 移动端悬浮毛玻璃底栏自适应视图</sub></p>
     </td>
     <td width="50%" align="center">
       <img src="docs/screenshots/web-mobile-dark.png" width="260" alt="移动端响应式界面" />
-      <p align="center"><sub>移动端响应式 · 底部导航栏与全功能面板</sub></p>
+      <p align="center"><sub>深色 · 石墨主题 · 移动端响应式与全功能面板</sub></p>
     </td>
   </tr>
 </table>

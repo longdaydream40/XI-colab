@@ -299,10 +299,14 @@
       // Core shell & views (original keys preserved 1:1)
       balanceShort: "算力余额",
       latencyShort: "延迟",
+      themeTecho: "秋池",
       themeDark: "深色",
       themeLight: "浅色",
+      themeTechoSub: "秋池 · 手帐",
       themeDarkSub: "深色 · 石墨",
       themeLightSub: "浅色 · 纸白",
+      techoWelcomeTitle: "欢迎回到秋池工作台 · XIcolab",
+      techoWelcomeSub: "云端 ComfyUI 创作手帐 — 随时随地，从容开卡。",
       refresh: "刷新",
       reconnect: "重连",
       newInstance: "+ 新建实例",
@@ -415,7 +419,7 @@
       languageTitle: "界面语言 / Language",
       languageSub: "切换中文或英文界面",
       themeTitle: "外观主题",
-      themeSub: "深色或浅色主题",
+      themeSub: "秋池手帐、深色或浅色",
       connectionTitle: "控制端连接",
       connectionSub: "控制端地址与配对令牌",
       serverUrlLabel: "服务地址",
@@ -651,10 +655,14 @@
       // Core shell & views (original keys preserved 1:1)
       balanceShort: "Balance",
       latencyShort: "Latency",
+      themeTecho: "Techo",
       themeDark: "Dark",
       themeLight: "Light",
+      themeTechoSub: "Autumn · Techo",
       themeDarkSub: "Dark · Graphite",
       themeLightSub: "Light · Paper",
+      techoWelcomeTitle: "Welcome to XIcolab",
+      techoWelcomeSub: "Cloud ComfyUI Studio — calm, crafted, ready anywhere.",
       refresh: "Refresh",
       reconnect: "Reconnect",
       newInstance: "+ New Instance",
@@ -767,7 +775,7 @@
       languageTitle: "Language / 界面语言",
       languageSub: "Switch between Chinese and English",
       themeTitle: "Appearance",
-      themeSub: "Dark or light theme",
+      themeSub: "Autumn Techo, Dark or Light",
       connectionTitle: "Controller Connection",
       connectionSub: "Controller address and pairing token",
       serverUrlLabel: "Server Address",
@@ -806,9 +814,14 @@
     return DEFAULT_SERVER_ORIGIN;
   }
 
+  const VALID_THEMES = new Set(["autumn-techo", "obsidian-luxe", "peach-souffle"]);
+  function resolveTheme(raw) {
+    return VALID_THEMES.has(raw) ? raw : "autumn-techo";
+  }
+
   const state = {
     lang: localStorage.getItem("xicolab_lang") === "en" ? "en" : "zh",
-    theme: localStorage.getItem("xicolab_theme") === "peach-souffle" ? "peach-souffle" : "obsidian-luxe",
+    theme: resolveTheme(localStorage.getItem("xicolab_theme")),
     section: "dashboard",
     serverOrigin: localStorage.getItem("xicolab_server_origin") || defaultOrigin(),
     token: sessionStorage.getItem("xicolab_pairing_token") || "",
@@ -1850,7 +1863,7 @@
   // ==================== Theme, Language, Navigation & Session Selection ====================
 
   function applyTheme(theme) {
-    state.theme = theme === "peach-souffle" ? "peach-souffle" : "obsidian-luxe";
+    state.theme = resolveTheme(theme);
     document.documentElement.dataset.theme = state.theme;
     localStorage.setItem("xicolab_theme", state.theme);
     document.querySelectorAll("[data-theme-set]").forEach((btn) => {
@@ -6589,20 +6602,29 @@
       });
     }
 
-    const nextTheme = state.theme === "obsidian-luxe" ? "peach-souffle" : "obsidian-luxe";
+    const themeOrder = ["autumn-techo", "obsidian-luxe", "peach-souffle"];
+    const nextTheme = themeOrder[(themeOrder.indexOf(state.theme) + 1) % themeOrder.length];
+    const nextThemeTitle = nextTheme === "autumn-techo"
+      ? tr("切换到秋池手帐主题", "Switch to Autumn Techo Theme")
+      : nextTheme === "peach-souffle"
+        ? tr("切换到浅色主题", "Switch to Light Theme")
+        : tr("切换到深色主题", "Switch to Dark Theme");
+    const nextThemeToast = nextTheme === "autumn-techo"
+      ? tr("已切换为秋池手帐主题", "Switched to Autumn Techo theme.")
+      : nextTheme === "peach-souffle"
+        ? tr("已切换为浅色主题", "Switched to Light theme.")
+        : tr("已切换为深色主题", "Switched to Dark theme.");
     items.push({
       id: "act-toggle-theme",
       group: tr("偏好设置", "Preferences"),
-      title: nextTheme === "peach-souffle"
-        ? tr("切换到浅色主题", "Switch to Light Theme")
-        : tr("切换到深色主题", "Switch to Dark Theme"),
-      subtitle: tr("深色 · 石墨 / 浅色 · 纸白", "Dark · Graphite / Light · Paper"),
+      title: nextThemeTitle,
+      subtitle: tr("秋池 · 手帐 / 深色 · 石墨 / 浅色 · 纸白", "Autumn · Techo / Dark · Graphite / Light · Paper"),
       shortcut: "",
-      keywords: "theme dark light graphite paper appearance 主题 深色 浅色",
+      keywords: "theme autumn techo pond dark light graphite paper appearance 主题 秋池 手帐 深色 浅色",
       icon: "sparkles",
       run: () => {
         applyTheme(nextTheme);
-        showToast(nextTheme === "peach-souffle" ? tr("已切换为浅色主题", "Switched to Light theme.") : tr("已切换为深色主题", "Switched to Dark theme."), "info");
+        showToast(nextThemeToast, "info");
       },
     });
 

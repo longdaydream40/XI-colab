@@ -6,7 +6,7 @@
     <Application.Resources>
         <ResourceDictionary>
             <ResourceDictionary.MergedDictionaries>
-                <ResourceDictionary Source="Themes/ThemeObsidianLuxe.xaml" />
+                <ResourceDictionary Source="Themes/ThemeAutumnTecho.xaml" />
                 <ResourceDictionary Source="Themes/GlassStyles.xaml" />
             </ResourceDictionary.MergedDictionaries>
             <conv:BoolToVisibilityConverter x:Key="BoolToVis" />

@@ -9,6 +9,7 @@ namespace Xi.XIcolab.Desktop.Security;
 
 public enum AppThemeMode
 {
+    AutumnTecho,
     ObsidianLuxe,
     PeachSouffle
 }
@@ -66,7 +67,7 @@ public sealed class DpapiTokenStore
     private sealed class PersistedConfig
     {
         public string ServerUrl { get; set; } = ServerOriginValidator.DefaultServerUrl;
-        public string Theme { get; set; } = nameof(AppThemeMode.ObsidianLuxe);
+        public string Theme { get; set; } = nameof(AppThemeMode.AutumnTecho);
         public string Language { get; set; } = nameof(AppLanguage.Zh);
         public string ConnectionMode { get; set; } = nameof(AppConnectionMode.RemoteServer);
         public bool LocalDevMode { get; set; }
@@ -102,7 +103,7 @@ public sealed class DpapiTokenStore
         var cfg = ReadConfig();
         return Enum.TryParse<AppThemeMode>(cfg.Theme, ignoreCase: true, out var mode)
             ? mode
-            : AppThemeMode.ObsidianLuxe;
+            : AppThemeMode.AutumnTecho;
     }
 
     public void SaveThemeMode(AppThemeMode mode)

@@ -22,20 +22,85 @@
             <Rectangle Fill="{DynamicResource OrbTertiaryBrush}" />
         </Grid>
 
+        <!-- Gentle Drifting Autumn Leaves (Autumn Techo theme only, zero pointer interference) -->
+        <Grid IsHitTestVisible="False" ClipToBounds="True"
+              Visibility="{Binding IsAutumnTecho, Converter={StaticResource BoolToVis}}">
+            <Image Source="pack://application:,,,/XIcolab.Desktop;component/Assets/Techo/maple_leaf.png"
+                   Width="28" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="210,-48,0,0" Opacity="0.34"
+                   RenderOptions.BitmapScalingMode="HighQuality" RenderTransformOrigin="0.5,0.5">
+                <Image.RenderTransform>
+                    <TransformGroup>
+                        <RotateTransform x:Name="Leaf1Rot" Angle="0" />
+                        <TranslateTransform x:Name="Leaf1Pos" X="0" Y="0" />
+                    </TransformGroup>
+                </Image.RenderTransform>
+                <Image.Triggers>
+                    <EventTrigger RoutedEvent="FrameworkElement.Loaded">
+                        <BeginStoryboard>
+                            <Storyboard RepeatBehavior="Forever">
+                                <DoubleAnimation Storyboard.TargetName="Leaf1Pos" Storyboard.TargetProperty="Y" From="0" To="960" Duration="0:0:26" />
+                                <DoubleAnimation Storyboard.TargetName="Leaf1Pos" Storyboard.TargetProperty="X" From="0" To="26" Duration="0:0:6.5" AutoReverse="True" RepeatBehavior="Forever" />
+                                <DoubleAnimation Storyboard.TargetName="Leaf1Rot" Storyboard.TargetProperty="Angle" From="0" To="300" Duration="0:0:26" />
+                            </Storyboard>
+                        </BeginStoryboard>
+                    </EventTrigger>
+                </Image.Triggers>
+            </Image>
+            <Image Source="pack://application:,,,/XIcolab.Desktop;component/Assets/Techo/ginkgo_leaf.png"
+                   Width="25" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-48,54,0" Opacity="0.32"
+                   RenderOptions.BitmapScalingMode="HighQuality" RenderTransformOrigin="0.5,0.5">
+                <Image.RenderTransform>
+                    <TransformGroup>
+                        <RotateTransform x:Name="Leaf2Rot" Angle="15" />
+                        <TranslateTransform x:Name="Leaf2Pos" X="0" Y="0" />
+                    </TransformGroup>
+                </Image.RenderTransform>
+                <Image.Triggers>
+                    <EventTrigger RoutedEvent="FrameworkElement.Loaded">
+                        <BeginStoryboard>
+                            <Storyboard RepeatBehavior="Forever" BeginTime="0:0:5">
+                                <DoubleAnimation Storyboard.TargetName="Leaf2Pos" Storyboard.TargetProperty="Y" From="0" To="980" Duration="0:0:31" />
+                                <DoubleAnimation Storyboard.TargetName="Leaf2Pos" Storyboard.TargetProperty="X" From="0" To="-24" Duration="0:0:7.5" AutoReverse="True" RepeatBehavior="Forever" />
+                                <DoubleAnimation Storyboard.TargetName="Leaf2Rot" Storyboard.TargetProperty="Angle" From="15" To="-260" Duration="0:0:31" />
+                            </Storyboard>
+                        </BeginStoryboard>
+                    </EventTrigger>
+                </Image.Triggers>
+            </Image>
+        </Grid>
+
         <Grid>
             <Grid.ColumnDefinitions>
-                <ColumnDefinition x:Name="SidebarColumn" Width="256" />
+                <ColumnDefinition x:Name="SidebarColumn" Width="264" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
 
-            <!-- Frosted Glass Navigation Sidebar -->
+            <!-- Soft Frosted Backdrop Wash directly behind the Floating Sidebar (Autumn Techo) -->
+            <Border Grid.Column="0" Margin="12,12,0,12" CornerRadius="24" IsHitTestVisible="False"
+                    Visibility="{Binding IsAutumnTecho, Converter={StaticResource BoolToVis}}">
+                <Border.Background>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="0.3,1">
+                        <GradientStop Color="#448EC2E2" Offset="0" />
+                        <GradientStop Color="#1CF6F1E7" Offset="0.48" />
+                        <GradientStop Color="#5288BCDD" Offset="1" />
+                    </LinearGradientBrush>
+                </Border.Background>
+                <Border.Effect>
+                    <BlurEffect Radius="24" />
+                </Border.Effect>
+            </Border>
+
+            <!-- Floating Frosted-Glass Navigation Sidebar -->
             <Border x:Name="SidebarBorder" Grid.Column="0" Margin="14,14,0,14"
                     Background="{DynamicResource GlassSidebarBrush}"
                     BorderBrush="{DynamicResource GlassBorderBrush}"
                     BorderThickness="1"
-                    CornerRadius="{DynamicResource CardCornerRadius}"
+                    CornerRadius="22"
                     Padding="14,18"
                     Visibility="{Binding ShouldHideChrome, Converter={StaticResource InvBoolToVis}}">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="28" ShadowDepth="6" Direction="270" Opacity="0.14" Color="#2A221C" />
+                </Border.Effect>
                 <DockPanel>
                     <StackPanel DockPanel.Dock="Top" Margin="4,0,4,18">
                         <DockPanel>
@@ -43,7 +108,13 @@
                                 <Image Source="Assets/XIcolab.png" Stretch="Uniform" AutomationProperties.Name="XIcolab" />
                             </Border>
                             <StackPanel Margin="11,0,0,0" VerticalAlignment="Center">
-                                <TextBlock Text="XIcolab" FontSize="17" FontWeight="Bold" />
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="XIcolab" FontSize="17" FontWeight="Bold" />
+                                    <Image Source="pack://application:,,,/XIcolab.Desktop;component/Assets/Techo/maple_leaf.png"
+                                           Width="18" Height="18" Margin="6,0,0,0" VerticalAlignment="Center"
+                                           RenderOptions.BitmapScalingMode="HighQuality"
+                                           Visibility="{Binding IsAutumnTecho, Converter={StaticResource BoolToVis}}" />
+                                </StackPanel>
                                 <TextBlock Text="{Binding L.BrandSub}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" />
                             </StackPanel>
                         </DockPanel>
@@ -56,11 +127,13 @@
                                 <TextBlock Margin="0,2,0,0" Text="{Binding ControlRttDisplay}" FontSize="11.5" Foreground="{DynamicResource TextMutedBrush}" />
                             </StackPanel>
                         </Border>
-                        <UniformGrid Columns="2">
-                            <RadioButton Content="{Binding L.ThemeDark}" GroupName="SidebarTheme" IsChecked="{Binding IsLuxeTheme}" Margin="0,0,4,0"
-                                         HorizontalContentAlignment="Center" Padding="6,8" FontSize="12" Style="{StaticResource GlassNavButtonStyle}" />
-                            <RadioButton Content="{Binding L.ThemeLight}" GroupName="SidebarTheme" IsChecked="{Binding IsCuteTheme}" Margin="4,0,0,0"
-                                         HorizontalContentAlignment="Center" Padding="6,8" FontSize="12" Style="{StaticResource GlassNavButtonStyle}" />
+                        <UniformGrid Columns="3">
+                            <RadioButton Content="{Binding L.ThemeTecho}" GroupName="SidebarTheme" IsChecked="{Binding IsAutumnTecho}" Margin="0,0,3,0"
+                                         HorizontalContentAlignment="Center" Padding="4,8" FontSize="11.5" Style="{StaticResource GlassNavButtonStyle}" />
+                            <RadioButton Content="{Binding L.ThemeDark}" GroupName="SidebarTheme" IsChecked="{Binding IsLuxeTheme}" Margin="2,0,2,0"
+                                         HorizontalContentAlignment="Center" Padding="4,8" FontSize="11.5" Style="{StaticResource GlassNavButtonStyle}" />
+                            <RadioButton Content="{Binding L.ThemeLight}" GroupName="SidebarTheme" IsChecked="{Binding IsCuteTheme}" Margin="3,0,0,0"
+                                         HorizontalContentAlignment="Center" Padding="4,8" FontSize="11.5" Style="{StaticResource GlassNavButtonStyle}" />
                         </UniformGrid>
                     </StackPanel>
 

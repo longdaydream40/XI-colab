@@ -65,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import app.xicolab.studio.R
 import app.xicolab.studio.model.HumanLabels
 import app.xicolab.studio.model.SessionPhase
 import app.xicolab.studio.model.WorkbenchAuthGuard
@@ -75,6 +76,7 @@ import app.xicolab.studio.ui.theme.GlassCard
 import app.xicolab.studio.ui.theme.GlassPrimaryButton
 import app.xicolab.studio.ui.theme.GlassSecondaryButton
 import app.xicolab.studio.ui.theme.LocalGlassPalette
+import app.xicolab.studio.ui.theme.TechoSticker
 import app.xicolab.studio.viewmodel.AppDestination
 import app.xicolab.studio.viewmodel.ComfyUiState
 import app.xicolab.studio.viewmodel.ComfyViewModel
@@ -106,7 +108,11 @@ fun WorkbenchScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean)
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.Rounded.Brush, contentDescription = null, tint = pal.textMuted, modifier = Modifier.size(34.dp))
+                    if (pal.isTecho) {
+                        TechoSticker(drawableRes = R.drawable.techo_kitten_nap, width = 148.dp)
+                    } else {
+                        Icon(Icons.Rounded.Brush, contentDescription = null, tint = pal.textMuted, modifier = Modifier.size(34.dp))
+                    }
                     Text(t("画布尚未就绪", "Canvas Not Ready"), style = MaterialTheme.typography.titleLarge, color = pal.textPrimary)
                     Text(
                         text = if (session.isCpuDownloadOnly) {

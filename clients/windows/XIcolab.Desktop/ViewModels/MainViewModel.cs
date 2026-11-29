@@ -199,6 +199,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             {
                 _tokenStore.SaveThemeMode(value);
                 ThemeManager.Apply(value, _hostWindow);
+                OnPropertyChanged(nameof(IsAutumnTecho));
                 OnPropertyChanged(nameof(IsLuxeTheme));
                 OnPropertyChanged(nameof(IsCuteTheme));
                 OnPropertyChanged(nameof(ThemeSubtitle));
@@ -206,9 +207,15 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
     }
 
+    public bool IsAutumnTecho { get => ThemeMode == AppThemeMode.AutumnTecho; set { if (value) ThemeMode = AppThemeMode.AutumnTecho; } }
     public bool IsLuxeTheme { get => ThemeMode == AppThemeMode.ObsidianLuxe; set { if (value) ThemeMode = AppThemeMode.ObsidianLuxe; } }
     public bool IsCuteTheme { get => ThemeMode == AppThemeMode.PeachSouffle; set { if (value) ThemeMode = AppThemeMode.PeachSouffle; } }
-    public string ThemeSubtitle => ThemeMode == AppThemeMode.ObsidianLuxe ? L.ThemeDark : L.ThemeLight;
+    public string ThemeSubtitle => ThemeMode switch
+    {
+        AppThemeMode.ObsidianLuxe => L.ThemeDark,
+        AppThemeMode.PeachSouffle => L.ThemeLight,
+        _ => L.ThemeTecho
+    };
 
     private bool _workbenchFullscreen;
     public bool WorkbenchFullscreen

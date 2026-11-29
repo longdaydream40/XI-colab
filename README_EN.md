@@ -70,8 +70,8 @@
 ### Cross-Platform Experience & Operations
 - **Serverless "Local Direct Mode" in Windows EXE & Android APK**: No Linux server required! Both the Windows Desktop app and the Android app ship an embedded native controller engine with an instant **Local Direct (Serverless) vs Remote Server** mode switcher in Settings. Authorize Google Drive & Colab, allocate GPUs, download models, deploy plugins, and open the ComfyUI canvas directly from your PC or phone with zero Python installed (Android automatically runs a foreground keepalive service for WebSocket heartbeats & hourly Drive token renewals; Windows exposes the loopback `/v1/*` API on `127.0.0.1` for local AI Agents & Skills).
 - **Live ComfyUI Hot-Reload API for AI Agents & Code**: Use `/v1/comfy/*` endpoints to hot-restart ComfyUI without releasing the GPU, read real-time logs, sync custom node code/configs safely, install constraint-pinned runtime `pip` packages, and proxy ComfyUI HTTP APIs; optional `--dev-mode` unlocks core source syncing. A reserved [`skills/`](skills/README.md) directory is ready for user-defined Agent Skills.
-- **Cohesive Cross-Platform UI & True Fullscreen Canvas**: Web Console and Android App feature the monochrome **Quiet Precision (Dark · Graphite / Light · Paper)** design system (Windows Desktop visual refresh planned next); all three clients provide native fullscreen ComfyUI canvases (Windows borderless `F11` / `Esc` + WebView2, Android immersive fullscreen, Web Fullscreen API).
-- **Dual Themes & Live Bilingual Switching**: Instant toggle between Dark and Light themes plus live **English / 简体中文** switching without restarting; Web Console includes a `⌘K / Ctrl+K` Command Palette.
+- **Cohesive Cross-Platform Techo UI & True Fullscreen Canvas**: Web Console, Windows Desktop, and Android App all share the new default **Autumn Pond Techo** stationery aesthetic — warm dot-grid washi paper, floating frosted-glass sidebar/dock, translucent washi tapes, postage stamps, 11 cohesive die-cut Japanese watercolor stickers (kittens, koi pond, maple & ginkgo leaves, stone lantern, ceramic teacup, origami boat, wind chime), and subtle drifting leaves — while keeping the monochrome **Dark · Graphite** and **Light · Paper** themes one click away. All three clients provide native fullscreen ComfyUI canvases (Windows borderless `F11` / `Esc` + WebView2, Android immersive fullscreen, Web Fullscreen API).
+- **3 Themes & Live Bilingual Switching**: Instant toggle across **Autumn Techo / Dark / Light** plus live **English / 简体中文** switching without restarting; Web Console includes a `⌘K / Ctrl+K` Command Palette.
 - **Event Timeline & Redacted Feedback Archiving**: Inspect raw JSON event details, clear local log views, and submit feedback archived asynchronously to your Google Drive `logs` folder with all secrets and tokens automatically redacted.
 
 ---
@@ -81,22 +81,32 @@
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/screenshots/web-dark-en.png" alt="Dark Mode English Console" />
-      <p align="center"><sub>Dark Theme · English Mode & Multi-Card Switcher (L4 + CPU)</sub></p>
+      <img src="docs/screenshots/web-techo-en.png" alt="Autumn Techo English Console" />
+      <p align="center"><sub>Autumn Pond Techo (Default) · Floating Frosted-Glass Sidebar &amp; Die-Cut Stickers</sub></p>
     </td>
     <td width="50%">
-      <img src="docs/screenshots/web-light-downloads.png" alt="Light Mode 1-Paste Downloads" />
-      <p align="center"><sub>Light Theme · 1-Paste Smart Detection & Live Progress</sub></p>
+      <img src="docs/screenshots/web-techo-dashboard.png" alt="Autumn Techo Chinese Console" />
+      <p align="center"><sub>Autumn Pond Techo · Bilingual Chinese Mode &amp; Multi-Instance Switcher</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%">
       <img src="docs/screenshots/web-dark-dashboard.png" alt="Dark Mode Multi-Card Dashboard" />
-      <p align="center"><sub>Dark Theme · Multi-Instance Dashboard & GPU/CPU Launcher</sub></p>
+      <p align="center"><sub>Dark · Graphite Theme · Multi-Instance Dashboard &amp; GPU/CPU Launcher</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/web-light-downloads.png" alt="Light Mode 1-Paste Downloads" />
+      <p align="center"><sub>Light · Paper Theme · 1-Paste Smart Detection &amp; Live Progress</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/screenshots/web-techo-mobile.png" width="260" alt="Autumn Techo Mobile Layout" />
+      <p align="center"><sub>Autumn Pond Techo · Responsive Mobile View with Floating Frosted Dock</sub></p>
     </td>
     <td width="50%" align="center">
       <img src="docs/screenshots/web-mobile-dark.png" width="260" alt="Mobile Responsive Layout" />
-      <p align="center"><sub>Mobile Responsive · Bottom Navigation &amp; Quick Sheet</sub></p>
+      <p align="center"><sub>Dark · Graphite Theme · Mobile Responsive &amp; Quick Sheet</sub></p>
     </td>
   </tr>
 </table>
