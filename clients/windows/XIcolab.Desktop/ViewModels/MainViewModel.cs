@@ -55,7 +55,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _hasSavedToken = _connectionMode == AppConnectionMode.LocalDirect || savedToken is not null;
         _pendingAutoConnectToken = savedToken;
 
-        Loc.Current.PropertyChanged += (_, _) => OnLanguageChanged();
+        Loc.Current.PropertyChanged += OnLocPropertyChanged;
 
         _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _clockTimer.Tick += (_, _) =>
@@ -70,6 +70,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         DownloadTasks.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasDownloadTasks));
         SyncCollectionsFromSnapshot();
     }
+
+    private void OnLocPropertyChanged(object? sender, PropertyChangedEventArgs e) => OnLanguageChanged();
 
     private void OnLanguageChanged()
     {
@@ -779,7 +781,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         OnPropertyChanged(nameof(IsRemoteServerMode));
         OnPropertyChanged(nameof(ConnectionBadgeText));
 
-        _pollCts?.Cancel();
+        CancelAndDispose(ref _pollCts);
         Workbench = null;
         Preflight = null;
         MappingsDirty = false;
@@ -960,7 +962,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public void ClearSavedToken()
     {
-        _pollCts?.Cancel();
+        CancelAndDispose(ref _pollCts);
         _tokenStore.ClearToken();
         _client?.Dispose();
         _client = null;
@@ -974,10 +976,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task PingAsync()
     {
-        if (_client is null) { ShowToast(L.Pick("请先连接控制端", "Connect to your controller first."), true); return; }
+        var client = _client;
+        if (client is null) { ShowToast(L.Pick("请先连接控制端", "Connect to your controller first."), true); return; }
         try
         {
-            var rtt = await _client.LatencyMillisecondsAsync();
+            var rtt = await client.LatencyMillisecondsAsync();
+            if (!ReferenceEquals(_client, client)) return;
             ControlRttMs = rtt;
             IsConnected = true;
             IsDisconnected = false;
@@ -986,18 +990,21 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
         catch (Exception ex)
         {
-            HandleNetworkFailure(ex, notifyToast: true);
+            if (ReferenceEquals(_client, client))
+                HandleNetworkFailure(ex, notifyToast: true);
         }
     }
 
     private async Task ConnectAndSyncAsync(bool showToast)
     {
-        if (_client is null) return;
+        var client = _client;
+        if (client is null) return;
         try
         {
-            var rtt = await _client.LatencyMillisecondsAsync();
-            var capsJson = await _client.CapabilitiesAsync();
-            var stateJson = await _client.StateAsync();
+            var rtt = await client.LatencyMillisecondsAsync();
+            var capsJson = await client.CapabilitiesAsync();
+            var stateJson = await client.StateAsync();
+            if (!ReferenceEquals(_client, client)) return;
             ControlRttMs = rtt;
             Capabilities = CapabilitiesModel.FromJson(capsJson);
             Snapshot = ControlSnapshotModel.FromJson(stateJson);
@@ -1017,18 +1024,26 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
         catch (Exception ex)
         {
-            HandleNetworkFailure(ex, notifyToast: showToast);
+            if (ReferenceEquals(_client, client))
+                HandleNetworkFailure(ex, notifyToast: showToast);
         }
     }
 
     public async Task RefreshStateAsync(bool silent = false)
     {
-        if (_client is null) return;
+        var client = _client;
+        if (client is null) return;
         try
         {
             var prevPhase = ActiveSession.Phase;
-            try { ControlRttMs = await _client.LatencyMillisecondsAsync(); } catch { /* ignore */ }
-            var stateJson = await _client.StateAsync();
+            try
+            {
+                var rtt = await client.LatencyMillisecondsAsync();
+                if (ReferenceEquals(_client, client)) ControlRttMs = rtt;
+            }
+            catch { /* ignore */ }
+            var stateJson = await client.StateAsync();
+            if (!ReferenceEquals(_client, client)) return;
             var updated = ControlSnapshotModel.FromJson(stateJson);
             Snapshot = updated;
             IsConnected = true;
@@ -1046,60 +1061,84 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
         catch (Exception ex)
         {
-            HandleNetworkFailure(ex, notifyToast: !silent);
+            if (ReferenceEquals(_client, client))
+                HandleNetworkFailure(ex, notifyToast: !silent);
         }
     }
 
     private void StartAdaptivePolling()
     {
-        _pollCts?.Cancel();
+        CancelAndDispose(ref _pollCts);
         var cts = new CancellationTokenSource();
+        var token = cts.Token;
         _pollCts = cts;
         _ = Task.Run(async () =>
         {
-            while (!cts.IsCancellationRequested && _client is not null)
+            while (!token.IsCancellationRequested)
             {
+                var client = _client;
+                if (client is null) break;
                 bool fast = Snapshot.HasAnyActiveSession
                     || Snapshot.Sessions.Any(s => s.HasRunningDownload)
                     || Snapshot.PluginDeploy?.IsActive == true;
-                try { await Task.Delay(fast ? 3000 : 15000, cts.Token); }
+                try { await Task.Delay(fast ? 3000 : 15000, token); }
                 catch (OperationCanceledException) { break; }
-                if (cts.IsCancellationRequested || _client is null) break;
+                client = _client;
+                if (token.IsCancellationRequested || client is null) break;
 
                 try
                 {
-                    var stateJson = await _client.StateAsync(cts.Token);
+                    var stateJson = await client.StateAsync(token);
                     var updated = ControlSnapshotModel.FromJson(stateJson);
-                    Application.Current?.Dispatcher.Invoke(() =>
+                    var dispatcher = Application.Current?.Dispatcher;
+                    if (dispatcher is not null && !token.IsCancellationRequested)
                     {
-                        var prevPhase = ActiveSession.Phase;
-                        Snapshot = updated;
-                        IsConnected = true;
-                        IsDisconnected = false;
-                        ConnectionError = null;
-                        if (!MappingsDirty) LoadMappingsIntoDraft(updated.Mappings);
-                        SyncWorkbenchForSelectedSession();
-                        if (prevPhase != SessionPhase.Running && ActiveSession.Phase == SessionPhase.Running)
-                            ShowToast(ActiveSession.IsCpuDownloadOnly
-                                ? L.Pick("无卡下载模式已就绪", "CPU Download Mode ready")
-                                : L.Pick("ComfyUI 画布已就绪", "ComfyUI Canvas ready"));
-                    });
+                        await dispatcher.InvokeAsync(() =>
+                        {
+                            if (token.IsCancellationRequested || !ReferenceEquals(_client, client)) return;
+                            var prevPhase = ActiveSession.Phase;
+                            Snapshot = updated;
+                            IsConnected = true;
+                            IsDisconnected = false;
+                            ConnectionError = null;
+                            if (!MappingsDirty) LoadMappingsIntoDraft(updated.Mappings);
+                            SyncWorkbenchForSelectedSession();
+                            if (prevPhase != SessionPhase.Running && ActiveSession.Phase == SessionPhase.Running)
+                                ShowToast(ActiveSession.IsCpuDownloadOnly
+                                    ? L.Pick("无卡下载模式已就绪", "CPU Download Mode ready")
+                                    : L.Pick("ComfyUI 画布已就绪", "ComfyUI Canvas ready"));
+                        });
+                    }
                 }
                 catch (OperationCanceledException) { break; }
                 catch (Exception ex)
                 {
-                    Application.Current?.Dispatcher.Invoke(() => HandleNetworkFailure(ex, notifyToast: false));
+                    var dispatcher = Application.Current?.Dispatcher;
+                    if (dispatcher is not null && !token.IsCancellationRequested)
+                    {
+                        try
+                        {
+                            await dispatcher.InvokeAsync(() =>
+                            {
+                                if (!token.IsCancellationRequested && ReferenceEquals(_client, client))
+                                    HandleNetworkFailure(ex, notifyToast: false);
+                            });
+                        }
+                        catch (OperationCanceledException) { break; }
+                    }
                 }
             }
-        }, cts.Token);
+        }, token);
     }
 
     public async Task RefreshUsageAsync()
     {
-        if (_client is null) return;
+        var client = _client;
+        if (client is null) return;
         try
         {
-            var json = await _client.UsageAsync();
+            var json = await client.UsageAsync();
+            if (!ReferenceEquals(_client, client)) return;
             var usage = UsageMetricsModel.FromJson(json);
             Snapshot = Snapshot with { Usage = usage };
             ShowToast(L.Pick("余额已刷新", "Balance refreshed."));
@@ -1111,10 +1150,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task RefreshEventsAsync()
     {
-        if (_client is null) return;
+        var client = _client;
+        if (client is null) return;
         try
         {
-            var json = await _client.EventsAsync(EventsLimit);
+            var json = await client.EventsAsync(EventsLimit);
+            if (!ReferenceEquals(_client, client)) return;
             _allFetchedEvents.Clear();
             if (json.TryGetProperty("items", out var items) && items.ValueKind == System.Text.Json.JsonValueKind.Array)
             {
@@ -1163,11 +1204,13 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task BeginGoogleLoginAsync()
     {
-        if (_client is null) { ShowToast(L.Pick("请先连接控制端", "Connect to controller first."), true); return; }
+        var client = _client;
+        if (client is null) { ShowToast(L.Pick("请先连接控制端", "Connect to controller first."), true); return; }
         if (Snapshot.HasAnyActiveSession) { ShowToast(L.Pick("请先停止全部运行中的实例再更换账号", "Stop active instances before changing Google account."), true); return; }
         try
         {
-            var res = await _client.BeginLoginAsync();
+            var res = await client.BeginLoginAsync();
+            if (!ReferenceEquals(_client, client)) return;
             _loginId = JsonRead.NullableString(res, "id");
             _loginStep = JsonRead.NullableString(res, "step") ?? "drive";
             _loginDriveUrl = JsonRead.NullableString(res, "url");
@@ -1187,16 +1230,19 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task PollLoginProgressOnceAsync()
     {
-        if (_client is null || string.IsNullOrWhiteSpace(_loginId)) return;
+        var client = _client;
+        var loginId = _loginId;
+        if (client is null || string.IsNullOrWhiteSpace(loginId)) return;
         try
         {
-            var res = await _client.LoginProgressAsync(_loginId);
+            var res = await client.LoginProgressAsync(loginId);
+            if (!ReferenceEquals(_client, client)) return;
             _loginStep = JsonRead.NullableString(res, "step") ?? "drive";
             _loginColabUrl = _loginStep == "colab" ? JsonRead.NullableString(res, "url") : null;
             NotifyLoginProps();
             if (_loginStep == "colab")
             {
-                _loginPollCts?.Cancel();
+                CancelAndDispose(ref _loginPollCts);
                 ShowToast(L.Pick("Drive 授权完成，请继续第 2 步 Colab 授权", "Drive authorized! Continue with Step 2 (Colab)."));
             }
         }
@@ -1205,14 +1251,17 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task CompleteGoogleLoginAsync()
     {
-        if (_client is null || string.IsNullOrWhiteSpace(_loginId)) return;
+        var client = _client;
+        var loginId = _loginId;
+        if (client is null || string.IsNullOrWhiteSpace(loginId)) return;
         var code = LoginOneTimeCode.Trim();
         if (code.Length < 8) { ShowToast(L.Pick("请粘贴授权码", "Please paste the authorization code."), true); return; }
         try
         {
-            var res = await _client.CompleteLoginAsync(_loginId, code);
+            var res = await client.CompleteLoginAsync(loginId, code);
+            if (!ReferenceEquals(_client, client)) return;
             var accounts = GoogleAccountsModel.FromJson(res);
-            _loginPollCts?.Cancel();
+            CancelAndDispose(ref _loginPollCts);
             _loginId = null; _loginStep = null; _loginDriveUrl = null; _loginColabUrl = null;
             LoginOneTimeCode = "";
             Preflight = null;
@@ -1226,43 +1275,52 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public void CancelGoogleLogin()
     {
-        _loginPollCts?.Cancel();
+        CancelAndDispose(ref _loginPollCts);
         _loginId = null; _loginStep = null; _loginDriveUrl = null; _loginColabUrl = null;
         NotifyLoginProps();
     }
 
     private void StartLoginProgressPolling()
     {
-        _loginPollCts?.Cancel();
+        CancelAndDispose(ref _loginPollCts);
         var cts = new CancellationTokenSource();
+        var token = cts.Token;
         _loginPollCts = cts;
         var activeId = _loginId;
         _ = Task.Run(async () =>
         {
-            while (!cts.IsCancellationRequested && _client is not null && !string.IsNullOrWhiteSpace(activeId))
+            while (!token.IsCancellationRequested && !string.IsNullOrWhiteSpace(activeId))
             {
-                try { await Task.Delay(2200, cts.Token); } catch (OperationCanceledException) { break; }
+                try { await Task.Delay(2200, token); } catch (OperationCanceledException) { break; }
+                var client = _client;
+                if (token.IsCancellationRequested || client is null) break;
                 try
                 {
-                    var res = await _client.LoginProgressAsync(activeId, cts.Token);
+                    var res = await client.LoginProgressAsync(activeId, token);
                     var step = JsonRead.NullableString(res, "step") ?? "drive";
                     var colabUrl = step == "colab" ? JsonRead.NullableString(res, "url") : null;
-                    Application.Current?.Dispatcher.Invoke(() =>
+                    var dispatcher = Application.Current?.Dispatcher;
+                    if (dispatcher is not null && !token.IsCancellationRequested)
                     {
-                        _loginStep = step;
-                        _loginColabUrl = colabUrl;
-                        NotifyLoginProps();
-                    });
+                        await dispatcher.InvokeAsync(() =>
+                        {
+                            if (token.IsCancellationRequested || !ReferenceEquals(_client, client)) return;
+                            _loginStep = step;
+                            _loginColabUrl = colabUrl;
+                            NotifyLoginProps();
+                        });
+                    }
                     if (step != "drive") break;
                 }
                 catch { break; }
             }
-        }, cts.Token);
+        }, token);
     }
 
     public async Task SaveSecretsAsync(string? civitaiKey, bool clearCivitai, string? hfToken, bool clearHf)
     {
-        if (_client is null) return;
+        var client = _client;
+        if (client is null) return;
         if (!string.IsNullOrEmpty(civitaiKey) && !RequestValidation.IsPrintableAsciiSecret(civitaiKey))
         {
             ShowToast(L.Pick("Civitai 密钥不能包含空格或非法字符", "Civitai API key cannot contain spaces."), true);
@@ -1282,7 +1340,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
         try
         {
-            var res = await _client.SaveSecretsAsync(payload);
+            var res = await client.SaveSecretsAsync(payload);
+            if (!ReferenceEquals(_client, client)) return;
             Snapshot = Snapshot with { SecretsConfigured = SecretsStatusModel.FromJson(res) };
             OnPropertyChanged(nameof(ShowQuickCivitaiKeyPrompt));
             ShowToast(L.Pick("密钥已更新", "Credentials updated."));
@@ -1296,11 +1355,13 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task BrowseDriveAsync(string parentId, string? pushName = null, bool resetStack = false, string? page = null)
     {
-        if (_client is null) return;
+        var client = _client;
+        if (client is null) return;
         try
         {
             DriveError = null;
-            var res = await _client.DriveFoldersAsync(parentId, page);
+            var res = await client.DriveFoldersAsync(parentId, page);
+            if (!ReferenceEquals(_client, client)) return;
             if (resetStack)
             {
                 DriveBreadcrumbs.Clear();
@@ -1395,14 +1456,16 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task SaveMappingsAsync()
     {
-        if (_client is null) return;
+        var client = _client;
+        if (client is null) return;
         if (Snapshot.HasAnyActiveSession) { ShowToast(L.Pick("请先停止运行中的实例再修改目录", "Stop active instances before saving mappings."), true); return; }
         SyncRequiredModelsFromText();
         var err = RequestValidation.ValidateMappings(_mappingsDraft);
         if (err is not null) { ShowToast(err, true); return; }
         try
         {
-            var saved = await _client.SaveMappingsAsync(_mappingsDraft.ToRequestPayload());
+            var saved = await client.SaveMappingsAsync(_mappingsDraft.ToRequestPayload());
+            if (!ReferenceEquals(_client, client)) return;
             var model = MappingsModel.FromJson(saved);
             Snapshot = Snapshot with { Mappings = model };
             LoadMappingsIntoDraft(model);
@@ -1415,11 +1478,13 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task RunPreflightAsync()
     {
-        if (_client is null) return;
+        var client = _client;
+        if (client is null) return;
         if (MappingsDirty) { ShowToast(L.Pick("请先保存目录配置", "Save mappings first."), true); return; }
         try
         {
-            var res = await _client.PreflightAsync();
+            var res = await client.PreflightAsync();
+            if (!ReferenceEquals(_client, client)) return;
             Preflight = PreflightResultModel.FromJson(res);
             ShowToast(Preflight.Ok
                 ? L.Pick("网盘目录检查通过！", "Drive check passed!")
@@ -1434,7 +1499,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task StartSessionAsync(string? gpuOverride = null)
     {
-        if (_client is null) return;
+        var client = _client;
+        if (client is null) return;
         if (!CanLaunchSession)
         {
             ShowToast(L.Pick($"同时最多运行 {Capabilities.MaxParallelSessions} 台实例", $"Up to {Capabilities.MaxParallelSessions} concurrent instances allowed."), true);
@@ -1453,7 +1519,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             if (Preflight is not null && Preflight.IsValid() && !string.IsNullOrWhiteSpace(Preflight.Id))
                 payload["preflight_id"] = Preflight.Id;
 
-            var res = await _client.StartAsync(payload);
+            var res = await client.StartAsync(payload);
+            if (!ReferenceEquals(_client, client)) return;
             var created = SessionModel.FromJson(res);
             var list = new List<SessionModel> { created };
             list.AddRange(Snapshot.Sessions.Where(s => s.Id != created.Id));
@@ -1474,10 +1541,13 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task UpdateRunningIdleAsync()
     {
-        if (_client is null || !IsSessionRunning || string.IsNullOrWhiteSpace(ActiveSession.Id)) return;
+        var client = _client;
+        var sid = ActiveSession.Id;
+        if (client is null || !IsSessionRunning || string.IsNullOrWhiteSpace(sid)) return;
         try
         {
-            var res = await _client.SetIdleAsync(RunningIdleDraft, ActiveSession.Id);
+            var res = await client.SetIdleAsync(RunningIdleDraft, sid);
+            if (!ReferenceEquals(_client, client)) return;
             var updated = SessionModel.FromJson(res);
             ReplaceSessionInSnapshot(updated);
             ShowToast(L.Pick($"空闲自动关机已更新为 {updated.IdleMinutes} 分钟", $"Idle timeout updated to {updated.IdleMinutes} min."));
@@ -1487,12 +1557,14 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task StopSessionAsync(string? sessionId = null)
     {
-        if (_client is null) return;
+        var client = _client;
+        if (client is null) return;
         var sid = sessionId ?? ActiveSession.Id;
         if (string.IsNullOrWhiteSpace(sid)) return;
         try
         {
-            var res = await _client.StopAsync(sid);
+            var res = await client.StopAsync(sid);
+            if (!ReferenceEquals(_client, client)) return;
             if (sid == ActiveSession.Id)
             {
                 Workbench = null;
@@ -1511,10 +1583,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task DismissSessionAsync(string sessionId)
     {
-        if (_client is null || string.IsNullOrWhiteSpace(sessionId)) return;
+        var client = _client;
+        if (client is null || string.IsNullOrWhiteSpace(sessionId)) return;
         try
         {
-            await _client.DismissSessionAsync(sessionId);
+            await client.DismissSessionAsync(sessionId);
+            if (!ReferenceEquals(_client, client)) return;
             var remaining = Snapshot.Sessions.Where(s => s.Id != sessionId).ToList();
             Snapshot = Snapshot with { Sessions = remaining, Session = remaining.FirstOrDefault() ?? SessionModel.Idle };
             if (_selectedSessionId == sessionId)
@@ -1532,10 +1606,13 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task LoadWorkbenchAsync()
     {
-        if (_client is null || !IsWorkbenchReady || string.IsNullOrWhiteSpace(ActiveSession.Id)) return;
+        var client = _client;
+        var sid = ActiveSession.Id;
+        if (client is null || !IsWorkbenchReady || string.IsNullOrWhiteSpace(sid)) return;
         try
         {
-            Workbench = await _client.WorkbenchAsync(ActiveSession.Id);
+            var creds = await client.WorkbenchAsync(sid);
+            if (ReferenceEquals(_client, client)) Workbench = creds;
         }
         catch (Exception ex) { ShowToast(FormatError(ex), true); }
     }
@@ -1549,8 +1626,15 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public void CopyWorkbenchPassword()
     {
         if (Workbench is null) return;
-        Clipboard.SetText(Workbench.Password);
-        ShowToast(L.Pick($"已复制密码（账号：{Workbench.Username}）", $"Password copied (user: {Workbench.Username})"));
+        try
+        {
+            Clipboard.SetText(Workbench.Password);
+            ShowToast(L.Pick($"已复制密码（账号：{Workbench.Username}）", $"Password copied (user: {Workbench.Username})"));
+        }
+        catch
+        {
+            ShowToast(L.Pick("剪贴板暂时被占用，请重试", "Clipboard is temporarily busy. Please try again."), isError: true);
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1559,8 +1643,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task SubmitDownloadAsync()
     {
-        if (_client is null) return;
-        if (!IsSessionRunning || string.IsNullOrWhiteSpace(ActiveSession.Id))
+        var client = _client;
+        if (client is null) return;
+        var targetSid = ActiveSession.Id;
+        if (!IsSessionRunning || string.IsNullOrWhiteSpace(targetSid))
         {
             ShowToast(L.Pick("请先启动一台实例（可选择无卡 CPU 模式）", "Start an instance first (CPU mode works great for downloads)."), true);
             return;
@@ -1621,7 +1707,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         IsSubmittingDownload = true;
         try
         {
-            await _client.DownloadAsync(payload, ActiveSession.Id);
+            await client.DownloadAsync(payload, targetSid);
             DownloadUrlInput = "";
             DownloadFilename = "";
             DownloadFileId = "";
@@ -1639,61 +1725,80 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task SubmitFeedbackAsync()
     {
-        if (_client is null) return;
+        var client = _client;
+        if (client is null) return;
         if (string.IsNullOrWhiteSpace(FeedbackText)) { ShowToast(L.Pick("请输入反馈内容", "Please enter your message."), true); return; }
         var cat = string.IsNullOrWhiteSpace(FeedbackCategory) ? "general" : FeedbackCategory.Trim();
         if (!RequestValidation.IsValidSlug(cat)) return;
+        var text = FeedbackText.Trim();
         try
         {
-            var res = await _client.FeedbackAsync(FeedbackText.Trim(), cat);
+            var res = await client.FeedbackAsync(text, cat);
+            if (!ReferenceEquals(_client, client)) return;
             var receipt = new ArchiveReceiptModel(
                 JsonRead.NullableString(res, "id") ?? "",
                 JsonRead.NullableString(res, "state") ?? "queued_for_drive",
-                null,
+                JsonRead.NullableString(res, "saved_at"),
                 cat,
-                FeedbackText.Trim()[..Math.Min(60, FeedbackText.Trim().Length)]);
+                text[..Math.Min(60, text.Length)]);
             ArchiveReceipts.Insert(0, receipt);
             FeedbackText = "";
             ShowToast(L.Pick("反馈已提交", "Feedback sent."));
-            StartArchivePolling();
+            if (!receipt.IsTerminal) StartArchivePolling();
         }
         catch (Exception ex) { ShowToast(FormatError(ex), true); }
     }
 
     private void StartArchivePolling()
     {
-        _archivePollCts?.Cancel();
+        CancelAndDispose(ref _archivePollCts);
         var cts = new CancellationTokenSource();
+        var token = cts.Token;
         _archivePollCts = cts;
         _ = Task.Run(async () =>
         {
-            for (int round = 0; round < 25 && !cts.IsCancellationRequested && _client is not null; round++)
+            for (int round = 0; round < 25 && !token.IsCancellationRequested; round++)
             {
-                List<ArchiveReceiptModel> pending = [];
-                Application.Current?.Dispatcher.Invoke(() =>
-                    pending = ArchiveReceipts.Where(r => !r.IsSavedToDrive).ToList());
+                var client = _client;
+                if (client is null) break;
+                var dispatcher = Application.Current?.Dispatcher;
+                if (dispatcher is null) break;
+                List<ArchiveReceiptModel> pending;
+                try
+                {
+                    pending = await dispatcher.InvokeAsync(() =>
+                        ArchiveReceipts.Where(r => !r.IsTerminal).ToList());
+                }
+                catch (OperationCanceledException) { break; }
                 if (pending.Count == 0) break;
-                try { await Task.Delay(4000, cts.Token); } catch (OperationCanceledException) { break; }
+                try { await Task.Delay(4000, token); } catch (OperationCanceledException) { break; }
+                client = _client;
+                if (token.IsCancellationRequested || client is null) break;
                 foreach (var rec in pending)
                 {
+                    if (token.IsCancellationRequested) break;
                     try
                     {
-                        var res = await _client.ArchiveAsync(rec.Id, cts.Token);
+                        var res = await client.ArchiveAsync(rec.Id, token);
                         var updated = rec with
                         {
                             State = JsonRead.NullableString(res, "state") ?? rec.State,
                             SavedAt = JsonRead.NullableString(res, "saved_at")
                         };
-                        Application.Current?.Dispatcher.Invoke(() =>
+                        if (!token.IsCancellationRequested)
                         {
-                            var idx = ArchiveReceipts.IndexOf(rec);
-                            if (idx >= 0) ArchiveReceipts[idx] = updated;
-                        });
+                            await dispatcher.InvokeAsync(() =>
+                            {
+                                var idx = ArchiveReceipts.IndexOf(rec);
+                                if (idx >= 0) ArchiveReceipts[idx] = updated;
+                            });
+                        }
                     }
+                    catch (OperationCanceledException) { break; }
                     catch { /* keep polling */ }
                 }
             }
-        }, cts.Token);
+        }, token);
     }
 
     // -------------------------------------------------------------------------
@@ -1901,14 +2006,16 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task InspectPluginAsync()
     {
-        if (_client is null) { ShowToast(L.Pick("请先连接控制端", "Connect to your controller first."), true); return; }
+        var client = _client;
+        if (client is null) { ShowToast(L.Pick("请先连接控制端", "Connect to your controller first."), true); return; }
         var url = PluginRepoUrlInput.Trim();
         if (string.IsNullOrWhiteSpace(url)) { ShowToast(L.Pick("请输入仓库地址或清单链接", "Enter a repository or manifest URL."), true); return; }
         IsInspectingPlugin = true;
         PluginInspectError = null;
         try
         {
-            var json = await _client.InspectPluginAsync(url);
+            var json = await client.InspectPluginAsync(url);
+            if (!ReferenceEquals(_client, client)) return;
             var preview = PluginInspectModel.FromJson(json);
             PluginPreview = preview;
             if (!string.IsNullOrWhiteSpace(preview.SharedRootId))
@@ -1929,26 +2036,29 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task InstallPreviewPluginAsync(bool andDeploy)
     {
-        if (_client is null || PluginPreview is null) return;
+        var client = _client;
+        var preview = PluginPreview;
+        if (client is null || preview is null) return;
         var rootId = string.IsNullOrWhiteSpace(PluginRootIdInput) ? null : PluginRootIdInput.Trim();
         try
         {
-            var installRes = await _client.InstallPluginAsync(new
+            var installRes = await client.InstallPluginAsync(new
             {
-                url = PluginPreview.SourceUrl,
+                url = preview.SourceUrl,
                 enabled = true,
                 auto_create_folders = PluginAutoFolders,
                 root_folder_id = rootId,
                 sync_workflows = true
             });
-            var pid = PluginPreview.Id;
+            if (!ReferenceEquals(_client, client)) return;
+            var pid = preview.Id;
             if (installRes.TryGetProperty("plugin", out var pObj) && pObj.TryGetProperty("id", out var idEl) && idEl.GetString() is { Length: > 0 } resolvedId)
                 pid = resolvedId;
-            ShowToast(L.Pick($"已导入插件「{PluginPreview.Name}」", $"Installed '{PluginPreview.Name}'."));
+            ShowToast(L.Pick($"已导入插件「{preview.Name}」", $"Installed '{preview.Name}'."));
             if (andDeploy)
             {
                 var selectedIds = PluginPreviewModels.Where(m => m.IsSelected).Select(m => m.Id).ToList();
-                await _client.DeployPluginAsync(pid, new
+                await client.DeployPluginAsync(pid, new
                 {
                     model_ids = selectedIds,
                     sync_workflows = true,
@@ -1971,10 +2081,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task TogglePluginAsync(string pluginId, bool enabled)
     {
-        if (_client is null) return;
+        var client = _client;
+        if (client is null) return;
         try
         {
-            await _client.TogglePluginAsync(pluginId, enabled);
+            await client.TogglePluginAsync(pluginId, enabled);
             await RefreshStateAsync(silent: true);
             ShowToast(enabled ? L.Pick("已启用插件", "Plugin enabled.") : L.Pick("已停用插件", "Plugin disabled."));
         }
@@ -1983,10 +2094,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task UpdatePluginAsync(string pluginId)
     {
-        if (_client is null) return;
+        var client = _client;
+        if (client is null) return;
         try
         {
-            await _client.UpdatePluginAsync(pluginId);
+            await client.UpdatePluginAsync(pluginId);
             await RefreshStateAsync(silent: true);
             ShowToast(L.Pick("已检查并同步插件最新配置", "Plugin updated."));
         }
@@ -1995,10 +2107,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task DeployPluginAsync(InstalledPluginModel plugin)
     {
-        if (_client is null) return;
+        var client = _client;
+        if (client is null) return;
         try
         {
-            await _client.DeployPluginAsync(plugin.Id, new
+            await client.DeployPluginAsync(plugin.Id, new
             {
                 model_ids = plugin.ModelIds,
                 sync_workflows = true,
@@ -2014,10 +2127,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task UninstallPluginAsync(string pluginId)
     {
-        if (_client is null) return;
+        var client = _client;
+        if (client is null) return;
         try
         {
-            await _client.UninstallPluginAsync(pluginId, deleteWorkflows: false);
+            await client.UninstallPluginAsync(pluginId, deleteWorkflows: false);
             await RefreshStateAsync(silent: true);
             ShowToast(L.Pick("已卸载插件（网盘大模型已保留）", "Plugin uninstalled (Drive models kept)."));
         }
@@ -2026,10 +2140,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task CancelPluginJobAsync()
     {
-        if (_client is null || Snapshot.PluginDeploy is null) return;
+        var client = _client;
+        var jobId = Snapshot.PluginDeploy?.Id;
+        if (client is null || string.IsNullOrWhiteSpace(jobId)) return;
         try
         {
-            await _client.CancelPluginJobAsync(Snapshot.PluginDeploy.Id);
+            await client.CancelPluginJobAsync(jobId);
             await RefreshStateAsync(silent: true);
             ShowToast(L.Pick("已请求取消部署任务", "Cancellation requested."));
         }
@@ -2060,7 +2176,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     private static void OpenExternalUrl(string url)
     {
-        try { Process.Start(new ProcessStartInfo { FileName = url, UseShellExecute = true }); }
+        if (!ExternalUrlGuard.TryValidate(url, out var uri) || uri is null) return;
+        try { Process.Start(new ProcessStartInfo { FileName = uri.AbsoluteUri, UseShellExecute = true }); }
         catch { /* ignore */ }
     }
 
@@ -2071,11 +2188,27 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _ = Task.Run(async () =>
         {
             await Task.Delay(3800);
-            Application.Current?.Dispatcher.Invoke(() =>
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher is not null)
             {
-                if (ToastMessage == message) ToastMessage = null;
-            });
+                try
+                {
+                    await dispatcher.InvokeAsync(() =>
+                    {
+                        if (ToastMessage == message) ToastMessage = null;
+                    });
+                }
+                catch (OperationCanceledException) { /* shutting down */ }
+            }
         });
+    }
+
+    private static void CancelAndDispose(ref CancellationTokenSource? slot)
+    {
+        var prev = Interlocked.Exchange(ref slot, null);
+        if (prev is null) return;
+        try { prev.Cancel(); } catch { /* ignore */ }
+        try { prev.Dispose(); } catch { /* ignore */ }
     }
 
     private bool Set<T>(ref T field, T value, [CallerMemberName] string? name = null)
@@ -2092,10 +2225,12 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public void Dispose()
     {
         _clockTimer.Stop();
-        _pollCts?.Cancel();
-        _loginPollCts?.Cancel();
-        _archivePollCts?.Cancel();
+        Loc.Current.PropertyChanged -= OnLocPropertyChanged;
+        CancelAndDispose(ref _pollCts);
+        CancelAndDispose(ref _loginPollCts);
+        CancelAndDispose(ref _archivePollCts);
         _client?.Dispose();
+        _client = null;
         _localServer?.Dispose();
         _localServer = null;
     }

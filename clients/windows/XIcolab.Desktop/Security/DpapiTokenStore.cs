@@ -62,6 +62,8 @@ public static class ServerOriginValidator
 public sealed class DpapiTokenStore
 {
     private static readonly byte[] AppEntropy = Encoding.UTF8.GetBytes("Xi.XIcolab.Desktop.DPAPI.v1");
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+    private readonly object _lock = new();
     private readonly string _settingsPath;
 
     private sealed class PersistedConfig
@@ -85,81 +87,118 @@ public sealed class DpapiTokenStore
 
     public string LoadServerUrl()
     {
-        var cfg = ReadConfig();
-        return string.IsNullOrWhiteSpace(cfg.ServerUrl)
-            ? ServerOriginValidator.DefaultServerUrl
-            : cfg.ServerUrl.Trim().TrimEnd('/');
+        lock (_lock)
+        {
+            var cfg = ReadConfigLocked();
+            return string.IsNullOrWhiteSpace(cfg.ServerUrl)
+                ? ServerOriginValidator.DefaultServerUrl
+                : cfg.ServerUrl.Trim().TrimEnd('/');
+        }
     }
 
     public void SaveServerUrl(string url)
     {
-        var cfg = ReadConfig();
-        cfg.ServerUrl = url.Trim().TrimEnd('/');
-        WriteConfig(cfg);
+        lock (_lock)
+        {
+            var cfg = ReadConfigLocked();
+            cfg.ServerUrl = url.Trim().TrimEnd('/');
+            WriteConfigLocked(cfg);
+        }
     }
 
     public AppThemeMode LoadThemeMode()
     {
-        var cfg = ReadConfig();
-        return Enum.TryParse<AppThemeMode>(cfg.Theme, ignoreCase: true, out var mode)
-            ? mode
-            : AppThemeMode.AutumnTecho;
+        lock (_lock)
+        {
+            var cfg = ReadConfigLocked();
+            return Enum.TryParse<AppThemeMode>(cfg.Theme, ignoreCase: true, out var mode)
+                ? mode
+                : AppThemeMode.AutumnTecho;
+        }
     }
 
     public void SaveThemeMode(AppThemeMode mode)
     {
-        var cfg = ReadConfig();
-        cfg.Theme = mode.ToString();
-        WriteConfig(cfg);
+        lock (_lock)
+        {
+            var cfg = ReadConfigLocked();
+            cfg.Theme = mode.ToString();
+            WriteConfigLocked(cfg);
+        }
     }
 
     public AppLanguage LoadLanguage()
     {
-        var cfg = ReadConfig();
-        return Enum.TryParse<AppLanguage>(cfg.Language, ignoreCase: true, out var lang)
-            ? lang
-            : AppLanguage.Zh;
+        lock (_lock)
+        {
+            var cfg = ReadConfigLocked();
+            return Enum.TryParse<AppLanguage>(cfg.Language, ignoreCase: true, out var lang)
+                ? lang
+                : AppLanguage.Zh;
+        }
     }
 
     public void SaveLanguage(AppLanguage lang)
     {
-        var cfg = ReadConfig();
-        cfg.Language = lang.ToString();
-        WriteConfig(cfg);
+        lock (_lock)
+        {
+            var cfg = ReadConfigLocked();
+            cfg.Language = lang.ToString();
+            WriteConfigLocked(cfg);
+        }
     }
 
     public AppConnectionMode LoadConnectionMode()
     {
-        var cfg = ReadConfig();
-        return Enum.TryParse<AppConnectionMode>(cfg.ConnectionMode, ignoreCase: true, out var mode)
-            ? mode
-            : AppConnectionMode.RemoteServer;
+        lock (_lock)
+        {
+            var cfg = ReadConfigLocked();
+            return Enum.TryParse<AppConnectionMode>(cfg.ConnectionMode, ignoreCase: true, out var mode)
+                ? mode
+                : AppConnectionMode.RemoteServer;
+        }
     }
 
     public void SaveConnectionMode(AppConnectionMode mode)
     {
-        var cfg = ReadConfig();
-        cfg.ConnectionMode = mode.ToString();
-        WriteConfig(cfg);
+        lock (_lock)
+        {
+            var cfg = ReadConfigLocked();
+            cfg.ConnectionMode = mode.ToString();
+            WriteConfigLocked(cfg);
+        }
     }
 
-    public bool LoadLocalDevMode() => ReadConfig().LocalDevMode;
+    public bool LoadLocalDevMode()
+    {
+        lock (_lock)
+        {
+            return ReadConfigLocked().LocalDevMode;
+        }
+    }
 
     public void SaveLocalDevMode(bool enabled)
     {
-        var cfg = ReadConfig();
-        cfg.LocalDevMode = enabled;
-        WriteConfig(cfg);
+        lock (_lock)
+        {
+            var cfg = ReadConfigLocked();
+            cfg.LocalDevMode = enabled;
+            WriteConfigLocked(cfg);
+        }
     }
 
     public string? LoadToken()
     {
-        var cfg = ReadConfig();
-        if (string.IsNullOrWhiteSpace(cfg.ProtectedTokenBase64))
+        string? protectedB64;
+        lock (_lock)
+        {
+            protectedB64 = ReadConfigLocked().ProtectedTokenBase64;
+        }
+        if (string.IsNullOrWhiteSpace(protectedB64))
             return null;
         try
         {
-            var cipherBytes = Convert.FromBase64String(cfg.ProtectedTokenBase64);
+            var cipherBytes = Convert.FromBase64String(protectedB64);
             var plainBytes = ProtectedData.Unprotect(cipherBytes, AppEntropy, DataProtectionScope.CurrentUser);
             var token = Encoding.UTF8.GetString(plainBytes);
             return ServerOriginValidator.IsValidToken(token) ? token : null;
@@ -178,28 +217,43 @@ public sealed class DpapiTokenStore
 
         var plainBytes = Encoding.UTF8.GetBytes(cleaned);
         var cipherBytes = ProtectedData.Protect(plainBytes, AppEntropy, DataProtectionScope.CurrentUser);
-        var cfg = ReadConfig();
-        cfg.ProtectedTokenBase64 = Convert.ToBase64String(cipherBytes);
-        WriteConfig(cfg);
+        lock (_lock)
+        {
+            var cfg = ReadConfigLocked();
+            cfg.ProtectedTokenBase64 = Convert.ToBase64String(cipherBytes);
+            WriteConfigLocked(cfg);
+        }
     }
 
     public void ClearToken()
     {
-        var cfg = ReadConfig();
-        cfg.ProtectedTokenBase64 = null;
-        WriteConfig(cfg);
+        lock (_lock)
+        {
+            var cfg = ReadConfigLocked();
+            cfg.ProtectedTokenBase64 = null;
+            WriteConfigLocked(cfg);
+        }
     }
 
-    public string? LoadLogsClearedBefore() => ReadConfig().LogsClearedBefore;
+    public string? LoadLogsClearedBefore()
+    {
+        lock (_lock)
+        {
+            return ReadConfigLocked().LogsClearedBefore;
+        }
+    }
 
     public void SaveLogsClearedBefore(string? cutoff)
     {
-        var cfg = ReadConfig();
-        cfg.LogsClearedBefore = string.IsNullOrWhiteSpace(cutoff) ? null : cutoff.Trim();
-        WriteConfig(cfg);
+        lock (_lock)
+        {
+            var cfg = ReadConfigLocked();
+            cfg.LogsClearedBefore = string.IsNullOrWhiteSpace(cutoff) ? null : cutoff.Trim();
+            WriteConfigLocked(cfg);
+        }
     }
 
-    private PersistedConfig ReadConfig()
+    private PersistedConfig ReadConfigLocked()
     {
         try
         {
@@ -213,11 +267,21 @@ public sealed class DpapiTokenStore
         }
     }
 
-    private void WriteConfig(PersistedConfig cfg)
+    private void WriteConfigLocked(PersistedConfig cfg)
     {
-        var tmp = _settingsPath + ".tmp";
+        var tmp = $"{_settingsPath}.{Guid.NewGuid():N}.tmp";
         var json = JsonSerializer.Serialize(cfg, new JsonSerializerOptions { WriteIndented = true });
-        File.WriteAllText(tmp, json, Encoding.UTF8);
-        File.Move(tmp, _settingsPath, overwrite: true);
+        try
+        {
+            File.WriteAllText(tmp, json, Utf8NoBom);
+            File.Move(tmp, _settingsPath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tmp))
+            {
+                try { File.Delete(tmp); } catch { /* ignore */ }
+            }
+        }
     }
 }

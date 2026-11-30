@@ -37,8 +37,15 @@ public partial class SettingsView : UserControl
             Vm.ShowToast(Vm.L.Pick("本机引擎尚未启动", "Local engine is not running yet."), true);
             return;
         }
-        Clipboard.SetText(block);
-        Vm.ShowToast(Vm.L.Pick("已复制本机 Agent 地址与令牌到剪贴板", "Copied local Agent endpoint & token to clipboard."));
+        try
+        {
+            Clipboard.SetText(block);
+            Vm.ShowToast(Vm.L.Pick("已复制本机 Agent 地址与令牌到剪贴板", "Copied local Agent endpoint & token to clipboard."));
+        }
+        catch
+        {
+            Vm.ShowToast(Vm.L.Pick("剪贴板暂时被占用，请重试", "Clipboard is temporarily busy. Please try again."), true);
+        }
     }
 
     private void ImportDriveOAuthFile_Click(object sender, RoutedEventArgs e)

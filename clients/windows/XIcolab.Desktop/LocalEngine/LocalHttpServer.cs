@@ -1,9 +1,12 @@
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using System.Web;
 
 namespace Xi.XIcolab.Desktop.LocalEngine;
@@ -14,13 +17,21 @@ namespace Xi.XIcolab.Desktop.LocalEngine;
 /// </summary>
 public sealed class LocalHttpServer : IDisposable
 {
+    private const int MaxHeaderBytes = 32_768;
+    private const int DefaultBodyLimit = 128_000;
+    private const int SyncBodyLimit = 2_000_000;
+    private const int MaxConcurrentClients = 32;
+    private static readonly Regex OAuthStateRx = new(@"\A[A-Za-z0-9_-]{20,100}\z", RegexOptions.CultureInvariant);
+
     public LocalControllerService Controller { get; }
     public string Token { get; }
     public int Port { get; private set; }
     public string BaseUrl => $"http://127.0.0.1:{Port}";
 
+    private readonly SemaphoreSlim _concurrency = new(MaxConcurrentClients, MaxConcurrentClients);
     private TcpListener? _listener;
     private CancellationTokenSource? _cts;
+    private int _disposed;
 
     public LocalHttpServer(LocalControllerService controller, string token)
     {
@@ -46,20 +57,43 @@ public sealed class LocalHttpServer : IDisposable
             Port = ((IPEndPoint)l.LocalEndpoint).Port;
         }
         Controller.Google.CallbackUrl = $"{BaseUrl}/google/callback";
-        _cts = new CancellationTokenSource();
-        _ = Task.Run(() => AcceptLoopAsync(_cts.Token));
+        var cts = new CancellationTokenSource();
+        _cts = cts;
+        var token = cts.Token;
+        _ = Task.Run(() => AcceptLoopAsync(token));
     }
 
     private async Task AcceptLoopAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested && _listener is not null)
         {
+            bool acquired = false;
             try
             {
+                await _concurrency.WaitAsync(ct).ConfigureAwait(false);
+                acquired = true;
                 var client = await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
-                _ = Task.Run(() => HandleClientAsync(client, ct), ct);
+                acquired = false; // ownership transferred to worker task
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await HandleClientAsync(client, ct).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        try { _concurrency.Release(); } catch (ObjectDisposedException) { }
+                    }
+                });
             }
-            catch { break; }
+            catch
+            {
+                if (acquired)
+                {
+                    try { _concurrency.Release(); } catch (ObjectDisposedException) { }
+                }
+                break;
+            }
         }
     }
 
@@ -70,12 +104,17 @@ public sealed class LocalHttpServer : IDisposable
             client.ReceiveTimeout = 15000;
             client.SendTimeout = 30000;
             using var stream = client.GetStream();
-            var req = await ReadHttpRequestAsync(stream, ct).ConfigureAwait(false);
-            if (req is null) return;
-
-            var (method, path, query, headers, bodyText) = req.Value;
             try
             {
+                (string Method, string Path, System.Collections.Specialized.NameValueCollection Query, Dictionary<string, string> Headers, string Body)? req;
+                using (var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    readCts.CancelAfter(TimeSpan.FromSeconds(15));
+                    req = await ReadHttpRequestAsync(stream, readCts.Token).ConfigureAwait(false);
+                }
+                if (req is null) return;
+
+                var (method, path, query, headers, bodyText) = req.Value;
                 if (method == "GET" && path == "/google/callback")
                 {
                     var state = query["state"] ?? "";
@@ -84,18 +123,31 @@ public sealed class LocalHttpServer : IDisposable
                     int status;
                     try
                     {
+                        if (!OAuthStateRx.IsMatch(state) || code.Length > 4096)
+                            throw new LocalProblemException("oauth_invalid_state", "Invalid authorization callback.", 400);
                         await Controller.Google.HandleDriveCallbackAsync(state, code, ct).ConfigureAwait(false);
                         status = string.IsNullOrEmpty(code) ? 400 : 200;
                         html = status == 200
                             ? "<!doctype html><meta charset='utf-8'><title>XIcolab</title><p>Drive authorization received! Return to XIcolab for Step 2 (Colab).</p>"
                             : "<!doctype html><meta charset='utf-8'><title>XIcolab</title><p>Drive authorization was not completed.</p>";
                     }
-                    catch (Exception ex)
+                    catch (LocalProblemException)
                     {
                         status = 400;
-                        html = $"<!doctype html><meta charset='utf-8'><title>XIcolab</title><p>{WebUtility.HtmlEncode(ex.Message)}</p>";
+                        html = "<!doctype html><meta charset='utf-8'><title>XIcolab</title><p>Drive authorization was rejected or expired. Return to XIcolab.</p>";
                     }
-                    await WriteResponseAsync(stream, status, "text/html; charset=utf-8", html, ct).ConfigureAwait(false);
+                    catch
+                    {
+                        status = 400;
+                        html = "<!doctype html><meta charset='utf-8'><title>XIcolab</title><p>Drive authorization could not be completed. Return to XIcolab.</p>";
+                    }
+                    await WriteResponseAsync(
+                        stream,
+                        status,
+                        "text/html; charset=utf-8",
+                        html,
+                        ct,
+                        extraHeaders: "Content-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\n").ConfigureAwait(false);
                     return;
                 }
 
@@ -113,11 +165,23 @@ public sealed class LocalHttpServer : IDisposable
             }
             catch (LocalProblemException ex)
             {
-                await WriteJsonAsync(stream, ex.Status, new JsonObject { ["code"] = ex.Code, ["message"] = ex.Message }, ct).ConfigureAwait(false);
+                try
+                {
+                    await WriteJsonAsync(stream, ex.Status, new JsonObject { ["code"] = ex.Code, ["message"] = ex.Message }, ct).ConfigureAwait(false);
+                }
+                catch { /* client disconnected */ }
             }
-            catch (Exception ex)
+            catch (OperationCanceledException)
             {
-                await WriteJsonAsync(stream, 500, new JsonObject { ["code"] = "internal_error", ["message"] = ex.Message }, ct).ConfigureAwait(false);
+                // Request timed out or server shutting down
+            }
+            catch
+            {
+                try
+                {
+                    await WriteJsonAsync(stream, 500, new JsonObject { ["code"] = "internal_error", ["message"] = "The controller did not complete the request." }, ct).ConfigureAwait(false);
+                }
+                catch { /* client disconnected */ }
             }
         }
     }
@@ -125,7 +189,20 @@ public sealed class LocalHttpServer : IDisposable
     private async Task<(int Status, JsonNode Body)> DispatchApiAsync(
         string method, string path, System.Collections.Specialized.NameValueCollection query, string bodyText, CancellationToken ct)
     {
-        JsonObject BodyObj() => string.IsNullOrWhiteSpace(bodyText) ? new JsonObject() : (JsonNode.Parse(bodyText) as JsonObject ?? new JsonObject());
+        JsonObject BodyObj()
+        {
+            if (string.IsNullOrWhiteSpace(bodyText)) return new JsonObject();
+            try
+            {
+                return JsonNode.Parse(bodyText) as JsonObject
+                    ?? throw new LocalProblemException("bad_request", "Expected a JSON object body.", 400);
+            }
+            catch (JsonException)
+            {
+                throw new LocalProblemException("bad_request", "Malformed JSON request body.", 400);
+            }
+        }
+
         var segs = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
 
         if (method == "GET" && path == "/v1/ping")
@@ -189,15 +266,11 @@ public sealed class LocalHttpServer : IDisposable
         if (method == "POST" && segs.Length == 4 && segs[0] == "v1" && segs[1] == "sessions" && segs[3] == "downloads")
             return (202, await Controller.SubmitDownloadAsync(BodyObj(), Uri.UnescapeDataString(segs[2]), ct).ConfigureAwait(false));
 
-        // Feedback stub
+        // Feedback & Archive receipts
         if (method == "POST" && path == "/v1/feedback")
-        {
-            var id = Guid.NewGuid().ToString("N");
-            Controller.Store.AppendEvent(null, "feedback", new JsonObject { ["category"] = BodyObj()["category"]?.GetValue<string>() ?? "general" });
-            return (202, new JsonObject { ["id"] = id, ["state"] = "saved_to_drive" });
-        }
+            return (202, await Controller.SubmitFeedbackAsync(BodyObj(), ct).ConfigureAwait(false));
         if (method == "GET" && segs.Length == 3 && segs[0] == "v1" && segs[1] == "archives")
-            return (200, new JsonObject { ["id"] = segs[2], ["state"] = "saved_to_drive", ["saved_at"] = LocalStateStore.UtcStamp() });
+            return (200, Controller.GetArchiveReceipt(Uri.UnescapeDataString(segs[2])));
 
         // Plugins
         if (method == "GET" && path == "/v1/plugins")
@@ -246,18 +319,81 @@ public sealed class LocalHttpServer : IDisposable
         return (404, new JsonObject { ["code"] = "not_found", ["message"] = "Endpoint not found." });
     }
 
+    private static int BodyLimitForPath(string path) =>
+        (path.Contains("/comfy/nodes/", StringComparison.Ordinal) && path.EndsWith("/sync", StringComparison.Ordinal))
+        || path.EndsWith("/comfy/core/sync", StringComparison.Ordinal)
+            ? SyncBodyLimit
+            : DefaultBodyLimit;
+
+    private sealed class BufferedByteReader(Stream stream)
+    {
+        private readonly byte[] _buf = new byte[4096];
+        private int _pos;
+        private int _len;
+
+        public async ValueTask<int> ReadByteAsync(CancellationToken ct)
+        {
+            if (_pos < _len) return _buf[_pos++];
+            _pos = 0;
+            _len = await stream.ReadAsync(_buf, ct).ConfigureAwait(false);
+            return _len == 0 ? -1 : _buf[_pos++];
+        }
+
+        public async ValueTask<bool> ReadExactAsync(byte[] dst, int offset, int count, CancellationToken ct)
+        {
+            int filled = 0;
+            while (filled < count)
+            {
+                if (_pos < _len)
+                {
+                    int avail = Math.Min(_len - _pos, count - filled);
+                    Buffer.BlockCopy(_buf, _pos, dst, offset + filled, avail);
+                    _pos += avail;
+                    filled += avail;
+                }
+                else
+                {
+                    int n = await stream.ReadAsync(dst.AsMemory(offset + filled, count - filled), ct).ConfigureAwait(false);
+                    if (n == 0) return false;
+                    filled += n;
+                }
+            }
+            return true;
+        }
+
+        public async Task<string?> ReadCrLfLineAsync(int maxLen, CancellationToken ct)
+        {
+            var line = new List<byte>(64);
+            while (line.Count < maxLen)
+            {
+                int b = await ReadByteAsync(ct).ConfigureAwait(false);
+                if (b < 0) return null;
+                if (b == '\r')
+                {
+                    int next = await ReadByteAsync(ct).ConfigureAwait(false);
+                    if (next != '\n')
+                        throw new LocalProblemException("bad_request", "Malformed CRLF line ending.", 400);
+                    return Encoding.ASCII.GetString(line.ToArray());
+                }
+                line.Add((byte)b);
+            }
+            throw new LocalProblemException("bad_request", "Chunk framing line exceeded maximum length.", 400);
+        }
+    }
+
     private static async Task<(string Method, string Path, System.Collections.Specialized.NameValueCollection Query, Dictionary<string, string> Headers, string Body)?>
         ReadHttpRequestAsync(NetworkStream stream, CancellationToken ct)
     {
+        var reader = new BufferedByteReader(stream);
         var headerBuf = new List<byte>(2048);
-        var b = new byte[1];
         int crlfState = 0;
-        while (headerBuf.Count < 32768)
+        while (headerBuf.Count < MaxHeaderBytes)
         {
-            int n = await stream.ReadAsync(b, ct).ConfigureAwait(false);
-            if (n == 0) return null;
-            headerBuf.Add(b[0]);
-            crlfState = (crlfState, b[0]) switch
+            int val = await reader.ReadByteAsync(ct).ConfigureAwait(false);
+            if (val < 0) return null;
+            byte b = (byte)val;
+            headerBuf.Add(b);
+            crlfState = (crlfState, b) switch
             {
                 (0, (byte)'\r') => 1,
                 (1, (byte)'\n') => 2,
@@ -268,11 +404,15 @@ public sealed class LocalHttpServer : IDisposable
             };
             if (crlfState == 4) break;
         }
+        if (crlfState != 4)
+            throw new LocalProblemException("headers_too_large", "Request headers are too large.", 431);
+
         var headerText = Encoding.ASCII.GetString(headerBuf.ToArray());
         var lines = headerText.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
         if (lines.Length == 0) return null;
         var reqParts = lines[0].Split(' ');
-        if (reqParts.Length < 2) return null;
+        if (reqParts.Length < 2)
+            throw new LocalProblemException("bad_request", "Malformed HTTP request line.", 400);
         var method = reqParts[0].ToUpperInvariant();
         var rawTarget = reqParts[1];
         var qIdx = rawTarget.IndexOf('?');
@@ -283,35 +423,119 @@ public sealed class LocalHttpServer : IDisposable
         for (int i = 1; i < lines.Length; i++)
         {
             var colon = lines[i].IndexOf(':');
-            if (colon > 0) headers[lines[i][..colon].Trim()] = lines[i][(colon + 1)..].Trim();
+            if (colon > 0)
+            {
+                var k = lines[i][..colon].Trim();
+                var v = lines[i][(colon + 1)..].Trim();
+                headers[k] = headers.TryGetValue(k, out var existing) ? $"{existing}, {v}" : v;
+            }
         }
 
+        int bodyLimit = BodyLimitForPath(path);
         string bodyText = "";
-        if (headers.TryGetValue("content-length", out var clStr) && int.TryParse(clStr, out var cl) && cl > 0)
+
+        if (headers.TryGetValue("transfer-encoding", out var te) &&
+            te.Contains("chunked", StringComparison.OrdinalIgnoreCase))
         {
-            if (cl > 2_200_000) return null;
-            var bodyBytes = new byte[cl];
-            int read = 0;
-            while (read < cl)
-            {
-                int n = await stream.ReadAsync(bodyBytes.AsMemory(read, cl - read), ct).ConfigureAwait(false);
-                if (n == 0) break;
-                read += n;
-            }
-            bodyText = Encoding.UTF8.GetString(bodyBytes, 0, read);
+            bodyText = await ReadChunkedBodyAsync(reader, bodyLimit, ct).ConfigureAwait(false);
         }
+        else if (headers.TryGetValue("content-length", out var clStr))
+        {
+            if (!long.TryParse(clStr.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var cl))
+                throw new LocalProblemException("bad_request", "Invalid Content-Length header.", 400);
+            if (cl > bodyLimit)
+                throw new LocalProblemException("body_too_large", "Request is too large.", 413);
+            if (cl > 0)
+            {
+                var bodyBytes = new byte[(int)cl];
+                if (!await reader.ReadExactAsync(bodyBytes, 0, (int)cl, ct).ConfigureAwait(false))
+                    throw new LocalProblemException("bad_request", "Incomplete HTTP request body.", 400);
+                bodyText = Encoding.UTF8.GetString(bodyBytes);
+            }
+        }
+
         return (method, path, query, headers, bodyText);
+    }
+
+    private static async Task<string> ReadChunkedBodyAsync(BufferedByteReader reader, int bodyLimit, CancellationToken ct)
+    {
+        using var ms = new MemoryStream();
+        while (true)
+        {
+            var sizeLine = await reader.ReadCrLfLineAsync(128, ct).ConfigureAwait(false)
+                ?? throw new LocalProblemException("bad_request", "Unexpected EOF in chunked request.", 400);
+            var semi = sizeLine.IndexOf(';');
+            var hexPart = (semi >= 0 ? sizeLine[..semi] : sizeLine).Trim();
+            if (hexPart.Length == 0 || !int.TryParse(hexPart, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var chunkSize) || chunkSize < 0)
+                throw new LocalProblemException("bad_request", "Malformed chunked request body.", 400);
+
+            if (chunkSize == 0)
+            {
+                // Consume optional trailer headers until empty line
+                for (int trailer = 0; trailer < 64; trailer++)
+                {
+                    var tLine = await reader.ReadCrLfLineAsync(1024, ct).ConfigureAwait(false);
+                    if (tLine is null || tLine.Length == 0) break;
+                }
+                break;
+            }
+
+            if (ms.Length + chunkSize > bodyLimit)
+                throw new LocalProblemException("body_too_large", "Request is too large.", 413);
+
+            var chunk = new byte[chunkSize];
+            if (!await reader.ReadExactAsync(chunk, 0, chunkSize, ct).ConfigureAwait(false))
+                throw new LocalProblemException("bad_request", "Incomplete chunked request body.", 400);
+            ms.Write(chunk, 0, chunkSize);
+
+            var cr = await reader.ReadByteAsync(ct).ConfigureAwait(false);
+            var lf = await reader.ReadByteAsync(ct).ConfigureAwait(false);
+            if (cr != '\r' || lf != '\n')
+                throw new LocalProblemException("bad_request", "Missing CRLF after chunk payload.", 400);
+        }
+        return Encoding.UTF8.GetString(ms.ToArray());
     }
 
     private static Task WriteJsonAsync(NetworkStream stream, int status, JsonNode body, CancellationToken ct) =>
         WriteResponseAsync(stream, status, "application/json; charset=utf-8", body.ToJsonString(), ct);
 
-    private static async Task WriteResponseAsync(NetworkStream stream, int status, string contentType, string body, CancellationToken ct)
+    private static async Task WriteResponseAsync(
+        NetworkStream stream,
+        int status,
+        string contentType,
+        string body,
+        CancellationToken ct,
+        string extraHeaders = "")
     {
         var payload = Encoding.UTF8.GetBytes(body);
-        var reason = status switch { 200 => "OK", 201 => "Created", 202 => "Accepted", 400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 409 => "Conflict", 422 => "Unprocessable Entity", 502 => "Bad Gateway", 503 => "Service Unavailable", _ => "Error" };
+        var reason = status switch
+        {
+            200 => "OK",
+            201 => "Created",
+            202 => "Accepted",
+            400 => "Bad Request",
+            401 => "Unauthorized",
+            403 => "Forbidden",
+            404 => "Not Found",
+            409 => "Conflict",
+            413 => "Payload Too Large",
+            422 => "Unprocessable Entity",
+            431 => "Request Header Fields Too Large",
+            500 => "Internal Server Error",
+            502 => "Bad Gateway",
+            503 => "Service Unavailable",
+            504 => "Gateway Timeout",
+            _ => "Error"
+        };
         var head = Encoding.ASCII.GetBytes(
-            $"HTTP/1.1 {status} {reason}\r\nContent-Type: {contentType}\r\nCache-Control: no-store\r\nContent-Length: {payload.Length}\r\nConnection: close\r\n\r\n");
+            $"HTTP/1.1 {status} {reason}\r\n" +
+            $"Content-Type: {contentType}\r\n" +
+            $"Cache-Control: no-store\r\n" +
+            $"X-Content-Type-Options: nosniff\r\n" +
+            $"Referrer-Policy: no-referrer\r\n" +
+            extraHeaders +
+            $"Content-Length: {payload.Length}\r\n" +
+            $"Connection: close\r\n\r\n");
         await stream.WriteAsync(head, ct).ConfigureAwait(false);
         await stream.WriteAsync(payload, ct).ConfigureAwait(false);
         await stream.FlushAsync(ct).ConfigureAwait(false);
@@ -319,7 +543,13 @@ public sealed class LocalHttpServer : IDisposable
 
     public void Dispose()
     {
-        _cts?.Cancel();
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        var cts = Interlocked.Exchange(ref _cts, null);
+        if (cts is not null)
+        {
+            try { cts.Cancel(); } catch { }
+            try { cts.Dispose(); } catch { }
+        }
         try { _listener?.Stop(); } catch { }
         _listener = null;
         Controller.Dispose();

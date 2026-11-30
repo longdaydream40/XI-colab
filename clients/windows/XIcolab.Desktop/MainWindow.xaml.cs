@@ -1,6 +1,8 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using Xi.XIcolab.Desktop.Localization;
 using Xi.XIcolab.Desktop.ViewModels;
 
 namespace Xi.XIcolab.Desktop;
@@ -28,6 +30,33 @@ public partial class MainWindow : Window
         SourceInitialized += (_, _) => _vm.AttachWindow(this);
         Loaded += (_, _) => _vm.StartAutoConnect();
         Closed += (_, _) => _vm.Dispose();
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        if (_vm.HasAnyActiveSession)
+        {
+            var prompt = _vm.IsLocalDirectMode
+                ? Loc.Current.Pick(
+                    "当前仍有运行中的云端实例。关闭本机窗口将尝试自动停止并释放本机托管的实例，是否确认退出？",
+                    "There are active cloud instances. Closing will attempt to stop and release locally managed instances. Exit anyway?")
+                : Loc.Current.Pick(
+                    "当前仍有运行中的云端实例（远程控制端将继续托管）。是否确认关闭窗口？",
+                    "There are active cloud instances (the remote controller will continue managing them). Close window anyway?");
+            var answer = MessageBox.Show(
+                this,
+                prompt,
+                "XIcolab",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning,
+                MessageBoxResult.No);
+            if (answer != MessageBoxResult.Yes)
+            {
+                e.Cancel = true;
+                return;
+            }
+        }
+        base.OnClosing(e);
     }
 
     private void Window_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateSidebarWidth();

@@ -57,6 +57,27 @@ AssertTrue(
 AssertTrue(
     !WorkbenchAuthGuard.ShouldRespond("https://demo-run.trycloudflare.com/", "Basic realm=\"Other Realm\"", wb),
     "Wrong realm must be rejected");
+AssertTrue(
+    !WorkbenchAuthGuard.ShouldRespond("https://demo-run.trycloudflare.com:8443/queue", "Basic realm=\"XIcolab ComfyUI\"", wb),
+    "Non-443 port must be rejected");
+AssertTrue(
+    WorkbenchAuthGuard.ShouldRespond("https://demo-run.trycloudflare.com:443/queue", "Basic realm=\"XIcolab ComfyUI\"", wb),
+    "Explicit default HTTPS port 443 should proceed");
+AssertTrue(
+    !WorkbenchAuthGuard.ShouldRespond("https://demo-run.trycloudflare.com/queue", "Basic realm=\"XIcolab ComfyUI\"", new Uri("https://demo-run.trycloudflare.com:8443/")),
+    "Non-443 workbench URI must be rejected");
+
+// 1b. External browser URL allowlist guard
+AssertTrue(ExternalUrlGuard.IsAllowed("https://accounts.google.com/o/oauth2/v2/auth?client_id=abc"), "Google OAuth URL allowed");
+AssertTrue(ExternalUrlGuard.IsAllowed("https://demo-run.trycloudflare.com/"), "Cloudflare tunnel URL allowed");
+AssertTrue(!ExternalUrlGuard.IsAllowed("http://accounts.google.com/o/oauth2/v2/auth"), "HTTP OAuth URL rejected");
+AssertTrue(!ExternalUrlGuard.IsAllowed("https://accounts.google.com:8443/o/oauth2/v2/auth"), "Non-443 OAuth URL rejected");
+AssertTrue(!ExternalUrlGuard.IsAllowed("https://accounts.google.com@evil.example.com/"), "Userinfo OAuth spoof rejected");
+AssertTrue(!ExternalUrlGuard.IsAllowed("https://evil.example.com/"), "Arbitrary HTTPS host rejected");
+AssertTrue(!ExternalUrlGuard.IsAllowed("https://sub.demo.trycloudflare.com/"), "Nested trycloudflare subdomain rejected");
+AssertTrue(!ExternalUrlGuard.IsAllowed("file:///C:/Windows/System32/calc.exe"), "file:// URI rejected");
+AssertTrue(!ExternalUrlGuard.IsAllowed("javascript:alert(1)"), "javascript: URI rejected");
+AssertTrue(!ExternalUrlGuard.IsAllowed("calc.exe"), "Bare executable command rejected");
 
 // 2. Standard ComfyUI preset & mapping validation
 var preset = MappingsModel.CreateStandardPreset("RootFolderId123456");
@@ -257,5 +278,53 @@ var caps = CapabilitiesModel.FromJson(capDoc.RootElement);
 AssertTrue(caps.HotReload && caps.DevMode && caps.LocalDirectMode, "HotReload/DevMode/LocalDirectMode capabilities parsed");
 AssertTrue(PhaseHelpers.FriendlyError("oauth_not_configured").Contains("OAuth"), "OAuth missing friendly error");
 AssertTrue(PhaseHelpers.FriendlyError("dev_mode_disabled").Contains("dev-mode"), "Dev mode disabled friendly error");
+
+// 9. Plugin protocol security & parity validators
+AssertTrue(CapabilitiesModel.DefaultModels.Count == 29 && !CapabilitiesModel.DefaultModels.Contains("diffusers"), "DefaultModels matches 29 schema.py categories");
+AssertTrue(PluginValidation.IsValidPluginId("starter-pack") && PluginValidation.IsValidPluginId("a_1"), "Valid plugin IDs accepted");
+AssertTrue(!PluginValidation.IsValidPluginId("../evil") && !PluginValidation.IsValidPluginId("BadUpper") && !PluginValidation.IsValidPluginId("a"), "Invalid plugin IDs rejected");
+AssertTrue(PluginValidation.IsValidNodeName("ComfyUI-Demo") && PluginValidation.IsValidNodeName("my.node_1"), "Valid node names accepted");
+AssertTrue(!PluginValidation.IsValidNodeName("../escape") && !PluginValidation.IsValidNodeName(".hidden") && !PluginValidation.IsValidNodeName("a/b"), "Invalid node names rejected");
+
+AssertTrue(PluginValidation.IsSafeRelativePath("./configs/settings.json", out var cleanCfg, PluginValidation.AllowedConfigExts) && cleanCfg == "configs/settings.json", "Safe config relpath normalized");
+AssertTrue(PluginValidation.IsSafeRelativePath("node.yaml", out _, PluginValidation.AllowedConfigExts), "YAML config allowed");
+AssertTrue(!PluginValidation.IsSafeRelativePath("../secret.json", out _, PluginValidation.AllowedConfigExts), "Config traversal rejected");
+AssertTrue(!PluginValidation.IsSafeRelativePath("/abs/config.json", out _, PluginValidation.AllowedConfigExts), "Absolute config path rejected");
+AssertTrue(!PluginValidation.IsSafeRelativePath("payload.py", out _, PluginValidation.AllowedConfigExts), "Disallowed config extension rejected");
+AssertTrue(!PluginValidation.IsSafeRelativePath(".git/config.json", out _, PluginValidation.AllowedConfigExts), ".git segment rejected");
+AssertTrue(!PluginValidation.IsSafeRelativePath(@"sub\file.json", out _, PluginValidation.AllowedConfigExts), "Backslash path rejected");
+
+AssertTrue(PluginValidation.IsSafePipSpec("torchvision>=0.17.0") && PluginValidation.IsSafePipSpec("numpy==1.26.4") && PluginValidation.IsSafePipSpec("pkg[extra]"), "Safe pip specs accepted");
+AssertTrue(!PluginValidation.IsSafePipSpec("--index-url https://evil.example"), "Leading -- pip flag rejected");
+AssertTrue(!PluginValidation.IsSafePipSpec("pkg --extra-index-url https://evil.example"), "Inline -- pip flag rejected");
+AssertTrue(!PluginValidation.IsSafePipSpec("pkg -e ."), "Inline - flag rejected");
+AssertTrue(!PluginValidation.IsSafePipSpec("pkg; rm -rf /"), "Shell semicolon rejected in pip spec");
+AssertTrue(!PluginValidation.IsSafePipSpec("pkg @ https://evil.example/a.whl"), "Direct URL @ pip spec rejected");
+AssertTrue(!PluginValidation.IsSafePipSpec("pkg|id") && !PluginValidation.IsSafePipSpec("pkg`id`") && !PluginValidation.IsSafePipSpec("pkg$HOME"), "Shell metachars rejected in pip spec");
+
+AssertTrue(PluginValidation.IsPublicHttpsUrl("https://github.com/org/repo", out _, rejectQuery: true), "Public GitHub HTTPS repo allowed");
+AssertTrue(PluginValidation.IsPublicHttpsUrl("https://raw.githubusercontent.com/org/repo/main/xicolab-plugin.json", out _), "Public raw GitHub manifest allowed");
+AssertTrue(!PluginValidation.IsPublicHttpsUrl("http://github.com/org/repo", out _), "HTTP plugin URL rejected");
+AssertTrue(!PluginValidation.IsPublicHttpsUrl("https://localhost/xicolab-plugin.json", out _), "localhost rejected");
+AssertTrue(!PluginValidation.IsPublicHttpsUrl("https://nas.local/xicolab-plugin.json", out _), "*.local rejected");
+AssertTrue(!PluginValidation.IsPublicHttpsUrl("https://svc.internal/xicolab-plugin.json", out _), "*.internal rejected");
+AssertTrue(!PluginValidation.IsPublicHttpsUrl("https://127.0.0.1/xicolab-plugin.json", out _), "Loopback IPv4 rejected");
+AssertTrue(!PluginValidation.IsPublicHttpsUrl("https://10.0.0.1/xicolab-plugin.json", out _), "RFC1918 10/8 rejected");
+AssertTrue(!PluginValidation.IsPublicHttpsUrl("https://169.254.169.254/latest/meta-data", out _), "Link-local metadata IP rejected");
+AssertTrue(!PluginValidation.IsPublicHttpsUrl("https://172.16.0.5/xicolab-plugin.json", out _), "RFC1918 172.16/12 rejected");
+AssertTrue(!PluginValidation.IsPublicHttpsUrl("https://192.168.1.1/xicolab-plugin.json", out _), "RFC1918 192.168/16 rejected");
+AssertTrue(!PluginValidation.IsPublicHttpsUrl("https://100.64.0.1/xicolab-plugin.json", out _), "CGNAT 100.64/10 rejected");
+AssertTrue(!PluginValidation.IsPublicHttpsUrl("https://[::1]/xicolab-plugin.json", out _), "IPv6 loopback rejected");
+AssertTrue(!PluginValidation.IsPublicHttpsUrl("https://[fe80::1]/xicolab-plugin.json", out _), "IPv6 link-local rejected");
+AssertTrue(!PluginValidation.IsPublicHttpsUrl("https://[fc00::1]/xicolab-plugin.json", out _), "IPv6 ULA rejected");
+AssertTrue(!PluginValidation.IsPublicHttpsUrl("https://[::ffff:127.0.0.1]/xicolab-plugin.json", out _), "IPv4-mapped IPv6 loopback rejected");
+AssertTrue(!PluginValidation.IsPublicHttpsUrl("https://github.com:8443/org/repo", out _), "Non-443 plugin URL rejected");
+AssertTrue(!PluginValidation.IsPublicHttpsUrl("https://user:pass@github.com/org/repo", out _), "Userinfo plugin URL rejected");
+AssertTrue(!PluginValidation.IsPublicHttpsUrl("https://github.com/org/repo?ref=main", out _, rejectQuery: true), "Query rejected on custom node repo");
+
+AssertTrue(PluginValidation.DefaultRelativeForCategory("ultralytics_bbox") == "models/ultralytics/bbox", "ultralytics_bbox relative path");
+AssertTrue(PluginValidation.DefaultRelativeForCategory("ultralytics_segm") == "models/ultralytics/segm", "ultralytics_segm relative path");
+AssertTrue(PluginValidation.DefaultRelativeForCategory("loras") == "models/loras", "Standard model relative path");
+AssertTrue(PluginValidation.DefaultRelativeForCategory("input") == "input", "Data category relative path");
 
 Console.WriteLine("XIcolab Windows desktop model, multi-session, smart download, plugin protocol, dual-mode, i18n and security guard tests PASSED.");

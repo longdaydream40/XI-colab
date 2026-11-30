@@ -45,8 +45,15 @@ public partial class LogsAndFeedbackView : UserControl
     {
         if (!string.IsNullOrEmpty(RawLogTextBox.Text))
         {
-            Clipboard.SetText(RawLogTextBox.Text);
-            Vm?.ShowToast(Vm.L.Pick("已复制原始日志", "Log copied to clipboard."));
+            try
+            {
+                Clipboard.SetText(RawLogTextBox.Text);
+                Vm?.ShowToast(Vm.L.Pick("已复制原始日志", "Log copied to clipboard."));
+            }
+            catch
+            {
+                Vm?.ShowToast(Vm.L.Pick("剪贴板暂时被占用，请重试", "Clipboard is temporarily busy. Please try again."), true);
+            }
         }
     }
 

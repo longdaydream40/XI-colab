@@ -22,7 +22,7 @@ public sealed class LocalColabClient : IDisposable
     private const string XssiPrefix = ")]}'\n";
 
     private readonly LocalGoogleAndDrive _google;
-    private readonly HttpClient _http = new(new HttpClientHandler { AllowAutoRedirect = false })
+    private readonly HttpClient _http = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
     {
         Timeout = TimeSpan.FromSeconds(210),
     };
@@ -123,15 +123,30 @@ public sealed class LocalColabClient : IDisposable
 
     public async Task<ColabAssignment> AllocateAsync(string sessionId, string gpu, bool highMemory, CancellationToken ct = default)
     {
-        var path = BuildAssignPath(sessionId, gpu, highMemory);
-        var getRes = await ColabRequestAsync(HttpMethod.Get, path, ct: ct).ConfigureAwait(false);
-        var existing = TryParseAssignment(getRes);
-        if (existing is not null) return existing;
-        var xsrf = getRes["token"]?.GetValue<string>()
-            ?? throw new LocalProblemException("colab_allocation_http", "Missing XSRF token from Colab assign endpoint.", 502);
-        var postRes = await ColabRequestAsync(HttpMethod.Post, path, new Dictionary<string, string> { ["X-Goog-Colab-Token"] = xsrf }, ct).ConfigureAwait(false);
-        return TryParseAssignment(postRes)
-            ?? throw new LocalProblemException("colab_allocation_http", "Unexpected response from Colab assign endpoint.", 502);
+        try
+        {
+            var path = BuildAssignPath(sessionId, gpu, highMemory);
+            var getRes = await ColabRequestAsync(HttpMethod.Get, path, ct: ct).ConfigureAwait(false);
+            var existing = TryParseAssignment(getRes);
+            if (existing is not null) return existing;
+            var xsrf = getRes["token"]?.GetValue<string>()
+                ?? throw new LocalProblemException("colab_allocation_http", "Missing XSRF token from Colab assign endpoint.", 502);
+            var postRes = await ColabRequestAsync(HttpMethod.Post, path, new Dictionary<string, string> { ["X-Goog-Colab-Token"] = xsrf }, ct).ConfigureAwait(false);
+            return TryParseAssignment(postRes)
+                ?? throw new LocalProblemException("colab_allocation_http", "Unexpected response from Colab assign endpoint.", 502);
+        }
+        catch (LocalProblemException)
+        {
+            throw;
+        }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new LocalProblemException("colab_allocation_timeout", $"Google did not confirm the {gpu} allocation in time.", 502);
+        }
+        catch (HttpRequestException)
+        {
+            throw new LocalProblemException("colab_allocation_connection", "Connection to Google failed during allocation.", 502);
+        }
     }
 
     public async Task<string?> ReconcileAsync(string sessionId, string gpu, bool highMemory, CancellationToken ct = default)
@@ -421,11 +436,15 @@ public sealed class LocalColabClient : IDisposable
 
     private static string ValidateProxyUrl(string raw)
     {
-        var uri = new Uri(raw.TrimEnd('/'));
+        if (!Uri.TryCreate(raw.TrimEnd('/'), UriKind.Absolute, out var uri))
+            throw new LocalProblemException("colab_proxy", "Unexpected Colab runtime proxy endpoint.", 502);
         var h = uri.Host.ToLowerInvariant();
         bool ok = uri.Scheme == "https" && uri.IsDefaultPort &&
-            (h.EndsWith(".google.com") || h.EndsWith(".googleusercontent.com") || h.EndsWith(".googleapis.com") ||
-             Regex.IsMatch(h, @"\A8080-[a-z0-9-]+\.[a-z0-9-]+\.prod\.r\.colab\.dev\z"));
+            uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0 &&
+            (h.EndsWith(".google.com", StringComparison.Ordinal) ||
+             h.EndsWith(".googleusercontent.com", StringComparison.Ordinal) ||
+             h.EndsWith(".googleapis.com", StringComparison.Ordinal) ||
+             Regex.IsMatch(h, @"\A8080-[a-z0-9-]+\.[a-z0-9-]+\.prod\.r\.colab\.dev\z", RegexOptions.CultureInvariant));
         if (!ok) throw new LocalProblemException("colab_proxy", "Unexpected Colab runtime proxy endpoint.", 502);
         return uri.ToString().TrimEnd('/');
     }

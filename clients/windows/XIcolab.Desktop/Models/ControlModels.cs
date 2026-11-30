@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Xi.XIcolab.Desktop.Localization;
@@ -1186,9 +1188,12 @@ public sealed record ArchiveReceiptModel(
     string Preview)
 {
     public bool IsSavedToDrive => State == "saved_to_drive";
+    public bool IsTerminal => State is "saved_to_drive" or "saved_locally";
     public string StatusDisplay => IsSavedToDrive
         ? Loc.Current.Pick($"已同步至网盘 · {SavedAt}", $"Saved to Drive · {SavedAt}")
-        : Loc.Current.Pick("已提交，等待同步网盘", "Queued for Drive sync");
+        : State == "saved_locally"
+            ? Loc.Current.Pick("已保存在本机日志", "Saved locally")
+            : Loc.Current.Pick("已提交，等待同步网盘", "Queued for Drive sync");
 }
 
 public static class WorkbenchAuthGuard
@@ -1200,9 +1205,13 @@ public static class WorkbenchAuthGuard
     {
         if (string.IsNullOrWhiteSpace(challengeUri) || string.IsNullOrWhiteSpace(challengeHeader) || workbenchUrl is null)
             return false;
+        if (!workbenchUrl.IsAbsoluteUri || !string.Equals(workbenchUrl.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) || !workbenchUrl.IsDefaultPort)
+            return false;
         if (!Uri.TryCreate(challengeUri, UriKind.Absolute, out var reqUri))
             return false;
-        if (!string.Equals(reqUri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(reqUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (!reqUri.IsDefaultPort)
             return false;
         if (!string.Equals(reqUri.Host, workbenchUrl.Host, StringComparison.OrdinalIgnoreCase))
             return false;
@@ -1210,6 +1219,211 @@ public static class WorkbenchAuthGuard
         var match = RealmPattern.Match(challengeHeader);
         return match.Success && string.Equals(match.Groups[1].Value, RequiredRealm, StringComparison.Ordinal);
     }
+}
+
+public static class ExternalUrlGuard
+{
+    private static readonly Regex CloudflareTunnelHostRegex =
+        new(@"\A[a-z0-9-]+\.trycloudflare\.com\z", RegexOptions.CultureInvariant);
+
+    public static bool TryValidate(string? rawUrl, out Uri? validated)
+    {
+        validated = null;
+        if (string.IsNullOrWhiteSpace(rawUrl)) return false;
+        var trimmed = rawUrl.Trim();
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)) return false;
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
+        if (!uri.IsDefaultPort || uri.UserInfo.Length != 0) return false;
+        var host = uri.Host.ToLowerInvariant();
+        bool allowed = string.Equals(host, "accounts.google.com", StringComparison.Ordinal)
+            || CloudflareTunnelHostRegex.IsMatch(host);
+        if (!allowed) return false;
+        validated = uri;
+        return true;
+    }
+
+    public static bool IsAllowed(string? rawUrl) => TryValidate(rawUrl, out _);
+}
+
+public static class PluginValidation
+{
+    public const int MaxManifestBytes = 512 * 1024;
+    public const int MaxConfigBytes = 256 * 1024;
+    public const int MaxWorkflowBytes = 4 * 1024 * 1024;
+    public const int MaxSampleInputBytes = 10 * 1024 * 1024;
+    public const int MaxPluginSettingsBytes = 64 * 1024;
+
+    private static readonly Regex PluginIdRegex = new(@"\A[a-z0-9][a-z0-9_-]{1,47}\z", RegexOptions.CultureInvariant);
+    private static readonly Regex NodeNameRegex = new(@"\A[A-Za-z0-9][A-Za-z0-9._-]{0,79}\z", RegexOptions.CultureInvariant);
+    private static readonly Regex ModelIdRegex = new(@"\A[a-z0-9][a-z0-9_-]{0,63}\z", RegexOptions.CultureInvariant);
+    private static readonly Regex CommitRegex = new(@"\A[0-9a-f]{40}\z", RegexOptions.CultureInvariant);
+    private static readonly Regex RefRegex = new(@"\A[A-Za-z0-9][A-Za-z0-9._/-]{0,119}\z", RegexOptions.CultureInvariant);
+    private static readonly Regex PipSpecRegex = new(@"\A[A-Za-z0-9][A-Za-z0-9._\-,\[\]<>=!~+() ]{0,159}\z", RegexOptions.CultureInvariant);
+    private static readonly Regex FilenameRegex = new(@"\A[\w][\w .()+,@-]{0,199}\z", RegexOptions.CultureInvariant);
+    private static readonly Regex HostCharsRegex = new(@"\A[a-z0-9.:_-]+\z", RegexOptions.CultureInvariant);
+
+    public static readonly IReadOnlySet<string> AllowedConfigExts =
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".json", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".txt" };
+
+    public static readonly IReadOnlySet<string> AllowedInputExts =
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".png", ".jpg", ".jpeg", ".webp", ".wav", ".mp3", ".mp4", ".txt", ".json" };
+
+    public static readonly IReadOnlySet<string> AllowedWorkflowExts =
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".json" };
+
+    public static readonly IReadOnlySet<string> AllowedRequirementsExts =
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".txt" };
+
+    public static readonly IReadOnlyList<string> ForbiddenPipTokens =
+        ["--", " -", ";", "&", "|", "`", "$", "\n", "\r", "\\", "://", "@"];
+
+    public static bool IsValidPluginId(string? value) =>
+        !string.IsNullOrWhiteSpace(value) && PluginIdRegex.IsMatch(value.Trim());
+
+    public static bool IsValidNodeName(string? value) =>
+        !string.IsNullOrWhiteSpace(value) && NodeNameRegex.IsMatch(value.Trim());
+
+    public static bool IsValidModelId(string? value) =>
+        !string.IsNullOrWhiteSpace(value) && ModelIdRegex.IsMatch(value.Trim());
+
+    public static bool IsValidCommit(string? value) =>
+        !string.IsNullOrWhiteSpace(value) && CommitRegex.IsMatch(value.Trim());
+
+    public static bool IsValidGitRef(string? value)
+    {
+        var cleaned = value?.Trim() ?? "";
+        return cleaned.Length > 0 && !cleaned.Contains("..", StringComparison.Ordinal) && RefRegex.IsMatch(cleaned);
+    }
+
+    public static bool IsValidFilename(string? value) =>
+        !string.IsNullOrWhiteSpace(value) && FilenameRegex.IsMatch(value.Trim());
+
+    public static bool IsSafePipSpec(string? spec)
+    {
+        var text = (spec ?? "").Trim();
+        if (text.Length == 0 || text.StartsWith('-')) return false;
+        if (!PipSpecRegex.IsMatch(text)) return false;
+        foreach (var bad in ForbiddenPipTokens)
+        {
+            if (text.Contains(bad, StringComparison.Ordinal)) return false;
+        }
+        return true;
+    }
+
+    public static bool IsSafeRelativePath(string? raw, out string cleaned, IReadOnlySet<string>? allowedExts = null, int maxLen = 300)
+    {
+        cleaned = (raw ?? "").Trim();
+        while (cleaned.StartsWith("./", StringComparison.Ordinal))
+            cleaned = cleaned[2..];
+        if (cleaned.Length == 0 || cleaned.Length > maxLen || cleaned.StartsWith('/'))
+            return false;
+        if (cleaned.IndexOfAny(['\\', ':', '\r', '\n', '\0']) >= 0)
+            return false;
+        var parts = cleaned.Split('/');
+        foreach (var part in parts)
+        {
+            if (part.Length == 0 || part is "." or ".." or ".git" || part != part.Trim())
+                return false;
+        }
+        if (allowedExts is not null)
+        {
+            bool extOk = false;
+            foreach (var ext in allowedExts)
+            {
+                if (cleaned.EndsWith(ext, StringComparison.OrdinalIgnoreCase))
+                {
+                    extOk = true;
+                    break;
+                }
+            }
+            if (!extOk) return false;
+        }
+        return true;
+    }
+
+    public static bool IsPublicIpAddress(IPAddress ip)
+    {
+        if (ip.IsIPv4MappedToIPv6)
+            ip = ip.MapToIPv4();
+        if (IPAddress.IsLoopback(ip)) return false;
+        if (ip.AddressFamily == AddressFamily.InterNetwork)
+        {
+            var b = ip.GetAddressBytes();
+            if (b[0] == 0) return false;                                 // 0.0.0.0/8
+            if (b[0] == 10) return false;                                // 10.0.0.0/8
+            if (b[0] == 100 && b[1] >= 64 && b[1] <= 127) return false;  // 100.64.0.0/10 CGNAT
+            if (b[0] == 127) return false;                               // 127.0.0.0/8 loopback
+            if (b[0] == 169 && b[1] == 254) return false;                // 169.254.0.0/16 link-local
+            if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return false;   // 172.16.0.0/12
+            if (b[0] == 192 && b[1] == 0 && b[2] == 0) return false;     // 192.0.0.0/24
+            if (b[0] == 192 && b[1] == 0 && b[2] == 2) return false;     // 192.0.2.0/24 TEST-NET-1
+            if (b[0] == 192 && b[1] == 168) return false;                // 192.168.0.0/16
+            if (b[0] == 198 && (b[1] == 18 || b[1] == 19)) return false; // 198.18.0.0/15
+            if (b[0] == 198 && b[1] == 51 && b[2] == 100) return false;  // 198.51.100.0/24 TEST-NET-2
+            if (b[0] == 203 && b[1] == 0 && b[2] == 113) return false;   // 203.0.113.0/24 TEST-NET-3
+            if (b[0] >= 224) return false;                               // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved
+            return true;
+        }
+        if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+        {
+            if (ip.Equals(IPAddress.IPv6Any) || ip.Equals(IPAddress.IPv6None) || ip.Equals(IPAddress.IPv6Loopback))
+                return false;
+            if (ip.IsIPv6LinkLocal || ip.IsIPv6SiteLocal || ip.IsIPv6Multicast)
+                return false;
+            var b = ip.GetAddressBytes();
+            if ((b[0] & 0xfe) == 0xfc) return false;                     // fc00::/7 ULA
+            if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return false;     // fe80::/10 link-local
+            if (b[0] == 0xff) return false;                              // ff00::/8 multicast
+            if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0d && b[3] == 0xb8) return false; // 2001:db8::/32
+            if (b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b) return false; // 64:ff9b::/96
+            if ((b[0] & 0xe0) != 0x20) return false;                     // restrict to global unicast 2000::/3
+            return true;
+        }
+        return false;
+    }
+
+    public static bool IsPublicHost(string? rawHost)
+    {
+        if (string.IsNullOrWhiteSpace(rawHost)) return false;
+        var host = rawHost.Trim().Trim('[', ']').TrimEnd('.').ToLowerInvariant();
+        if (host.Length == 0) return false;
+        if (host is "localhost" or "localhost.localdomain"
+            || host.EndsWith(".local", StringComparison.Ordinal)
+            || host.EndsWith(".internal", StringComparison.Ordinal)
+            || host.EndsWith(".localhost", StringComparison.Ordinal))
+            return false;
+        if (!HostCharsRegex.IsMatch(host)) return false;
+        if (IPAddress.TryParse(host, out var ip))
+            return IsPublicIpAddress(ip);
+        return host.Contains('.');
+    }
+
+    public static bool IsPublicHttpsUrl(string? rawUrl, out Uri? uri, bool rejectQuery = false)
+    {
+        uri = null;
+        if (string.IsNullOrWhiteSpace(rawUrl)) return false;
+        var trimmed = rawUrl.Trim();
+        if (trimmed.Contains('\\')) return false;
+        foreach (var ch in trimmed)
+        {
+            if (ch <= 32 || ch == 127) return false;
+        }
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var parsed)) return false;
+        if (!string.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
+        if (!parsed.IsDefaultPort || parsed.UserInfo.Length != 0 || parsed.Fragment.Length != 0) return false;
+        if (rejectQuery && parsed.Query.Length != 0) return false;
+        if (!IsPublicHost(parsed.Host)) return false;
+        uri = parsed;
+        return true;
+    }
+
+    public static string DefaultRelativeForCategory(string kind) => kind switch
+    {
+        "logs" or "workflows" or "input" or "output" => kind,
+        "ultralytics_bbox" => "models/ultralytics/bbox",
+        "ultralytics_segm" => "models/ultralytics/segm",
+        _ => $"models/{kind}",
+    };
 }
 
 public static class RequestValidation

@@ -47,10 +47,16 @@ public sealed class LocalGoogleAndDrive : IDisposable
         "openid"
     ];
 
-    private static readonly HashSet<string> WriteCategories = new(StringComparer.Ordinal) { "logs", "output", "workflows" };
+    private static readonly HashSet<string> DriveScopeSet = new(DriveScopes, StringComparer.Ordinal);
+    private static readonly HashSet<string> ColabScopeSet = new(ColabScopes, StringComparer.Ordinal);
+    private static readonly HashSet<string> WriteCategories = new(StringComparer.Ordinal) { "logs", "output", "workflows", "input" };
 
     private readonly LocalStateStore _store;
-    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(30) };
+    private readonly HttpClient _http = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
+    {
+        Timeout = TimeSpan.FromSeconds(30)
+    };
+    private readonly SemaphoreSlim _tokenLock = new(1, 1);
     private readonly object _flowLock = new();
     private LoginFlow? _flow;
     public string CallbackUrl { get; set; } = "http://127.0.0.1:8765/google/callback";
@@ -217,32 +223,66 @@ public sealed class LocalGoogleAndDrive : IDisposable
 
     public async Task<(string AccessToken, int ExpiresIn)> GetAccessTokenAsync(string service, CancellationToken ct = default)
     {
-        var grants = _store.GetObject("grants.json");
-        var grant = grants[service] as JsonObject
-            ?? throw new LocalProblemException("google_sign_in_required", $"Complete {service} authorization.", 401);
-        var client = service == "drive"
-            ? (LoadDriveOAuthClient() ?? throw new LocalProblemException("oauth_not_configured", "Drive OAuth client missing.", 401))
-            : ColabOAuthClient;
-
-        var expires = grant["expires"]?.GetValue<double>() ?? 0;
-        if (expires < NowEpoch() + 180)
+        await _tokenLock.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            var refresh = grant["refresh"]?.GetValue<string>() ?? "";
-            var payload = await ExchangeTokenAsync(service, client, new Dictionary<string, string>
+            var grants = _store.GetObject("grants.json");
+            var grant = grants[service] as JsonObject
+                ?? throw new LocalProblemException("google_sign_in_required", $"Complete {service} authorization.", 401);
+            var client = service == "drive"
+                ? (LoadDriveOAuthClient() ?? throw new LocalProblemException("oauth_not_configured", "Drive OAuth client missing.", 401))
+                : ColabOAuthClient;
+
+            var expires = grant["expires"]?.GetValue<double>() ?? 0;
+            if (expires < NowEpoch() + 180)
             {
-                ["grant_type"] = "refresh_token",
-                ["refresh_token"] = refresh,
-            }, ct).ConfigureAwait(false);
-            var access = payload["access_token"]?.GetValue<string>() ?? "";
-            var expiresIn = payload["expires_in"]?.GetValue<int>() ?? 3600;
-            grant["access"] = access;
-            grant["expires"] = NowEpoch() + expiresIn;
-            var nextRefresh = payload["refresh_token"]?.GetValue<string>();
-            if (!string.IsNullOrWhiteSpace(nextRefresh)) grant["refresh"] = nextRefresh;
-            _store.PutNode("grants.json", grants);
-            return (access, expiresIn);
+                var refresh = grant["refresh"]?.GetValue<string>() ?? "";
+                var payload = await ExchangeTokenAsync(service, client, new Dictionary<string, string>
+                {
+                    ["grant_type"] = "refresh_token",
+                    ["refresh_token"] = refresh,
+                }, ct).ConfigureAwait(false);
+                var access = payload["access_token"]?.GetValue<string>() ?? "";
+                var expiresIn = payload["expires_in"]?.GetValue<int>() ?? 3600;
+                var nextRefresh = payload["refresh_token"]?.GetValue<string>();
+
+                // Re-read grants.json right before write so concurrent edits to the other service are preserved.
+                var latestGrants = _store.GetObject("grants.json");
+                var latestGrant = latestGrants[service] as JsonObject;
+                if (latestGrant is null)
+                {
+                    latestGrant = (JsonObject)grant.DeepClone();
+                    latestGrants[service] = latestGrant;
+                }
+                latestGrant["access"] = access;
+                latestGrant["expires"] = NowEpoch() + expiresIn;
+                if (!string.IsNullOrWhiteSpace(nextRefresh)) latestGrant["refresh"] = nextRefresh;
+                _store.PutNode("grants.json", latestGrants);
+                return (access, expiresIn);
+            }
+            return (grant["access"]?.GetValue<string>() ?? "", Math.Max(1, (int)(expires - NowEpoch())));
         }
-        return (grant["access"]?.GetValue<string>() ?? "", Math.Max(1, (int)(expires - NowEpoch())));
+        finally
+        {
+            _tokenLock.Release();
+        }
+    }
+
+    private static HashSet<string> ParseScopes(JsonObject payload)
+    {
+        var raw = payload["scope"]?.GetValue<string>() ?? "";
+        var result = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var part in raw.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var normalized = part switch
+            {
+                "email" => "https://www.googleapis.com/auth/userinfo.email",
+                "profile" => "https://www.googleapis.com/auth/userinfo.profile",
+                _ => part,
+            };
+            result.Add(normalized);
+        }
+        return result;
     }
 
     private async Task<JsonObject> ExchangeCodeAsync(
@@ -259,8 +299,12 @@ public sealed class LocalGoogleAndDrive : IDisposable
         var access = payload["access_token"]?.GetValue<string>() ?? "";
         var refresh = payload["refresh_token"]?.GetValue<string>() ?? "";
         var expiresIn = payload["expires_in"]?.GetValue<int>() ?? 3600;
-        if (string.IsNullOrWhiteSpace(refresh))
-            throw new LocalProblemException("google_scopes_missing", $"Google did not return an offline refresh token for {name}.", 403);
+        var granted = ParseScopes(payload);
+        var required = name == "drive"
+            ? DriveScopeSet.Where(s => s != "openid")
+            : ColabScopeSet.Where(s => s is not ("openid" or "https://www.googleapis.com/auth/userinfo.profile"));
+        if (string.IsNullOrWhiteSpace(refresh) || required.Any(reqScope => !granted.Contains(reqScope)))
+            throw new LocalProblemException("google_scopes_missing", $"Consent did not grant offline access and the required {name} scopes.", 403);
 
         using var req = new HttpRequestMessage(HttpMethod.Get, UserInfoUrl);
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", access);
@@ -269,10 +313,17 @@ public sealed class LocalGoogleAndDrive : IDisposable
             throw new LocalProblemException("google_identity_unavailable", "Could not verify Google account identity.", 502);
         var user = JsonNode.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false)) as JsonObject
             ?? throw new LocalProblemException("google_identity_unavailable", "Invalid userinfo response.", 502);
+        bool emailVerified = user["email_verified"] is JsonValue evVal && evVal.TryGetValue<bool>(out var isVerified) && isVerified;
+        if (!emailVerified)
+            throw new LocalProblemException("google_identity_unavailable", "Google account email is not verified.", 502);
         var email = user["email"]?.GetValue<string>() ?? throw new LocalProblemException("google_identity_unavailable", "Missing account email.", 502);
+        var scopesArr = new JsonArray();
+        foreach (var s in granted.OrderBy(x => x, StringComparer.Ordinal))
+            scopesArr.Add(s);
         return new JsonObject
         {
             ["email"] = email,
+            ["scopes"] = scopesArr,
             ["access"] = access,
             ["refresh"] = refresh,
             ["expires"] = NowEpoch() + expiresIn,
@@ -288,8 +339,27 @@ public sealed class LocalGoogleAndDrive : IDisposable
         var text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
             throw new LocalProblemException("google_grant_rejected", $"Google rejected the {name} grant; authorize again.", 401);
-        return JsonNode.Parse(text) as JsonObject
-            ?? throw new LocalProblemException("google_unavailable", "Invalid Google token response.", 502);
+        JsonObject payload;
+        try
+        {
+            payload = JsonNode.Parse(text) as JsonObject
+                ?? throw new LocalProblemException("google_unavailable", "Invalid Google token response.", 502);
+        }
+        catch (JsonException)
+        {
+            throw new LocalProblemException("google_unavailable", "Invalid Google token response.", 502);
+        }
+        var access = payload["access_token"]?.GetValue<string>();
+        bool validExpiry = payload["expires_in"] is JsonValue expVal && expVal.TryGetValue<int>(out var expSec) && expSec >= 1;
+        if (string.IsNullOrWhiteSpace(access) || !validExpiry)
+            throw new LocalProblemException("google_unavailable", "Google token service returned invalid data.", 502);
+        if (name == "drive")
+        {
+            var granted = ParseScopes(payload);
+            if (granted.Any(s => !DriveScopeSet.Contains(s)))
+                throw new LocalProblemException("drive_scope_not_isolated", "The Drive grant contains unrelated scopes.", 403);
+        }
+        return payload;
     }
 
     // -------------------------------------------------------------------------
@@ -480,6 +550,21 @@ public sealed class LocalGoogleAndDrive : IDisposable
             ct).ConfigureAwait(false);
     }
 
+    public async Task ArchiveRowAsync(string logsFolderId, JsonObject row, CancellationToken ct = default)
+    {
+        var at = row["at"]?.GetValue<string>() ?? LocalStateStore.UtcStamp();
+        var date = at.Length >= 10 ? at[..10] : "unknown";
+        var hour = at.Length >= 13 ? at[11..13] : "00";
+        var sid = row["session_id"]?.GetValue<string>();
+        var sessionDir = string.IsNullOrWhiteSpace(sid) ? "general" : sid;
+        var targetDir = await EnsureFolderPathAsync(logsFolderId, $"{date}/{hour}/{sessionDir}", ct).ConfigureAwait(false);
+        var archiveId = row["archive_id"]?.GetValue<string>() ?? Guid.NewGuid().ToString("N");
+        var ev = row["event"]?.GetValue<string>() ?? "feedback";
+        var filename = $"{ev}-{archiveId}.json";
+        var bytes = Encoding.UTF8.GetBytes(row.ToJsonString());
+        await UploadFileAsync(targetDir["id"]!.GetValue<string>(), filename, bytes, "application/json", ct).ConfigureAwait(false);
+    }
+
     public async Task<bool> TrashChildFolderAsync(string parentId, string name, CancellationToken ct = default)
     {
         var existing = await MatchChildAsync(parentId, name, isFolder: true, ct).ConfigureAwait(false);
@@ -591,5 +676,9 @@ public sealed class LocalGoogleAndDrive : IDisposable
     private static string RandomUrlSafe(int bytes) =>
         Convert.ToBase64String(RandomNumberGenerator.GetBytes(bytes)).Replace('+', '-').Replace('/', '_').TrimEnd('=');
 
-    public void Dispose() => _http.Dispose();
+    public void Dispose()
+    {
+        _http.Dispose();
+        _tokenLock.Dispose();
+    }
 }
