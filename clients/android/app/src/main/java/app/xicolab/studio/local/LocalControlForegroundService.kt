@@ -35,6 +35,7 @@ object LocalRuntimeHost {
         val token = store.getOrCreateLocalToken()
         val srv = LocalHttpServer(engine, token)
         srv.start(8765)
+        activeCount = engine.activeSessionCount()
         engine.onActiveSessionsChanged = { count ->
             activeCount = count
             LocalControlForegroundService.updateNotification(appCtx, count, srv.baseUrl)
@@ -48,6 +49,7 @@ object LocalRuntimeHost {
     fun stopAll(context: Context) {
         val srv = server ?: return
         server = null
+        activeCount = 0
         runCatching { srv.stop() }
         runCatching { srv.engine.shutdown() }
         LocalControlForegroundService.stop(context.applicationContext)
@@ -69,28 +71,59 @@ class LocalControlForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "XIcolab::LocalDirectKeepalive").apply {
-            setReferenceCounted(false)
-            acquire(6 * 60 * 60 * 1000L)
-        }
+        activeInstance = this
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val url = LocalRuntimeHost.currentServer()?.baseUrl ?: "http://127.0.0.1:8765"
-        val notif = buildNotification(LocalRuntimeHost.currentActiveCount(), url)
+        val srv = LocalRuntimeHost.currentServer()
+        if (srv == null) {
+            releaseWakeLock()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        val activeSessions = LocalRuntimeHost.currentActiveCount()
+        syncWakeLock(activeSessions)
+        val notif = buildNotification(activeSessions, srv.baseUrl)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
             startForeground(NOTIF_ID, notif)
         }
-        return START_STICKY
+        return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            releaseWakeLock()
+            stopSelf()
+        }
     }
 
     override fun onDestroy() {
-        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
+        if (activeInstance === this) activeInstance = null
+        releaseWakeLock()
         wakeLock = null
         super.onDestroy()
+    }
+
+    @Synchronized
+    internal fun syncWakeLock(activeSessions: Int) {
+        if (activeSessions > 0) {
+            val wl = wakeLock ?: (getSystemService(Context.POWER_SERVICE) as PowerManager)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "XIcolab::LocalDirectKeepalive")
+                .apply { setReferenceCounted(false) }
+                .also { wakeLock = it }
+            if (!wl.isHeld) {
+                runCatching { wl.acquire(WAKE_LOCK_TIMEOUT_MS) }
+            }
+        } else {
+            releaseWakeLock()
+        }
+    }
+
+    @Synchronized
+    private fun releaseWakeLock() {
+        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
     }
 
     private fun ensureChannel() {
@@ -124,6 +157,10 @@ class LocalControlForegroundService : Service() {
     companion object {
         private const val CHANNEL_ID = "xicolab_local_runtime"
         private const val NOTIF_ID = 4108
+        private const val WAKE_LOCK_TIMEOUT_MS = 6 * 60 * 60 * 1000L
+
+        @Volatile
+        private var activeInstance: LocalControlForegroundService? = null
 
         fun start(context: Context) {
             val intent = Intent(context, LocalControlForegroundService::class.java)
@@ -141,6 +178,7 @@ class LocalControlForegroundService : Service() {
         }
 
         fun updateNotification(context: Context, activeSessions: Int, url: String) {
+            activeInstance?.syncWakeLock(activeSessions)
             val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val openIntent = Intent(context, MainActivity::class.java)
             val pi = PendingIntent.getActivity(context, 0, openIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)

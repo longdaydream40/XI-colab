@@ -797,7 +797,9 @@ data class GoogleLoginFlowState(
     val expiresInSeconds: Int = 900
 )
 
-data class WorkbenchSessionInfo(val url: URI, val username: String, val password: String)
+data class WorkbenchSessionInfo(val url: URI, val username: String, val password: String) {
+    override fun toString(): String = "WorkbenchSessionInfo(url=$url, username=$username, password=[REDACTED])"
+}
 
 data class ArchiveReceipt(
     val id: String,
@@ -812,10 +814,51 @@ data class ArchiveReceipt(
 object WorkbenchAuthGuard {
     const val REQUIRED_REALM = "XIcolab ComfyUI"
 
-    fun shouldProceed(challengeHost: String?, challengeRealm: String?, workbenchUrl: URI?): Boolean {
+    fun shouldProceed(challengeHost: String?, challengeRealm: String?, workbenchUrl: URI?): Boolean =
+        shouldProceed(challengeHost, challengeRealm, workbenchUrl, null)
+
+    fun shouldProceed(
+        challengeHost: String?,
+        challengeRealm: String?,
+        workbenchUrl: URI?,
+        currentPageUrl: String?
+    ): Boolean {
         if (challengeHost.isNullOrBlank() || challengeRealm == null || workbenchUrl == null) return false
         val expectedHost = workbenchUrl.host ?: return false
-        return challengeHost.equals(expectedHost, ignoreCase = true) && challengeRealm == REQUIRED_REALM
+        if (!workbenchUrl.scheme.equals("https", ignoreCase = true) || (workbenchUrl.port != -1 && workbenchUrl.port != 443)) {
+            return false
+        }
+        if (!challengeHost.equals(expectedHost, ignoreCase = true) || challengeRealm != REQUIRED_REALM) {
+            return false
+        }
+        if (currentPageUrl != null) {
+            if (!shouldAllowNavigation(currentPageUrl, workbenchUrl)) return false
+        }
+        return true
+    }
+
+    fun shouldAllowNavigation(targetUrl: String?, workbenchUrl: URI?): Boolean {
+        if (targetUrl.isNullOrBlank() || workbenchUrl == null) return false
+        val expectedHost = workbenchUrl.host ?: return false
+        val uri = runCatching { URI.create(targetUrl.trim()) }.getOrNull() ?: return false
+        return uri.scheme.equals("https", ignoreCase = true) &&
+            uri.host != null &&
+            uri.host.equals(expectedHost, ignoreCase = true) &&
+            (uri.port == -1 || uri.port == 443)
+    }
+}
+
+object OAuthUrlValidator {
+    private val ALLOWED_OAUTH_HOSTS = setOf("accounts.google.com")
+
+    fun isAllowedOAuthUrl(rawUrl: String?): Boolean {
+        if (rawUrl.isNullOrBlank()) return false
+        val uri = runCatching { URI.create(rawUrl.trim()) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase(Locale.US) ?: return false
+        return uri.scheme.equals("https", ignoreCase = true) &&
+            host in ALLOWED_OAUTH_HOSTS &&
+            uri.rawUserInfo == null &&
+            (uri.port == -1 || uri.port == 443)
     }
 }
 

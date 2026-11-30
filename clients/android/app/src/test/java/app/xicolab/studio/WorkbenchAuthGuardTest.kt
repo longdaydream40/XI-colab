@@ -1,5 +1,6 @@
 package app.xicolab.studio
 
+import app.xicolab.studio.model.OAuthUrlValidator
 import app.xicolab.studio.model.WorkbenchAuthGuard
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -24,5 +25,47 @@ class WorkbenchAuthGuardTest {
         assertFalse(WorkbenchAuthGuard.shouldProceed("verified-run.trycloudflare.com", null, workbench))
         assertFalse(WorkbenchAuthGuard.shouldProceed(null, "XIcolab ComfyUI", workbench))
         assertFalse(WorkbenchAuthGuard.shouldProceed("verified-run.trycloudflare.com", "XIcolab ComfyUI", null))
+        assertFalse(WorkbenchAuthGuard.shouldProceed("verified-run.trycloudflare.com", "XIcolab ComfyUI", URI.create("http://verified-run.trycloudflare.com")))
+    }
+
+    @Test
+    fun `4-arg overload enforces HTTPS scheme, matching host, and default port on currentPageUrl`() {
+        assertTrue(WorkbenchAuthGuard.shouldProceed("verified-run.trycloudflare.com", "XIcolab ComfyUI", workbench, null))
+        assertTrue(WorkbenchAuthGuard.shouldProceed("verified-run.trycloudflare.com", "XIcolab ComfyUI", workbench, "https://verified-run.trycloudflare.com"))
+        assertTrue(WorkbenchAuthGuard.shouldProceed("verified-run.trycloudflare.com", "XIcolab ComfyUI", workbench, "https://verified-run.trycloudflare.com:443/queue"))
+        assertTrue(WorkbenchAuthGuard.shouldProceed("verified-run.trycloudflare.com", "XIcolab ComfyUI", workbench, "HTTPS://VERIFIED-RUN.TRYCLOUDFLARE.COM/index.html"))
+
+        // Downgrade / off-host / alternate port / invalid page URLs must be rejected
+        assertFalse(WorkbenchAuthGuard.shouldProceed("verified-run.trycloudflare.com", "XIcolab ComfyUI", workbench, "http://verified-run.trycloudflare.com/"))
+        assertFalse(WorkbenchAuthGuard.shouldProceed("verified-run.trycloudflare.com", "XIcolab ComfyUI", workbench, "https://verified-run.trycloudflare.com:8443/"))
+        assertFalse(WorkbenchAuthGuard.shouldProceed("verified-run.trycloudflare.com", "XIcolab ComfyUI", workbench, "https://evil.trycloudflare.com/"))
+        assertFalse(WorkbenchAuthGuard.shouldProceed("verified-run.trycloudflare.com", "XIcolab ComfyUI", workbench, "https://sub.verified-run.trycloudflare.com/"))
+        assertFalse(WorkbenchAuthGuard.shouldProceed("verified-run.trycloudflare.com", "XIcolab ComfyUI", workbench, ""))
+        assertFalse(WorkbenchAuthGuard.shouldProceed("verified-run.trycloudflare.com", "XIcolab ComfyUI", workbench, "javascript:alert(1)"))
+    }
+
+    @Test
+    fun `navigation guard blocks non-HTTPS and off-host URLs`() {
+        assertTrue(WorkbenchAuthGuard.shouldAllowNavigation("https://verified-run.trycloudflare.com/", workbench))
+        assertTrue(WorkbenchAuthGuard.shouldAllowNavigation("https://verified-run.trycloudflare.com:443/api/object_info", workbench))
+        assertFalse(WorkbenchAuthGuard.shouldAllowNavigation("http://verified-run.trycloudflare.com/", workbench))
+        assertFalse(WorkbenchAuthGuard.shouldAllowNavigation("https://other.trycloudflare.com/", workbench))
+        assertFalse(WorkbenchAuthGuard.shouldAllowNavigation("https://verified-run.trycloudflare.com:8080/", workbench))
+        assertFalse(WorkbenchAuthGuard.shouldAllowNavigation("file:///etc/passwd", workbench))
+        assertFalse(WorkbenchAuthGuard.shouldAllowNavigation("intent://scan/#Intent;end", workbench))
+        assertFalse(WorkbenchAuthGuard.shouldAllowNavigation(null, workbench))
+    }
+
+    @Test
+    fun `OAuth URL validator restricts system browser launches to Google HTTPS origin`() {
+        assertTrue(OAuthUrlValidator.isAllowedOAuthUrl("https://accounts.google.com/o/oauth2/v2/auth?client_id=abc"))
+        assertTrue(OAuthUrlValidator.isAllowedOAuthUrl("https://accounts.google.com:443/o/oauth2/v2/auth"))
+        assertFalse(OAuthUrlValidator.isAllowedOAuthUrl("http://accounts.google.com/o/oauth2/v2/auth"))
+        assertFalse(OAuthUrlValidator.isAllowedOAuthUrl("https://accounts.google.com.evil.test/o/oauth2/v2/auth"))
+        assertFalse(OAuthUrlValidator.isAllowedOAuthUrl("https://user:pass@accounts.google.com/o/oauth2/v2/auth"))
+        assertFalse(OAuthUrlValidator.isAllowedOAuthUrl("https://accounts.google.com:8443/o/oauth2/v2/auth"))
+        assertFalse(OAuthUrlValidator.isAllowedOAuthUrl("javascript:alert(1)"))
+        assertFalse(OAuthUrlValidator.isAllowedOAuthUrl(""))
+        assertFalse(OAuthUrlValidator.isAllowedOAuthUrl(null))
     }
 }

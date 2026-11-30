@@ -1,6 +1,7 @@
 package app.xicolab.studio.viewmodel
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.xicolab.studio.data.ControlApiException
@@ -41,8 +42,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.net.URI
+import java.nio.charset.StandardCharsets
 
 enum class AppDestination(val titleZh: String, val titleEn: String, val shortZh: String, val shortEn: String) {
     DASHBOARD("实例与启动", "Instances", "实例", "Home"),
@@ -167,6 +172,13 @@ data class ComfyUiState(
             if (fromMounts.isNotEmpty()) return fromMounts
             return snapshot.mappings.folders.keys.filter { it in modelSet }.sorted()
         }
+
+    override fun toString(): String =
+        "ComfyUiState(destination=$destination, connectionMode=$connectionMode, isConnected=$isConnected, " +
+            "isDisconnected=$isDisconnected, localEndpoint=$localEndpoint, " +
+            "localToken=${if (localToken != null) "[REDACTED]" else "null"}, " +
+            "hasSavedToken=$hasSavedToken, selectedSessionId=$selectedSessionId, " +
+            "activeCount=${snapshot.activeCount}, workbench=${workbench?.toString() ?: "null"})"
 }
 
 class ComfyViewModel(application: Application) : AndroidViewModel(application) {
@@ -176,6 +188,7 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
     private val _ui = MutableStateFlow(ComfyUiState())
     val ui: StateFlow<ComfyUiState> = _ui.asStateFlow()
 
+    private val modeSwitchMutex = Mutex()
     private var pollingJob: Job? = null
     private var clockJob: Job? = null
     private var loginPollJob: Job? = null
@@ -191,9 +204,7 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
         val savedMode = tokenStore.loadConnectionMode()
         val savedDevMode = tokenStore.loadLocalDevMode()
         val savedServer = tokenStore.loadServerUrl()
-        val savedToken = tokenStore.loadToken()
         val savedLogsCutoff = tokenStore.loadLogsClearedBefore()
-        val hasLocalOAuth = runCatching { LocalGoogleAndDrive(LocalStateStore(application)).hasDriveOAuthClient }.getOrDefault(false)
 
         _ui.update {
             it.copy(
@@ -201,22 +212,35 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
                 language = savedLang,
                 connectionMode = savedMode,
                 localDevMode = savedDevMode,
-                hasLocalDriveOAuth = hasLocalOAuth,
                 serverUrlInput = savedServer,
-                hasSavedToken = savedMode == ConnectionMode.LOCAL_DIRECT || savedToken != null,
+                hasSavedToken = savedMode == ConnectionMode.LOCAL_DIRECT,
                 logsClearedBefore = savedLogsCutoff,
                 driveStack = listOf(DriveBreadcrumb("root", pick("我的云端硬盘", "My Drive", savedLang)))
             )
         }
 
-        startClockTicker()
-
-        if (savedMode == ConnectionMode.LOCAL_DIRECT) {
-            activateLocalDirectMode(showToast = false)
-        } else if (savedToken != null) {
-            ServerConfigValidator.normalizeAndValidateOrigin(savedServer, savedLang.isEn).onSuccess { uri ->
-                repository.configure(uri, savedToken)
-                connectAndSync(showToast = false)
+        viewModelScope.launch {
+            modeSwitchMutex.withLock {
+                val (savedToken, hasLocalOAuth) = withContext(Dispatchers.IO) {
+                    val tok = tokenStore.loadToken()
+                    val localOAuth = runCatching { LocalGoogleAndDrive(LocalStateStore(getApplication())).hasDriveOAuthClient }.getOrDefault(false)
+                    tok to localOAuth
+                }
+                _ui.update { cur ->
+                    cur.copy(
+                        hasLocalDriveOAuth = hasLocalOAuth,
+                        hasSavedToken = cur.connectionMode == ConnectionMode.LOCAL_DIRECT || savedToken != null
+                    )
+                }
+                val activeMode = _ui.value.connectionMode
+                if (activeMode == ConnectionMode.LOCAL_DIRECT) {
+                    activateLocalDirectModeLocked(showToast = false)
+                } else if (savedToken != null) {
+                    ServerConfigValidator.normalizeAndValidateOrigin(savedServer, savedLang.isEn).onSuccess { uri ->
+                        repository.configure(uri, savedToken)
+                        connectAndSync(showToast = false)
+                    }
+                }
             }
         }
     }
@@ -317,81 +341,85 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setConnectionMode(mode: ConnectionMode) {
-        if (_ui.value.connectionMode == mode) return
-        if (_ui.value.snapshot.hasAnyActiveSession) {
-            showToast(msg("请先停止所有运行中的实例再切换运行模式", "Stop all active instances before switching run mode."), isError = true)
-            return
-        }
-        tokenStore.saveConnectionMode(mode)
-        pollingJob?.cancel()
-        loginPollJob?.cancel()
-        _ui.update {
-            it.copy(
-                connectionMode = mode,
-                workbench = null,
-                preflight = null,
-                mappingsDirty = false,
-                loginFlow = null,
-                loginError = null,
-                connectionError = null
-            )
-        }
-        if (mode == ConnectionMode.LOCAL_DIRECT) {
-            activateLocalDirectMode(showToast = true)
-            return
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            LocalRuntimeHost.stopAll(getApplication())
-        }
-        repository.clearConfiguration()
-        val savedServer = tokenStore.loadServerUrl()
-        val savedToken = tokenStore.loadToken()
-        _ui.update {
-            it.copy(
-                localEndpoint = null,
-                localToken = null,
-                serverUrlInput = savedServer,
-                hasSavedToken = savedToken != null,
-                isConnected = false,
-                isDisconnected = false,
-                controlRttMs = null,
-                snapshot = if (savedToken == null) ControlSnapshot() else it.snapshot
-            )
-        }
-        if (savedToken != null) {
-            ServerConfigValidator.normalizeAndValidateOrigin(savedServer, lang.isEn).onSuccess { uri ->
-                repository.configure(uri, savedToken)
-                connectAndSync(showToast = true)
-            }
-        } else {
-            showToast(msg("已切换为远程控制端模式，请填写服务器地址与令牌", "Switched to Remote Server mode. Enter server URL and token."))
-        }
-    }
-
-    private fun activateLocalDirectMode(showToast: Boolean) {
         viewModelScope.launch {
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    val srv = LocalRuntimeHost.ensureStarted(getApplication())
-                    srv.engine.devMode = _ui.value.localDevMode
-                    srv
+            modeSwitchMutex.withLock {
+                if (_ui.value.connectionMode == mode) return@withLock
+                if (_ui.value.snapshot.hasAnyActiveSession) {
+                    showToast(msg("请先停止所有运行中的实例再切换运行模式", "Stop all active instances before switching run mode."), isError = true)
+                    return@withLock
                 }
-            }.onSuccess { srv ->
-                repository.configure(URI.create(srv.baseUrl), srv.token)
+                pollingJob?.cancel()
+                loginPollJob?.cancel()
+                withContext(Dispatchers.IO) {
+                    tokenStore.saveConnectionMode(mode)
+                }
                 _ui.update {
                     it.copy(
-                        connectionMode = ConnectionMode.LOCAL_DIRECT,
-                        localEndpoint = srv.baseUrl,
-                        localToken = srv.token,
-                        hasLocalDriveOAuth = srv.engine.google.hasDriveOAuthClient,
-                        hasSavedToken = true,
+                        connectionMode = mode,
+                        workbench = null,
+                        preflight = null,
+                        mappingsDirty = false,
+                        loginFlow = null,
+                        loginError = null,
                         connectionError = null
                     )
                 }
-                connectAndSync(showToast = showToast)
-            }.onFailure { err ->
-                handleConnectionFailure(err, notifyToast = true)
+                syncPreflightClockTicker()
+                if (mode == ConnectionMode.LOCAL_DIRECT) {
+                    activateLocalDirectModeLocked(showToast = true)
+                    return@withLock
+                }
+                val (savedServer, savedToken) = withContext(Dispatchers.IO) {
+                    LocalRuntimeHost.stopAll(getApplication())
+                    tokenStore.loadServerUrl() to tokenStore.loadToken()
+                }
+                repository.clearConfiguration()
+                _ui.update {
+                    it.copy(
+                        localEndpoint = null,
+                        localToken = null,
+                        serverUrlInput = savedServer,
+                        hasSavedToken = savedToken != null,
+                        isConnected = false,
+                        isDisconnected = false,
+                        controlRttMs = null,
+                        snapshot = if (savedToken == null) ControlSnapshot() else it.snapshot
+                    )
+                }
+                if (savedToken != null) {
+                    ServerConfigValidator.normalizeAndValidateOrigin(savedServer, lang.isEn).onSuccess { uri ->
+                        repository.configure(uri, savedToken)
+                        connectAndSync(showToast = true)
+                    }
+                } else {
+                    showToast(msg("已切换为远程控制端模式，请填写服务器地址与令牌", "Switched to Remote Server mode. Enter server URL and token."))
+                }
             }
+        }
+    }
+
+    private suspend fun activateLocalDirectModeLocked(showToast: Boolean) {
+        runCatching {
+            withContext(Dispatchers.IO) {
+                val srv = LocalRuntimeHost.ensureStarted(getApplication())
+                srv.engine.devMode = _ui.value.localDevMode
+                srv to srv.engine.google.hasDriveOAuthClient
+            }
+        }.onSuccess { (srv, hasOAuth) ->
+            repository.configure(URI.create(srv.baseUrl), srv.token)
+            _ui.update {
+                it.copy(
+                    connectionMode = ConnectionMode.LOCAL_DIRECT,
+                    localEndpoint = srv.baseUrl,
+                    localToken = srv.token,
+                    hasLocalDriveOAuth = hasOAuth,
+                    hasSavedToken = true,
+                    connectionError = null
+                )
+            }
+            connectAndSync(showToast = showToast)
+        }.onFailure { err ->
+            handleConnectionFailure(err, notifyToast = true)
         }
     }
 
@@ -405,10 +433,51 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun importLocalDriveOAuthUri(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val stream = getApplication<Application>().contentResolver.openInputStream(uri)
+                        ?: throw LocalProblemException("invalid_oauth_json", "Could not open the selected file.", 422)
+                    val rawJson = stream.use { input ->
+                        val out = ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        var total = 0
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > MAX_OAUTH_JSON_BYTES) {
+                                throw LocalProblemException("invalid_oauth_json", "OAuth JSON file exceeds 256 KB limit.", 422)
+                            }
+                            out.write(buf, 0, n)
+                        }
+                        String(out.toByteArray(), StandardCharsets.UTF_8)
+                    }
+                    if (rawJson.isBlank()) {
+                        throw LocalProblemException("invalid_oauth_json", "Selected OAuth JSON file is empty.", 422)
+                    }
+                    val google = LocalRuntimeHost.currentServer()?.engine?.google
+                        ?: LocalGoogleAndDrive(LocalStateStore(getApplication()))
+                    google.saveDriveOAuthFromJson(rawJson)
+                    google.hasDriveOAuthClient
+                }
+            }.onSuccess { configured ->
+                _ui.update { it.copy(hasLocalDriveOAuth = configured) }
+                showToast(msg("Google Drive OAuth JSON 已加密保存，现在可以开始 Google 授权", "Google Drive OAuth JSON encrypted & saved. Ready to authorize Google!"))
+            }.onFailure { err ->
+                showToast(friendlyThrowable(err), isError = true)
+            }
+        }
+    }
+
     fun importLocalDriveOAuthJson(rawJson: String) {
         viewModelScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
+                    if (rawJson.toByteArray(StandardCharsets.UTF_8).size > MAX_OAUTH_JSON_BYTES) {
+                        throw LocalProblemException("invalid_oauth_json", "OAuth JSON exceeds 256 KB limit.", 422)
+                    }
                     val google = LocalRuntimeHost.currentServer()?.engine?.google
                         ?: LocalGoogleAndDrive(LocalStateStore(getApplication()))
                     google.saveDriveOAuthFromJson(rawJson)
@@ -462,29 +531,35 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val uri = originResult.getOrThrow()
-        val effectiveToken = if (!newToken.isNullOrBlank()) {
-            val cleaned = newToken.trim()
-            if (!ServerConfigValidator.isValidToken(cleaned)) {
-                val m = msg("配对令牌须为 32–128 位字母、数字、下划线或短横线", "Token must be 32–128 URL-safe characters.")
-                _ui.update { it.copy(connectionError = m) }
-                showToast(m, isError = true)
-                return
-            }
-            tokenStore.saveToken(cleaned)
-            cleaned
-        } else {
-            tokenStore.loadToken()
-        }
-        if (effectiveToken == null) {
-            val m = msg("请输入配对令牌", "Please enter your pairing token.")
+        val cleanedNew = newToken?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanedNew != null && !ServerConfigValidator.isValidToken(cleanedNew)) {
+            val m = msg("配对令牌须为 32–128 位字母、数字、下划线或短横线", "Token must be 32–128 URL-safe characters.")
             _ui.update { it.copy(connectionError = m) }
             showToast(m, isError = true)
             return
         }
-        tokenStore.saveServerUrl(uri.toString())
-        repository.configure(uri, effectiveToken)
-        _ui.update { it.copy(serverUrlInput = uri.toString(), hasSavedToken = true, connectionError = null) }
-        connectAndSync(showToast = true)
+        viewModelScope.launch {
+            val effectiveToken = withContext(Dispatchers.IO) {
+                if (cleanedNew != null) {
+                    tokenStore.saveToken(cleanedNew)
+                    cleanedNew
+                } else {
+                    tokenStore.loadToken()
+                }
+            }
+            if (effectiveToken == null) {
+                val m = msg("请输入配对令牌", "Please enter your pairing token.")
+                _ui.update { it.copy(connectionError = m) }
+                showToast(m, isError = true)
+                return@launch
+            }
+            withContext(Dispatchers.IO) {
+                tokenStore.saveServerUrl(uri.toString())
+            }
+            repository.configure(uri, effectiveToken)
+            _ui.update { it.copy(serverUrlInput = uri.toString(), hasSavedToken = true, connectionError = null) }
+            connectAndSync(showToast = true)
+        }
     }
 
     fun clearSavedToken() {
@@ -617,13 +692,23 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun startClockTicker() {
-        clockJob?.cancel()
+    private fun syncPreflightClockTicker() {
+        val pf = _ui.value.preflight
+        if (pf == null || !pf.isValidAt()) {
+            clockJob?.cancel()
+            clockJob = null
+            return
+        }
+        if (clockJob?.isActive == true) return
         clockJob = viewModelScope.launch {
             while (isActive) {
+                val curPf = _ui.value.preflight ?: break
+                val now = System.currentTimeMillis() / 1000L
+                _ui.update { it.copy(nowEpochSec = now) }
+                if (!curPf.isValidAt(now.toDouble())) break
                 delay(1_000L)
-                _ui.update { it.copy(nowEpochSec = System.currentTimeMillis() / 1000L) }
             }
+            clockJob = null
         }
     }
 
@@ -765,6 +850,7 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
                     _ui.update { cur ->
                         cur.copy(isCompletingLogin = false, loginFlow = null, preflight = null, snapshot = cur.snapshot.copy(google = accounts))
                     }
+                    syncPreflightClockTicker()
                     showToast(msg("Google 双步授权已完成", "Google authorization completed."))
                     refreshStateOnce(silent = true)
                 }
@@ -923,6 +1009,7 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
                     _ui.update { cur ->
                         cur.copy(isSavingMappings = false, mappingsDraft = saved, mappingsDirty = false, preflight = null, snapshot = cur.snapshot.copy(mappings = saved))
                     }
+                    syncPreflightClockTicker()
                     showToast(msg("目录配置已保存", "Folder mappings saved."))
                 }
                 .onFailure { err ->
@@ -941,7 +1028,14 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
             _ui.update { it.copy(isPreflighting = true) }
             runCatching { repository.runPreflight() }
                 .onSuccess { result ->
-                    _ui.update { it.copy(isPreflighting = false, preflight = result) }
+                    _ui.update {
+                        it.copy(
+                            isPreflighting = false,
+                            preflight = result,
+                            nowEpochSec = System.currentTimeMillis() / 1000L
+                        )
+                    }
+                    syncPreflightClockTicker()
                     showToast(
                         if (result.ok) msg("网盘目录检查通过！", "Drive check passed!")
                         else msg("发现 ${result.errors.size} 处目录问题", "Found ${result.errors.size} folder issue(s)."),
@@ -986,6 +1080,7 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
                             snapshot = state.snapshot.copy(session = created, sessions = nextList)
                         )
                     }
+                    syncPreflightClockTicker()
                     showToast(
                         if (targetGpu == "CPU") msg("正在启动无卡下载实例（CPU）…", "Launching CPU Download Mode...")
                         else msg("正在启动 $targetGpu 实例…", "Launching $targetGpu instance...")
@@ -1330,5 +1425,9 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { showToast(friendlyThrowable(it), isError = true) }
         }
+    }
+
+    private companion object {
+        const val MAX_OAUTH_JSON_BYTES = 256 * 1024
     }
 }

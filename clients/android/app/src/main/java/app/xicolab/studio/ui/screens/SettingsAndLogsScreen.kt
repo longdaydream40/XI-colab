@@ -1,10 +1,13 @@
 package app.xicolab.studio.ui.screens
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.PersistableBundle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
@@ -74,6 +77,7 @@ import androidx.compose.ui.unit.sp
 import app.xicolab.studio.R
 import app.xicolab.studio.model.ControlEventItem
 import app.xicolab.studio.model.HumanLabels
+import app.xicolab.studio.model.OAuthUrlValidator
 import app.xicolab.studio.security.AppThemeMode
 import app.xicolab.studio.security.ConnectionMode
 import app.xicolab.studio.ui.i18n.AppLanguage
@@ -110,7 +114,18 @@ fun SettingsAndLogsScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Bo
                 LanguageCard(ui = ui, vm = vm)
                 ThemeAppearanceCard(ui = ui, vm = vm)
                 ServerConnectionCard(ui = ui, vm = vm)
-                GoogleOAuthCard(ui = ui, vm = vm, onOpenUrl = { openSystemBrowser(context, it) })
+                GoogleOAuthCard(
+                    ui = ui,
+                    vm = vm,
+                    onOpenUrl = { url ->
+                        if (!openSystemBrowser(context, url)) {
+                            vm.showToast(
+                                if (ui.language.isEn) "Blocked untrusted OAuth URL." else "已拦截非受信的 OAuth 授权地址",
+                                isError = true
+                            )
+                        }
+                    }
+                )
                 DownloadSecretsCard(ui = ui, vm = vm)
             }
         }
@@ -325,13 +340,7 @@ private fun ServerConnectionCard(ui: ComfyUiState, vm: ComfyViewModel) {
 
     val oauthJsonPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-            }.onSuccess { text ->
-                if (!text.isNullOrBlank()) vm.importLocalDriveOAuthJson(text)
-            }.onFailure { err ->
-                vm.showToast(err.message ?: if (en) "Failed to read JSON file." else "读取 JSON 文件失败", isError = true)
-            }
+            vm.importLocalDriveOAuthUri(uri)
         }
     }
 
@@ -412,7 +421,13 @@ private fun ServerConnectionCard(ui: ComfyUiState, vm: ComfyViewModel) {
                         onClick = {
                             val envText = "XICOLAB_SERVER=${ui.localEndpoint}\nXICOLAB_TOKEN=${ui.localToken}"
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            cm?.setPrimaryClip(ClipData.newPlainText("XIcolab Local Agent", envText))
+                            val clip = ClipData.newPlainText("XIcolab Local Agent", envText)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                clip.description.extras = PersistableBundle().apply {
+                                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                                }
+                            }
+                            cm?.setPrimaryClip(clip)
                             vm.showToast(if (en) "Copied local Agent endpoint & token." else "已复制本机 Agent 地址与令牌")
                         }
                     )
@@ -976,8 +991,13 @@ private fun EventsTimelineCard(ui: ComfyUiState, vm: ComfyViewModel) {
     }
 }
 
-private fun openSystemBrowser(context: Context, url: String) {
-    val uri = Uri.parse(url)
-    runCatching { CustomTabsIntent.Builder().build().launchUrl(context, uri) }
-        .onFailure { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+private fun openSystemBrowser(context: Context, url: String): Boolean {
+    if (!OAuthUrlValidator.isAllowedOAuthUrl(url)) return false
+    val uri = Uri.parse(url.trim())
+    if (!"https".equals(uri.scheme, ignoreCase = true) || !"accounts.google.com".equals(uri.host, ignoreCase = true)) {
+        return false
+    }
+    val launched = runCatching { CustomTabsIntent.Builder().build().launchUrl(context, uri) }.isSuccess ||
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
+    return launched
 }

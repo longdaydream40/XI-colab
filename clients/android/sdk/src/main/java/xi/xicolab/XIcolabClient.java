@@ -281,9 +281,10 @@ public final class XIcolabClient {
 
         private Workbench(URI url, String username, String password) {
             String host = url.getHost();
+            String path = url.getPath();
             if (!"https".equals(url.getScheme()) || host == null || !host.matches("[a-z0-9-]+\\.trycloudflare\\.com")
                     || url.getUserInfo() != null || url.getPort() != -1 || url.getQuery() != null
-                    || url.getFragment() != null || !url.getPath().isEmpty()) {
+                    || url.getFragment() != null || path == null || !(path.isEmpty() || path.equals("/"))) {
                 throw new IllegalArgumentException("Unexpected workbench URL");
             }
             this.url = url;

@@ -2,14 +2,18 @@ package app.xicolab.studio.ui.screens
 
 import android.annotation.SuppressLint
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.PersistableBundle
 import android.view.ViewGroup
 import android.webkit.HttpAuthHandler
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -55,6 +59,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -285,6 +290,8 @@ private fun ComfySecureWebView(
     onWebViewReady: (WebView) -> Unit
 ) {
     val activeUrl = workbench.url.toString()
+    val latestWorkbench by rememberUpdatedState(workbench)
+    val latestOnProgress by rememberUpdatedState(onProgress)
     var lastLoadedUrl by remember { mutableStateOf<String?>(null) }
     var holder by remember { mutableStateOf<WebView?>(null) }
     var pendingFiles by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
@@ -322,7 +329,7 @@ private fun ComfySecureWebView(
                     allowContentAccess = false
                 }
                 webChromeClient = object : WebChromeClient() {
-                    override fun onProgressChanged(view: WebView?, newProgress: Int) = onProgress(newProgress)
+                    override fun onProgressChanged(view: WebView?, newProgress: Int) = latestOnProgress(newProgress)
                     override fun onShowFileChooser(webView: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
                         val page = webView.url?.let(Uri::parse)
                         val active = Uri.parse(lastLoadedUrl.orEmpty())
@@ -342,10 +349,15 @@ private fun ComfySecureWebView(
                     }
                 }
                 webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                        return !WorkbenchAuthGuard.shouldAllowNavigation(request?.url?.toString(), latestWorkbench.url)
+                    }
+
                     override fun onReceivedHttpAuthRequest(view: WebView?, handler: HttpAuthHandler?, host: String?, realm: String?) {
                         if (handler == null) return
-                        if (WorkbenchAuthGuard.shouldProceed(host, realm, workbench.url)) {
-                            handler.proceed(workbench.username, workbench.password)
+                        val wb = latestWorkbench
+                        if (WorkbenchAuthGuard.shouldProceed(host, realm, wb.url, view?.url)) {
+                            handler.proceed(wb.username, wb.password)
                         } else {
                             handler.cancel()
                         }
@@ -358,16 +370,6 @@ private fun ComfySecureWebView(
             }
         },
         update = { webView ->
-            webView.webViewClient = object : WebViewClient() {
-                override fun onReceivedHttpAuthRequest(view: WebView?, handler: HttpAuthHandler?, host: String?, realm: String?) {
-                    if (handler == null) return
-                    if (WorkbenchAuthGuard.shouldProceed(host, realm, workbench.url)) {
-                        handler.proceed(workbench.username, workbench.password)
-                    } else {
-                        handler.cancel()
-                    }
-                }
-            }
             if (lastLoadedUrl != activeUrl) {
                 lastLoadedUrl = activeUrl
                 webView.loadUrl(activeUrl)
@@ -378,5 +380,11 @@ private fun ComfySecureWebView(
 
 private fun copyWorkbenchPassword(context: Context, workbench: WorkbenchSessionInfo) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    cm.setPrimaryClip(ClipData.newPlainText("XIcolab Password", workbench.password))
+    val clip = ClipData.newPlainText("XIcolab Password", workbench.password)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        clip.description.extras = PersistableBundle().apply {
+            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+    }
+    cm.setPrimaryClip(clip)
 }

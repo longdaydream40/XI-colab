@@ -81,7 +81,29 @@ class LocalStateStore(context: Context) {
                 row.put(k, extra.get(k))
             }
         }
-        File(rootDir, "events.jsonl").appendText(row.toString() + "\n", StandardCharsets.UTF_8)
+        val file = File(rootDir, "events.jsonl")
+        file.appendText(row.toString() + "\n", StandardCharsets.UTF_8)
+        if (file.length() > MAX_EVENTS_BYTES) {
+            rotateEventsFileLocked(file)
+        }
+    }
+
+    private fun rotateEventsFileLocked(file: File) {
+        runCatching {
+            val lines = file.readLines(StandardCharsets.UTF_8)
+            val kept = if (lines.size > MAX_EVENTS_RETAIN_LINES) {
+                lines.subList(lines.size - MAX_EVENTS_RETAIN_LINES, lines.size)
+            } else {
+                lines
+            }
+            val payload = kept.joinToString("\n", postfix = "\n")
+            val tmp = File(rootDir, "events.jsonl.tmp")
+            tmp.writeText(payload, StandardCharsets.UTF_8)
+            if (!tmp.renameTo(file)) {
+                file.writeText(payload, StandardCharsets.UTF_8)
+                tmp.delete()
+            }
+        }
     }
 
     fun readEvents(limit: Int): JSONArray = synchronized(lock) {
@@ -137,6 +159,8 @@ class LocalStateStore(context: Context) {
         private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
         private const val KEY_ALIAS = "xicolab_local_engine_v1"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val MAX_EVENTS_BYTES = 5L * 1024L * 1024L
+        private const val MAX_EVENTS_RETAIN_LINES = 1000
         private val SENSITIVE_FILES = setOf(
             "grants.json",
             "drive-oauth.json",
