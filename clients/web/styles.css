@@ -194,6 +194,7 @@ strong { font-weight: 500; }
 /* Autumn Techo visual elements are strictly scoped to the autumn-techo theme */
 .techo-only { display: none; }
 [data-theme="autumn-techo"] .techo-only { display: block; }
+[data-theme="autumn-techo"] img[data-techo-src]:not([src]) { display: none; }
 
 /* ==================== 3. Shell ==================== */
 
@@ -3239,21 +3240,20 @@ details.glass-card.glass-accordion { display: block; padding: 0; }
   --sidebar-w: 256px;
 }
 
-/* Warm Hobonichi Dot-Grid Washi Paper Canvas */
+/* Warm Hobonichi Washi Paper Canvas */
 [data-theme="autumn-techo"] body {
   background-color: #f6f1e7;
-  background-image: radial-gradient(rgba(138, 114, 92, 0.24) 1px, transparent 1px);
-  background-size: 20px 20px;
-  background-attachment: fixed;
 }
 
-/* Ambient watercolor washes softly tucked behind the floating frosted sidebar & edges */
+/* Ambient dot-grid paper & watercolor washes softly tucked behind the floating frosted sidebar & edges */
 [data-theme="autumn-techo"] .techo-ambient-layer {
   position: fixed;
   inset: 0;
   z-index: 0;
   pointer-events: none;
   overflow: hidden;
+  background-image: radial-gradient(rgba(138, 114, 92, 0.24) 1px, transparent 1px);
+  background-size: 20px 20px;
 }
 
 [data-theme="autumn-techo"] .techo-wash {
@@ -3302,7 +3302,6 @@ details.glass-card.glass-accordion { display: block; padding: 0; }
   height: auto;
   opacity: 0;
   will-change: transform, opacity;
-  filter: drop-shadow(0 2px 4px rgba(61, 43, 31, 0.1));
 }
 
 [data-theme="autumn-techo"] .techo-leaf-fall.leaf-1 {
@@ -3784,6 +3783,7 @@ details.glass-card.glass-accordion { display: block; padding: 0; }
   width: 46px;
   height: auto;
   z-index: 5;
+  filter: none;
   transform-origin: top center;
   animation: techoChimeSway 6s ease-in-out infinite;
 }
@@ -3883,7 +3883,7 @@ details.glass-card.glass-accordion { display: block; padding: 0; }
 }
 
 /* ---- Responsive Polish for Autumn Techo ---- */
-@media (max-width: 1180px) {
+@media (max-width: 1120px) {
   [data-theme="autumn-techo"] {
     --sidebar-w: 84px;
   }
@@ -3891,6 +3891,9 @@ details.glass-card.glass-accordion { display: block; padding: 0; }
     margin: 12px 0 12px 12px;
     padding: 14px 10px;
     border-radius: 18px;
+  }
+  [data-theme="autumn-techo"] .nav-item {
+    padding: 0;
   }
   [data-theme="autumn-techo"] .techo-brand-leaf { display: none; }
 }
