@@ -8,13 +8,13 @@ XIcolab 控制端入口为 `python -m comfy_backend`，负责管理 Google 授�
 
 ## 一键自动部署（推荐）
 
-在任意 Linux 发行版（Debian/Ubuntu/Fedora/CentOS/Arch/Alpine/WSL2，支持 `root`、有 `sudo` 与无 `sudo` 普通用户）直接执行一行命令即可交互式完成依赖安装、端口/监听模式选择、OAuth 配置、后台常驻托管并打印访问地址与配对令牌：
+在任意 Linux 发行版（Debian/Ubuntu/Fedora/CentOS/Arch/Alpine/WSL2，支持 `root`、有 `sudo` 与无 `sudo` 普通用户；Alpine 需预先安装 Bash 4+，如 `apk add --no-cache bash curl`）直接执行一行命令即可交互式完成依赖安装、监听模式与端口选择、OAuth 配置、可选 `--dev-mode` 与后台常驻托管（安装目录与配对令牌默认自动确定，也可在执行前通过 `XICOLAB_INSTALL_DIR` 与 `XICOLAB_PAIR_TOKEN` 环境变量指定）并打印访问地址与配对令牌：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/longdaydream40/XI-colab/main/scripts/install-server.sh | bash
 ```
 
-部署后会自动生成管理命令 `xicolab-ctl {start|stop|restart|status|logs|url|token}`，并按权限自动选择系统级 `systemd`、用户级 `systemd --user` 或 `setsid/nohup` 守护进程。
+部署后会自动生成管理命令 `xicolab-ctl {start|stop|restart|status|logs|urls|token|uninstall}`，并按权限自动选择系统级 `systemd`（以 `root` 运行时自动创建并隔离至专用非特权系统用户 `xicolab` 并启用 systemd 沙箱加固）、用户级 `systemd --user` 或 `setsid/nohup` 守护进程。
 
 > 若你没有 Linux 服务器，也可以直接使用 Windows 桌面端（`XIcolab-Windows-x64.exe`）或 Android 客户端（`XIcolab-Android.apk`）内置的 **本机直连（免服务器）模式**，无需部署控制端即可开卡使用。
 

@@ -146,8 +146,8 @@ JSON Schema 见 [xicolab-plugin.schema.json](xicolab-plugin.schema.json)，完�
 | `install_requirements` | `boolean` | 默认 `true`；若节点仓库存在 `requirements_file`，通过受控 `uv pip install --constraint constraints.txt` 安装 |
 | `requirements_file` | `string` | 默认 `"requirements.txt"`，安全相对路径 |
 | `pip` | `string[]` | 该节点额外需要的 Python 包名（禁止传 `-e` / `--index-url` 等 pip CLI 选项） |
-| `config_files` | `array` | 从插件仓库复制配置文件到节点目录，每项含 `source`（仓库相对路径）与 `target`（节点内相对路径，仅允许 `.json`/`.yaml`/`.yml`/`.toml`/`.ini`/`.cfg`/`.txt`） |
-| `inline_config` | `object` | 键值映射 `{ "relative/config.json": { ... } }`，直接将 JSON 对象写入节点目录内指定配置文件 |
+| `config_files` | `array` | 从插件仓库复制配置文件到节点目录（最多 20 项，单文件上限 256 KB），每项含 `source`（仓库相对路径）与 `target`（节点内相对路径，仅允许 `.json`/`.yaml`/`.yml`/`.toml`/`.ini`/`.cfg`/`.txt`） |
+| `inline_config` | `object` | 内联配置文件映射（最多 10 项，单条序列化后上限 256 KB），键为节点内允许扩展名的安全相对路径，值同时支持 **纯文本 `string`**（按 UTF-8 原文写入，如 `.yaml`/`.toml`/`.ini`/`.txt`）与 **JSON `object` / 值**（自动按 JSON 序列化写入，如 `.json`） |
 
 ### `models`（模型清单，可选）
 每项声明一个待下载到 Google Drive 的模型文件（最多 60 项）：
@@ -155,7 +155,7 @@ JSON Schema 见 [xicolab-plugin.schema.json](xicolab-plugin.schema.json)，完�
 | --- | --- | --- |
 | `id` | `string` | 必填，插件内唯一模型标识 |
 | `name` | `string` | 可选，人类可读名称 |
-| `target` | `string` | 必填，ComfyUI 模型分类（支持全部 25+ 种分类，如 `checkpoints`、`diffusion_models`、`text_encoders`、`vae`、`loras`、`controlnet`、`upscale_models`、`ultralytics_bbox` 等） |
+| `target` | `string` | 必填，ComfyUI 模型分类（严格匹配内置 29 种分类枚举，如 `checkpoints`、`diffusion_models`、`text_encoders`、`vae`、`loras`、`controlnet`、`upscale_models`、`ultralytics_bbox` 等，完整枚举见 `xicolab-plugin.schema.json`） |
 | `source` | `string` | `auto`（默认）/ `civitai` / `huggingface` / `direct` |
 | `url` | `string \| null` | `auto` / `direct` / `civitai` / `huggingface` 均可直接填公开 HTTPS 链接 |
 | `repo_id` / `revision` / `repo_file` | `string` | `source: "huggingface"` 时使用 |

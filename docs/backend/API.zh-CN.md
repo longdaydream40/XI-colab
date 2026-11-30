@@ -13,14 +13,17 @@
 | 接口 | 说明 |
 | --- | --- |
 | `GET /` & `/web/{styles.css,app.js}` & `/assets/xicolab.png` | 同源托管 XIcolab 网页端控制台与品牌图标（严格 CSP，无内联脚本，`frame-src https://*.trycloudflare.com`）。 |
+| `GET /assets/techo/{asset}` | 同源托管秋池手帐（Autumn Pond Techo）主题的 12 枚水彩贴纸与手帐品牌 PNG 资源（仅允许固定文件名白名单）。 |
 | `GET /v1/ping` | 返回 `ok`、`api_version`、`server_time`，用于测算客户端到控制端的往返延迟。 |
-| `GET /v1/capabilities` | 返回可选规格 `gpu_choices`（含 `CPU`、`T4`、`L4`、`G4`、`A100`、`H100`）、支持的 `model_categories`、`download_sources`、`max_parallel_sessions`（默认 `5`）、`cpu_download_mode`、`smart_downloads`、`plugin_protocol`（当前为 `1`）、`hot_reload`、`dev_mode` 及本机直连模式的 `local_direct_mode`。 |
+| `GET /v1/openapi.json` | 返回当前控制端 REST API 的 OpenAPI 3 Schema JSON（须携带 Bearer 配对令牌）。 |
+| `GET /v1/capabilities` | 返回可选规格 `gpu_choices`（含 `CPU`、`T4`、`L4`、`G4`、`A100`、`H100`）、支持的 29 类 `model_categories`、`download_sources`、`download_filename_defaults`（支持自动推断默认下载文件名）、`optional_preflight`（支持可选目录预检）、`cpu_download_mode`、`smart_downloads`、`plugin_protocol`（当前为 `1`）、`hot_reload`、`dev_mode` 与 `max_parallel_sessions`（默认 `5`）。注：`local_direct_mode` 为 Windows / Android 原生本机直连引擎扩展能力字段（返回 `true`），Python 远程控制端不返回该字段（客户端默认按 `false` 处理）。 |
 | `GET /v1/state` | 一次返回 `session`（主实例）、`sessions`（所有并发实例数组）、`google`、`usage`、`mappings`、`secrets_configured`、`archive_pending`、`plugins`、`plugin_conflicts`、`plugin_deploy`、`server_time`。 |
 | `GET /v1/usage` | 返回 Google Colab 账号级 `balance`、`units_per_hour`、`active_assignments`、`stale`。 |
 | `GET /v1/events?limit=70` | 返回事件时间线（上限 250），含启动、503 重试、下载与释放记录。 |
 | `POST /v1/google/login` | 发起两步 OAuth 登录，返回 `{id, step: "drive", url, expires_in}`。存在运行中实例时禁止切换账号。 |
 | `GET /v1/google/login/{id}` | 查询登录进度，`step` 为 `drive` / `colab` / `failed`。 |
 | `POST /v1/google/login/{id}/complete` | 提交 `{"code":"..."}` 完成 Colab 授权，返回 `{drive, colab}`。 |
+| `GET /google/callback` | Google Drive OAuth 2.0 重定向回调入口（由浏览器直接跳转，不要求 Bearer 令牌；校验 `state` 与 `code` 查询参数并完成 Drive 授权后返回 `Cache-Control: no-store` 最小 HTML 提示页）。 |
 | `PUT /v1/secrets` | 保存或清除 `civitai_key` / `huggingface_token`（传 `null` 清除）；仅返回布尔状态。 |
 | `GET /v1/drive/folders?parent=root&page=...` | 浏览 Google Drive 文件夹列表，返回 `{items: [{id, name, writable}], next_page}`。 |
 | `GET /v1/mappings` / `PUT /v1/mappings` | 读取或保存网盘目录映射。所有实例停止后才可修改。 |

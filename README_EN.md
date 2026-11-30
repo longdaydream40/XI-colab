@@ -185,13 +185,13 @@ chmod 600 "$HOME/.config/xicolab/drive-client.json"
 
 ### Quickest: One-Line Linux Server Installer (Recommended)
 
-Works across Debian, Ubuntu, Fedora, CentOS/Rocky/Alma, Arch, Alpine, and WSL2, and adapts automatically to `root`, `sudo`-enabled, and non-root/no-`sudo` users:
+Works across Debian, Ubuntu, Fedora, CentOS/Rocky/Alma, Arch, Alpine (requires Bash 4+, e.g. `apk add --no-cache bash curl`), and WSL2, and adapts automatically to `root`, `sudo`-enabled, and non-root/no-`sudo` users:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/longdaydream40/XI-colab/main/scripts/install-server.sh | bash
 ```
 
-The interactive wizard lets you pick install directory, listen mode (Loopback / Tailscale / Private LAN / Reverse Proxy), port, Google Drive OAuth JSON path, optional `--dev-mode`, and pairing token, then configures background persistence automatically (system `systemd` → user `systemd --user` → `setsid/nohup` + PID), installs `xicolab-ctl {start|stop|restart|status|logs|url|token}`, and prints all access URLs and your pairing token.
+The interactive wizard guides you through listen mode (Loopback / Tailscale / Private LAN / Reverse Proxy), port, Google Drive OAuth JSON path, and optional `--dev-mode` (install directory and pairing token are chosen automatically and can be overridden beforehand via `XICOLAB_INSTALL_DIR` and `XICOLAB_PAIR_TOKEN`), configures background persistence automatically (system `systemd` — isolating under a dedicated unprivileged `xicolab` system user when run as `root` — → user `systemd --user` → `setsid/nohup` + PID), installs `xicolab-ctl {start|stop|restart|status|logs|urls|token|uninstall}`, and prints all access URLs and your pairing token.
 
 ### Initial Setup
 

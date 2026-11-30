@@ -12,15 +12,24 @@ cleanup() {
 }
 trap cleanup EXIT
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("",0)); print(s.getsockname()[1])')
-export NO_PROXY="${NO_PROXY:-},$CONTROL_TEST_HOST"
+export NO_PROXY="${NO_PROXY:+${NO_PROXY},}${CONTROL_TEST_HOST}"
 export no_proxy="$NO_PROXY"
 url="http://$CONTROL_TEST_HOST:$port"
 PYTHONPATH=. .venv/bin/python tests/live_fixture.py "$work/state" "$CONTROL_TEST_HOST" "$port" >"$work/fixture.log" 2>&1 &
 fixture=$!
+ready=0
 for _ in {1..40}; do
-  if curl --silent --fail --max-time 1 -H 'Authorization: Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' "$url/v1/ping" >/dev/null; then break; fi
+  if curl --silent --fail --max-time 1 -H 'Authorization: Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' "$url/v1/ping" >/dev/null; then
+    ready=1
+    break
+  fi
   sleep 0.25
 done
+if [[ "$ready" -ne 1 ]]; then
+  echo "ERROR: Live fixture failed to become ready at $url/v1/ping" >&2
+  cat "$work/fixture.log" >&2 || true
+  exit 1
+fi
 "$DOTNET" build clients/windows/XIcolab.Smoke/XIcolab.Smoke.csproj --artifacts-path "$work/dotnet" --nologo >/dev/null
 "$DOTNET" "$work/dotnet/bin/XIcolab.Smoke/debug/XIcolab.Smoke.dll" "$url"
 javac -cp "$JSON_JAR" -d "$work/java" \
