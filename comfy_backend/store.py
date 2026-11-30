@@ -2,10 +2,14 @@ import json
 import os
 import tempfile
 import threading
+from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 
 from . import schema
+
+EVENTS_MAX_BYTES = 5 * 1024 * 1024
+EVENTS_RETAIN_LINES = 1000
 
 
 def stamp():
@@ -30,21 +34,41 @@ class Store:
 
     def put(self, name, value):
         with self.lock:
-            with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=self.path, delete=False
-            ) as f:
-                tmp = Path(f.name)
-                try:
+            tmp = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w", encoding="utf-8", dir=self.path, delete=False
+                ) as f:
+                    tmp = Path(f.name)
                     json.dump(value, f, ensure_ascii=False, separators=(",", ":"))
                     f.flush()
                     os.fsync(f.fileno())
-                    os.replace(tmp, self.path / name)
-                finally:
+                os.replace(tmp, self.path / name)
+            finally:
+                if tmp is not None:
                     tmp.unlink(missing_ok=True)
 
     def remove(self, name):
         with self.lock:
             (self.path / name).unlink(missing_ok=True)
+
+    def _rotate_events(self, file: Path):
+        with file.open("r", encoding="utf-8", errors="replace") as src:
+            tail = list(deque(src, maxlen=EVENTS_RETAIN_LINES))
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=self.path, delete=False
+            ) as dst:
+                tmp = Path(dst.name)
+                for line in tail:
+                    dst.write(line if line.endswith("\n") else line + "\n")
+                dst.flush()
+                os.fsync(dst.fileno())
+            os.replace(tmp, file)
+        finally:
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
 
     def event(self, session_id, event, **details):
         row = {"at": stamp(), "session_id": session_id, "event": event, **details}
@@ -54,17 +78,30 @@ class Store:
                 os.open(file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8"
             ) as f:
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            if file.stat().st_size > EVENTS_MAX_BYTES:
+                self._rotate_events(file)
         return row
 
     def events(self, limit):
-        from collections import deque
-
+        if limit <= 0:
+            return []
         with self.lock:
+            out = deque(maxlen=limit)
             try:
-                with (self.path / "events.jsonl").open(encoding="utf-8") as f:
-                    return [json.loads(line) for line in deque(f, maxlen=limit)]
+                with (self.path / "events.jsonl").open(encoding="utf-8", errors="replace") as f:
+                    for line in f:
+                        text = line.strip()
+                        if not text:
+                            continue
+                        try:
+                            row = json.loads(text)
+                        except json.JSONDecodeError:
+                            continue
+                        if isinstance(row, dict):
+                            out.append(row)
             except FileNotFoundError:
                 return []
+            return list(out)
 
     def mappings(self):
         return schema.Mappings.model_validate(self.get("mappings.json", {"folders": {}}))
