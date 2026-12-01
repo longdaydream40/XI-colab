@@ -34,6 +34,10 @@ from .store import stamp
 from .transfer import TransferError, normalize_download, source_spec
 
 ACTIVE = frozenset(("queued", "allocating", "booting", "running", "stopping", "release_pending"))
+ACTIVE_PLUGIN_JOBS = frozenset(
+    ("queued", "syncing_assets", "launching_cpu", "downloading", "releasing_cpu")
+)
+COMFY_PROXY_MAX_BYTES = 8 * 1024 * 1024
 WORKBENCH = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 MAX_PARALLEL_SESSIONS = 5
 MAX_HISTORY_SESSIONS = 6
@@ -205,7 +209,8 @@ class Controller:
                 self.tick()
             except Exception:
                 self.store.event(None, "monitor_internal_error")
-            threading.Thread(target=self.flush_archives, daemon=True).start()
+            if self.store.get("outbox.json") and not self.archive_busy.locked():
+                threading.Thread(target=self.flush_archives, daemon=True).start()
             phases = {s.get("phase") for s in self._load_sessions().values()}
             interval = 2.5 if phases & {"queued", "allocating", "booting", "stopping"} else 7
             self.quit.wait(interval)
@@ -626,8 +631,19 @@ class Controller:
         try:
             sessions = self._load_sessions()
             active_ids = [sid for sid, s in sessions.items() if s.get("phase") in ACTIVE]
-            for sid in active_ids:
-                self._tick_session(sid)
+            if len(active_ids) <= 1:
+                for sid in active_ids:
+                    self._tick_session(sid)
+            else:
+                with ThreadPoolExecutor(
+                    max_workers=min(len(active_ids), MAX_PARALLEL_SESSIONS)
+                ) as executor:
+                    futures = [executor.submit(self._tick_session, sid) for sid in active_ids]
+                    for fut in futures:
+                        try:
+                            fut.result()
+                        except Exception:
+                            self.store.event(None, "monitor_internal_error")
         finally:
             self.tick_busy.release()
 
@@ -1075,17 +1091,44 @@ class Controller:
         if not WORKBENCH.fullmatch(url):
             raise Problem("invalid_workbench", "Worker address was not verified.", 502)
         target = url + req.path
+        resp = None
         try:
             kwargs = {
                 "auth": ("xicolab", current["password"]),
                 "timeout": (6, 45),
                 "allow_redirects": False,
+                "stream": True,
             }
             if req.body is not None:
                 kwargs["json"] = req.body
             resp = requests.request(req.method, target, **kwargs)
             ctype = resp.headers.get("Content-Type", "")
-            if "application/json" in ctype:
+            is_json = "application/json" in ctype.lower()
+            truncated = False
+            if hasattr(resp, "iter_content"):
+                buf = bytearray()
+                for chunk in resp.iter_content(chunk_size=16_384):
+                    if not chunk:
+                        continue
+                    remaining = COMFY_PROXY_MAX_BYTES - len(buf)
+                    if len(chunk) > remaining:
+                        buf.extend(chunk[:remaining])
+                        truncated = True
+                        break
+                    buf.extend(chunk)
+                encoding = "utf-8" if is_json else (getattr(resp, "encoding", None) or "utf-8")
+                try:
+                    text = buf.decode(encoding, errors="replace")
+                except LookupError:
+                    text = buf.decode("utf-8", errors="replace")
+                if is_json and not truncated:
+                    try:
+                        data = json.loads(text)
+                    except ValueError:
+                        data = text[:65536]
+                else:
+                    data = text[:65536]
+            elif is_json:
                 try:
                     data = resp.json()
                 except ValueError:
@@ -1096,10 +1139,14 @@ class Controller:
                 "status": resp.status_code,
                 "content_type": ctype,
                 "data": data,
+                "truncated": truncated,
                 "session_id": current["id"],
             }
         except requests.RequestException:
             raise Problem("comfy_unreachable", "Could not reach ComfyUI on the running instance.", 502) from None
+        finally:
+            if resp is not None and hasattr(resp, "close"):
+                resp.close()
 
     def idle(self, minutes, session_id=None):
         current = self._running(session_id)
@@ -1231,11 +1278,7 @@ class Controller:
         with self.lock:
             if not self.plugin_jobs:
                 return None
-            active = [
-                j
-                for j in self.plugin_jobs.values()
-                if j["state"] in ("queued", "syncing_assets", "launching_cpu", "downloading", "releasing_cpu")
-            ]
+            active = [j for j in self.plugin_jobs.values() if j["state"] in ACTIVE_PLUGIN_JOBS]
             pool = active if active else list(self.plugin_jobs.values())
             latest = max(pool, key=lambda j: j.get("at", 0))
             return self._public_job(latest)
@@ -1314,26 +1357,53 @@ class Controller:
         }
 
     def _cache_plugin_node_configs(self, manifest: PluginManifest, source, raw_base: str):
-        cfg_root = self.store.path / "plugin-configs" / manifest.id
-        if cfg_root.exists():
-            shutil.rmtree(cfg_root, ignore_errors=True)
-        for node in manifest.custom_nodes:
-            for cf in node.config_files:
-                url = source.resolve_relative(raw_base, cf.source)
-                data = fetch_remote_bytes(url, MAX_CONFIG_BYTES, fetcher=self.plugin_fetcher)
+        base = self.store.path / "plugin-configs"
+        base.mkdir(parents=True, exist_ok=True)
+        cfg_root = base / manifest.id
+        has_configs = any(node.config_files for node in manifest.custom_nodes)
+        if not has_configs:
+            with self.lock:
+                if cfg_root.exists():
+                    shutil.rmtree(cfg_root, ignore_errors=True)
+            return
+        staging = base / f".{manifest.id}.{uuid4().hex}.tmp"
+        backup = base / f".{manifest.id}.{uuid4().hex}.bak"
+        staging.mkdir(parents=True, exist_ok=False)
+        staging_root = staging.resolve()
+        try:
+            for node in manifest.custom_nodes:
+                for cf in node.config_files:
+                    url = source.resolve_relative(raw_base, cf.source)
+                    data = fetch_remote_bytes(url, MAX_CONFIG_BYTES, fetcher=self.plugin_fetcher)
+                    try:
+                        text = data.decode("utf-8")
+                    except UnicodeDecodeError:
+                        raise Problem(
+                            "plugin_invalid_config",
+                            f"Node config '{cf.source}' must be UTF-8 text.",
+                            422,
+                        ) from None
+                    dest = (staging_root / node.name / cf.target).resolve()
+                    if staging_root not in dest.parents:
+                        raise Problem("plugin_invalid_config", "Unsafe node config target path.", 422)
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_text(text, encoding="utf-8")
+            with self.lock:
+                moved_old = False
+                if cfg_root.exists():
+                    cfg_root.rename(backup)
+                    moved_old = True
                 try:
-                    text = data.decode("utf-8")
-                except UnicodeDecodeError:
-                    raise Problem(
-                        "plugin_invalid_config",
-                        f"Node config '{cf.source}' must be UTF-8 text.",
-                        422,
-                    ) from None
-                dest = (cfg_root / node.name / cf.target).resolve()
-                if cfg_root.resolve() not in dest.parents:
-                    raise Problem("plugin_invalid_config", "Unsafe node config target path.", 422)
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_text(text, encoding="utf-8")
+                    staging.rename(cfg_root)
+                except Exception:
+                    if moved_old and backup.exists() and not cfg_root.exists():
+                        backup.rename(cfg_root)
+                    raise
+                if moved_old:
+                    shutil.rmtree(backup, ignore_errors=True)
+        finally:
+            if staging.exists():
+                shutil.rmtree(staging, ignore_errors=True)
 
     def _ensure_plugin_folders(
         self,
@@ -1368,24 +1438,33 @@ class Controller:
             )
         with self.lock:
             self.require_inactive()
+        ensured: list[tuple[str, str]] = []
+        for cat in missing:
+            rel = default_relative_for_category(cat)
+            if hasattr(self.drive, "ensure_folder_path"):
+                info = self.drive.ensure_folder_path(root_id, rel)
+                if not info.get("writable"):
+                    raise Problem(
+                        "drive_read_only",
+                        f"Drive folder for '{cat}' ({rel}) is not writable.",
+                        422,
+                    )
+            ensured.append((cat, rel))
+        with self.lock:
+            self.require_inactive()
+            latest_config = self.store.mappings()
+            updated_folders = dict(latest_config.folders)
             created = []
-            updated_folders = dict(config.folders)
-            for cat in missing:
-                rel = default_relative_for_category(cat)
-                if hasattr(self.drive, "ensure_folder_path"):
-                    info = self.drive.ensure_folder_path(root_id, rel)
-                    if not info.get("writable"):
-                        raise Problem(
-                            "drive_read_only",
-                            f"Drive folder for '{cat}' ({rel}) is not writable.",
-                            422,
-                        )
-                updated_folders[cat] = Binding(folder_id=root_id, relative=rel)
-                created.append(cat)
-            new_config = config.model_copy(update={"folders": updated_folders})
-            self.store.put("mappings.json", new_config.model_dump())
-            self.preflight_cache = None
-            return new_config, created
+            for cat, rel in ensured:
+                if cat not in updated_folders:
+                    updated_folders[cat] = Binding(folder_id=root_id, relative=rel)
+                    created.append(cat)
+            if created:
+                new_config = latest_config.model_copy(update={"folders": updated_folders})
+                self.store.put("mappings.json", new_config.model_dump())
+                self.preflight_cache = None
+                return new_config, created
+            return latest_config, []
 
     def _sync_plugin_assets(self, manifest: PluginManifest, source, raw_base: str, config) -> dict:
         synced = {"workflows_synced": 0, "inputs_synced": 0}
@@ -1560,7 +1639,7 @@ class Controller:
             if not record:
                 raise Problem("plugin_missing", "Install the plugin before deploying.", 404)
             for job in self.plugin_jobs.values():
-                if job["state"] in ("queued", "syncing_assets", "launching_cpu", "downloading", "releasing_cpu"):
+                if job["state"] in ACTIVE_PLUGIN_JOBS:
                     raise Problem(
                         "plugin_deploy_busy",
                         "Another plugin deployment job is already in progress.",
@@ -1620,6 +1699,13 @@ class Controller:
             "at": time.time(),
         }
         with self.lock:
+            for existing_job in self.plugin_jobs.values():
+                if existing_job["state"] in ACTIVE_PLUGIN_JOBS:
+                    raise Problem(
+                        "plugin_deploy_busy",
+                        "Another plugin deployment job is already in progress.",
+                        409,
+                    )
             if len(self.plugin_jobs) >= 12:
                 oldest = min(self.plugin_jobs, key=lambda k: self.plugin_jobs[k].get("at", 0))
                 self.plugin_jobs.pop(oldest, None)

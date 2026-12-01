@@ -1,3 +1,4 @@
+import json
 import time
 from types import SimpleNamespace
 
@@ -313,3 +314,285 @@ def test_api_core_sync_allowed_in_dev_mode(tmp_path, monkeypatch):
     assert res.status_code == 200
     assert res.json()["written"] == ["nodes.py"]
     assert res.json()["restarted"] is True
+
+
+def test_api_large_sync_payload_up_to_2mb_succeeds_and_over_limit_rejected(tmp_path, monkeypatch):
+    ctl, api, sid = _boot_running_gpu_session(tmp_path, monkeypatch, dev_mode=True)
+    monkeypatch.setattr(
+        ctl,
+        "_worker_call",
+        lambda current, cmd, data, read_timeout=15: {
+            "ok": True,
+            "node": data.get("node_name"),
+            "written": [f["path"] for f in data["files"]],
+            "deleted": [],
+            "restarted": False,
+        },
+    )
+
+    large_content = "x" * 200_000
+    r_node = api.post(
+        "/v1/comfy/nodes/ComfyUI-Large/sync",
+        json={"files": [{"path": "big.py", "content": large_content}], "restart": False},
+    )
+    assert r_node.status_code == 200
+    assert r_node.json()["written"] == ["big.py"]
+
+    r_core = api.post(
+        f"/v1/sessions/{sid}/comfy/core/sync",
+        json={"files": [{"path": "big_core.py", "content": large_content}], "restart": False},
+    )
+    assert r_core.status_code == 200
+    assert r_core.json()["written"] == ["big_core.py"]
+
+    # Non-sync routes still reject > 128 KB Content-Length cleanly with 413
+    r_small_route = api.post(
+        "/v1/feedback",
+        content=b"a" * 130_000,
+        headers={"Content-Type": "application/json"},
+    )
+    assert r_small_route.status_code == 413
+    assert r_small_route.json()["code"] == "body_too_large"
+
+    # Sync routes reject > 2 MB Content-Length cleanly with 413
+    r_over_2mb = api.post(
+        "/v1/comfy/nodes/ComfyUI-Large/sync",
+        content=b"a" * 2_000_001,
+        headers={"Content-Type": "application/json"},
+    )
+    assert r_over_2mb.status_code == 413
+    assert r_over_2mb.json()["code"] == "body_too_large"
+
+
+def test_worker_restart_comfy_failure_keeps_runtime_alive_in_degraded_state(tmp_path, monkeypatch):
+    w = _make_worker(tmp_path)
+    old_proc = _FakeProc()
+    broken_proc = _FakeProc()
+    broken_proc.alive = False
+    broken_proc.poll = lambda: 1
+    infra_proxy = _FakeProc()
+    infra_tunnel = _FakeProc()
+    w.comfy = old_proc
+    w.proxy = infra_proxy
+    w.tunnel = infra_tunnel
+    w.processes = [infra_proxy, infra_tunnel, old_proc]
+    (w.root / "comfyui.log").write_text("SyntaxError: invalid syntax\n", encoding="utf-8")
+
+    monkeypatch.setattr(w, "spawn", lambda name, cmd, cwd=None: broken_proc)
+    code, res = w.restart_comfy(timeout_seconds=30)
+    assert code == 500
+    assert "SyntaxError" in res["error"]
+    assert w.comfy_restart_failed is True
+    assert w.restarting_comfy is False
+    assert w.state["health"] == "degraded"
+    assert old_proc not in w.processes
+
+    # Monitor must NOT self-destruct/drain when comfy died due to failed restart; logs remain readable
+    ticks = [0]
+    clock = [100.0]
+    drained = []
+
+    def fake_sleep(_seconds):
+        ticks[0] += 1
+        clock[0] += 5.0
+        if ticks[0] >= 5:
+            w.done = True
+
+    monkeypatch.setattr(worker_mod.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(worker_mod.time, "sleep", fake_sleep)
+    monkeypatch.setattr(w, "drain", lambda: drained.append(w.state.get("stop_reason")))
+    w.last_active = 100.0
+    w.hard_deadline = 5000.0
+    w.monitor()
+
+    assert drained == []
+    assert w.activity_blocked is False
+    assert w.state["health"] == "degraded"
+    log_code, log_body = w.read_comfy_logs("comfyui", tail=20)
+    assert log_code == 200 and "SyntaxError" in log_body["text"]
+
+    # Infra failure (proxy dying) STILL triggers worker_health_lost even while comfy_restart_failed=True
+    w.done = False
+    infra_proxy.alive = False
+    ticks[0] = 0
+
+    def fake_sleep_infra(_seconds):
+        ticks[0] += 1
+        clock[0] += 5.0
+        if ticks[0] >= 5:
+            w.done = True
+
+    def drain_and_stop():
+        drained.append(w.state.get("stop_reason"))
+        w.done = True
+
+    monkeypatch.setattr(worker_mod.time, "sleep", fake_sleep_infra)
+    monkeypatch.setattr(w, "drain", drain_and_stop)
+    w.monitor()
+    assert drained == ["worker_health_lost"]
+
+    # Idle timeout STILL triggers drain while comfy_restart_failed=True
+    w2 = _make_worker(tmp_path / "idle")
+    w2.comfy = broken_proc
+    w2.proxy = _FakeProc()
+    w2.tunnel = _FakeProc()
+    w2.comfy_restart_failed = True
+    w2.state["health"] = "degraded"
+    w2.config["idle_minutes"] = 5
+    clock2 = [0.0]
+    drained2 = []
+    monkeypatch.setattr(worker_mod.time, "monotonic", lambda: clock2[0])
+    monkeypatch.setattr(worker_mod.time, "sleep", lambda _: clock2.__setitem__(0, clock2[0] + 310.0))
+    monkeypatch.setattr(
+        w2,
+        "drain",
+        lambda: (drained2.append(w2.state.get("stop_reason")), setattr(w2, "done", True)),
+    )
+    w2.last_active = 0.0
+    w2.hard_deadline = 5000.0
+    w2.monitor()
+    assert drained2 == ["idle"]
+
+    # Subsequent healthy restart clears comfy_restart_failed and restores health="ok"
+    healthy_proc = _FakeProc()
+    w2.activity_blocked = False
+    monkeypatch.setattr(w2, "spawn", lambda name, cmd, cwd=None: healthy_proc)
+    monkeypatch.setattr(worker_mod, "local_json", lambda port, path, timeout=2: {"queue_running": []})
+    ok_code, ok_res = w2.restart_comfy(timeout_seconds=30)
+    assert ok_code == 200 and ok_res["restarted"] is True
+    assert w2.comfy_restart_failed is False
+    assert w2.state["health"] == "ok"
+
+
+def test_worker_restart_comfy_timeout_sets_degraded_state(tmp_path, monkeypatch):
+    w = _make_worker(tmp_path)
+    hanging_proc = _FakeProc()
+    clock = [0.0]
+
+    monkeypatch.setattr(w, "spawn", lambda name, cmd, cwd=None: hanging_proc)
+    monkeypatch.setattr(worker_mod.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(worker_mod.time, "sleep", lambda _: clock.__setitem__(0, clock[0] + 10.0))
+
+    def fail_queue(*_a, **_kw):
+        raise OSError("not ready")
+
+    monkeypatch.setattr(worker_mod, "local_json", fail_queue)
+    code, res = w.restart_comfy(timeout_seconds=15)
+    assert code == 504
+    assert "timeout" in res["error"].lower()
+    assert w.comfy_restart_failed is True
+    assert w.restarting_comfy is False
+    assert w.state["health"] == "degraded"
+
+
+def test_comfy_proxy_streams_caps_size_and_closes_response(tmp_path, monkeypatch):
+    ctl, api, _ = _boot_running_gpu_session(tmp_path, monkeypatch, dev_mode=False)
+    captured = {}
+
+    class _StreamingResp:
+        status_code = 200
+        headers = {"Content-Type": "text/plain; charset=utf-8"}
+        encoding = "utf-8"
+
+        def __init__(self):
+            self.closed = False
+            self.chunks_read = 0
+
+        def iter_content(self, chunk_size=16_384):
+            for _ in range(40):  # 40 * 16 KiB = 640 KiB > 262_144 limit
+                self.chunks_read += 1
+                yield b"A" * chunk_size
+
+        def close(self):
+            self.closed = True
+
+    # 400 KiB JSON /object_info exceeds legacy 256 KiB cap and must parse cleanly without truncation
+    big_json_bytes = json.dumps({"KSampler": {"blob": "x" * 400_000}}).encode("utf-8")
+
+    class _LargeJsonResp:
+        status_code = 200
+        headers = {"Content-Type": "application/json; charset=utf-8"}
+        encoding = "utf-8"
+
+        def __init__(self):
+            self.closed = False
+
+        def iter_content(self, chunk_size=16_384):
+            for i in range(0, len(big_json_bytes), chunk_size):
+                yield big_json_bytes[i : i + chunk_size]
+
+        def close(self):
+            self.closed = True
+
+    json_resp = _LargeJsonResp()
+    monkeypatch.setattr("comfy_backend.controller.requests.request", lambda method, url, **kw: json_resp)
+    res_json = api.post("/v1/comfy/proxy", json={"method": "GET", "path": "/object_info"})
+    assert res_json.status_code == 200
+    assert res_json.json()["truncated"] is False
+    assert "KSampler" in res_json.json()["data"]
+    assert json_resp.closed is True
+
+    # Streaming response exceeding cap truncates cleanly and closes response early
+    monkeypatch.setattr("comfy_backend.controller.COMFY_PROXY_MAX_BYTES", 262_144)
+    fake_resp = _StreamingResp()
+
+    def fake_request(method, url, **kw):
+        captured.update(kw)
+        return fake_resp
+
+    monkeypatch.setattr("comfy_backend.controller.requests.request", fake_request)
+    res = api.post("/v1/comfy/proxy", json={"method": "GET", "path": "/huge"})
+    assert res.status_code == 200
+    assert res.json()["truncated"] is True
+    assert captured.get("stream") is True
+    assert fake_resp.closed is True
+    assert fake_resp.chunks_read < 40
+    assert len(res.json()["data"]) == 65536
+
+
+def test_worker_pip_spec_wildcards_markers_and_core_parens():
+    assert worker_mod._valid_pip_spec("numpy==1.26.*") == "numpy==1.26.*"
+    assert worker_mod._valid_pip_spec("torch(>=2.0)") is None
+    assert (
+        worker_mod._valid_pip_spec("onnxruntime-gpu>=1.17; sys_platform == 'linux'", allow_markers=True)
+        == "onnxruntime-gpu>=1.17; sys_platform == 'linux'"
+    )
+    assert worker_mod._valid_pip_spec("onnxruntime-gpu; sys_platform == 'linux'") is None
+    assert worker_mod._valid_pip_spec("foo; --index-url https://evil.test", allow_markers=True) is None
+
+
+def test_worker_monitor_recovers_after_slow_restart_timeout(tmp_path, monkeypatch):
+    w = _make_worker(tmp_path)
+    slow_proc = _FakeProc()
+    w.comfy = slow_proc
+    w.proxy = _FakeProc()
+    w.tunnel = _FakeProc()
+    w.comfy_restart_failed = True
+    w.state["health"] = "degraded"
+    w.config["idle_minutes"] = 5
+
+    clock = [0.0]
+    drained = []
+
+    def fake_local_json(port, path, data=None, timeout=12):
+        if path == "/queue":
+            return {"queue_running": [["active-job"]], "queue_pending": []}
+        return {"job-1": {}}
+
+    def fake_sleep(_seconds):
+        clock[0] += 400.0
+        if clock[0] >= 800.0:
+            w.done = True
+
+    monkeypatch.setattr(worker_mod, "local_json", fake_local_json)
+    monkeypatch.setattr(worker_mod.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(worker_mod.time, "sleep", fake_sleep)
+    monkeypatch.setattr(w, "drain", lambda: drained.append(w.state.get("stop_reason")))
+    w.last_active = 0.0
+    w.hard_deadline = 5000.0
+    w.monitor()
+
+    assert w.comfy_restart_failed is False
+    assert w.state["health"] == "ok"
+    assert w.state["busy"] is True
+    assert drained == []

@@ -2,14 +2,18 @@ package app.xicolab.studio.ui.screens
 
 import android.annotation.SuppressLint
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.PersistableBundle
 import android.view.ViewGroup
 import android.webkit.HttpAuthHandler
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -52,9 +56,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -178,7 +184,25 @@ fun WorkbenchScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean)
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        IconButton(onClick = { webViewRef?.reload() ?: vm.loadWorkbench() }, modifier = Modifier.size(34.dp)) {
+                        IconButton(
+                            onClick = {
+                                val wv = webViewRef
+                                if (wv != null && workbench != null) {
+                                    val curUrl = wv.url
+                                    if (curUrl.isNullOrBlank() ||
+                                        curUrl.equals("about:blank", ignoreCase = true) ||
+                                        curUrl.startsWith("chrome-error://", ignoreCase = true)
+                                    ) {
+                                        wv.loadUrl(workbench.url.toString())
+                                    } else {
+                                        wv.reload()
+                                    }
+                                } else {
+                                    vm.loadWorkbench()
+                                }
+                            },
+                            modifier = Modifier.size(34.dp)
+                        ) {
                             Icon(Icons.Rounded.Refresh, contentDescription = t("刷新", "Reload"), tint = pal.textSecondary, modifier = Modifier.size(18.dp))
                         }
                         if (workbench != null) {
@@ -236,11 +260,16 @@ fun WorkbenchScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean)
                     }
                 }
                 else -> {
-                    ComfySecureWebView(
-                        workbench = workbench,
-                        onProgress = { pageProgress = it },
-                        onWebViewReady = { webViewRef = it }
-                    )
+                    key(workbench.url.toString()) {
+                        ComfySecureWebView(
+                            workbench = workbench,
+                            onProgress = { pageProgress = it },
+                            onWebViewReady = { webViewRef = it },
+                            onWebViewDisposed = { disposed ->
+                                if (webViewRef === disposed) webViewRef = null
+                            }
+                        )
+                    }
                     if (pageProgress < 100) {
                         Box(modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)) {
                             GlassBadge(
@@ -282,9 +311,13 @@ fun WorkbenchScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean)
 private fun ComfySecureWebView(
     workbench: WorkbenchSessionInfo,
     onProgress: (Int) -> Unit,
-    onWebViewReady: (WebView) -> Unit
+    onWebViewReady: (WebView) -> Unit,
+    onWebViewDisposed: (WebView) -> Unit
 ) {
     val activeUrl = workbench.url.toString()
+    val latestWorkbench by rememberUpdatedState(workbench)
+    val latestOnProgress by rememberUpdatedState(onProgress)
+    val latestOnDisposed by rememberUpdatedState(onWebViewDisposed)
     var lastLoadedUrl by remember { mutableStateOf<String?>(null) }
     var holder by remember { mutableStateOf<WebView?>(null) }
     var pendingFiles by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
@@ -300,7 +333,11 @@ private fun ComfySecureWebView(
         onDispose {
             pendingFiles?.onReceiveValue(null)
             pendingFiles = null
-            holder?.apply { stopLoading(); destroy() }
+            holder?.let { wv ->
+                wv.stopLoading()
+                wv.destroy()
+                latestOnDisposed(wv)
+            }
             holder = null
         }
     }
@@ -322,11 +359,9 @@ private fun ComfySecureWebView(
                     allowContentAccess = false
                 }
                 webChromeClient = object : WebChromeClient() {
-                    override fun onProgressChanged(view: WebView?, newProgress: Int) = onProgress(newProgress)
+                    override fun onProgressChanged(view: WebView?, newProgress: Int) = latestOnProgress(newProgress)
                     override fun onShowFileChooser(webView: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
-                        val page = webView.url?.let(Uri::parse)
-                        val active = Uri.parse(lastLoadedUrl.orEmpty())
-                        if (page?.scheme != "https" || page.host != active.host || (page.port != -1 && page.port != 443) || pendingFiles != null) {
+                        if (!WorkbenchAuthGuard.shouldAllowNavigation(webView.url, latestWorkbench.url) || pendingFiles != null) {
                             return false
                         }
                         pendingFiles = callback
@@ -342,10 +377,15 @@ private fun ComfySecureWebView(
                     }
                 }
                 webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                        return !WorkbenchAuthGuard.shouldAllowNavigation(request?.url?.toString(), latestWorkbench.url)
+                    }
+
                     override fun onReceivedHttpAuthRequest(view: WebView?, handler: HttpAuthHandler?, host: String?, realm: String?) {
                         if (handler == null) return
-                        if (WorkbenchAuthGuard.shouldProceed(host, realm, workbench.url)) {
-                            handler.proceed(workbench.username, workbench.password)
+                        val wb = latestWorkbench
+                        if (WorkbenchAuthGuard.shouldProceed(host, realm, wb.url, view?.url)) {
+                            handler.proceed(wb.username, wb.password)
                         } else {
                             handler.cancel()
                         }
@@ -358,16 +398,6 @@ private fun ComfySecureWebView(
             }
         },
         update = { webView ->
-            webView.webViewClient = object : WebViewClient() {
-                override fun onReceivedHttpAuthRequest(view: WebView?, handler: HttpAuthHandler?, host: String?, realm: String?) {
-                    if (handler == null) return
-                    if (WorkbenchAuthGuard.shouldProceed(host, realm, workbench.url)) {
-                        handler.proceed(workbench.username, workbench.password)
-                    } else {
-                        handler.cancel()
-                    }
-                }
-            }
             if (lastLoadedUrl != activeUrl) {
                 lastLoadedUrl = activeUrl
                 webView.loadUrl(activeUrl)
@@ -378,5 +408,11 @@ private fun ComfySecureWebView(
 
 private fun copyWorkbenchPassword(context: Context, workbench: WorkbenchSessionInfo) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    cm.setPrimaryClip(ClipData.newPlainText("XIcolab Password", workbench.password))
+    val clip = ClipData.newPlainText("XIcolab Password", workbench.password)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        clip.description.extras = PersistableBundle().apply {
+            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        }
+    }
+    cm.setPrimaryClip(clip)
 }

@@ -807,49 +807,59 @@
     },
   };
 
+  function resolveStorage(kind) {
+    try {
+      return kind === "session" ? window.sessionStorage : window.localStorage;
+    } catch {
+      return null;
+    }
+  }
+
+  function storageGet(kind, key, fallback = null) {
+    try {
+      const store = resolveStorage(kind);
+      if (!store) return fallback;
+      const val = store.getItem(key);
+      return val === null ? fallback : val;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function storageSet(kind, key, value) {
+    try {
+      const store = resolveStorage(kind);
+      if (store) store.setItem(key, String(value));
+    } catch {
+      // Ignore storage quota or SecurityError in restricted browsing modes
+    }
+  }
+
+  function storageRemove(kind, key) {
+    try {
+      const store = resolveStorage(kind);
+      if (store) store.removeItem(key);
+    } catch {
+      // Ignore storage SecurityError in restricted browsing modes
+    }
+  }
+
+  function isHostedHttpOrigin() {
+    return (
+      (window.location.protocol === "http:" || window.location.protocol === "https:") &&
+      Boolean(window.location.origin && window.location.origin !== "null")
+    );
+  }
+
   function defaultOrigin() {
-    if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+    if (isHostedHttpOrigin()) {
       return window.location.origin;
     }
     return DEFAULT_SERVER_ORIGIN;
   }
 
-  const VALID_THEMES = new Set(["autumn-techo", "obsidian-luxe", "peach-souffle"]);
-  function resolveTheme(raw) {
-    return VALID_THEMES.has(raw) ? raw : "autumn-techo";
-  }
-
-  const state = {
-    lang: localStorage.getItem("xicolab_lang") === "en" ? "en" : "zh",
-    theme: resolveTheme(localStorage.getItem("xicolab_theme")),
-    section: "dashboard",
-    serverOrigin: localStorage.getItem("xicolab_server_origin") || defaultOrigin(),
-    token: sessionStorage.getItem("xicolab_pairing_token") || "",
-    rememberInSession: true,
-    isConnected: false,
-    isDisconnected: false,
-    connectionError: "",
-    rttMs: null,
-
-    capabilities: {
-      gpu_choices: ["CPU", "T4", "L4", "G4", "A100", "H100"],
-      model_categories: [
-        "animatediff_models", "audio_encoders", "checkpoints", "classifiers", "clip", "clip_vision",
-        "configs", "controlnet", "diffusion_models", "embeddings", "gligen", "hypernetworks",
-        "ipadapter", "latent_upscale_models", "loras", "model_patches", "photomaker", "pulid",
-        "sam", "sams", "style_models", "text_encoders", "ultralytics", "ultralytics_bbox",
-        "ultralytics_segm", "unet", "upscale_models", "vae", "vae_approx",
-      ],
-      download_sources: ["auto", "direct", "huggingface", "civitai"],
-      max_parallel_sessions: 5,
-      cpu_download_mode: true,
-      smart_downloads: true,
-      hot_reload: true,
-      dev_mode: false,
-      plugin_protocol: 1,
-    },
-
-    snapshot: {
+  function makeEmptySnapshot() {
+    return {
       session: {
         id: null, phase: "idle", mode: "comfyui", progress: 0, retry_attempt: 0,
         idle_minutes: 30, max_runtime_minutes: 240, mounts: [], tasks: {}, workbench_available: false,
@@ -863,7 +873,31 @@
       plugin_conflicts: [],
       plugin_deploy: null,
       archive_pending: 0,
-    },
+    };
+  }
+
+  const VALID_THEMES = new Set(["autumn-techo", "obsidian-luxe", "peach-souffle"]);
+  function resolveTheme(raw) {
+    return VALID_THEMES.has(raw) ? raw : "autumn-techo";
+  }
+
+  const state = {
+    lang: storageGet("local", "xicolab_lang") === "en" ? "en" : "zh",
+    theme: resolveTheme(storageGet("local", "xicolab_theme")),
+    section: "dashboard",
+    serverOrigin: storageGet("local", "xicolab_server_origin") || defaultOrigin(),
+    token: storageGet("session", "xicolab_pairing_token") || "",
+    rememberInSession: true,
+    isConnected: false,
+    isDisconnected: false,
+    connectionError: "",
+    rttMs: null,
+    pollErrorCount: 0,
+    pollHaltedAuth: false,
+
+    capabilities: makeDefaultCapabilities(),
+
+    snapshot: makeEmptySnapshot(),
     selectedSessionId: null,
     pluginPreview: null,
     pluginInspecting: false,
@@ -890,12 +924,13 @@
     driveStack: [{ id: "root", name: "我的云端硬盘" }],
     driveItems: [],
     driveNextPage: null,
+    driveLoading: false,
     driveError: "",
     driveSearch: "",
 
     loginFlow: null,
     events: [],
-    logsClearedBefore: localStorage.getItem("xicolab_logs_cleared_before") || "",
+    logsClearedBefore: storageGet("local", "xicolab_logs_cleared_before") || "",
     eventsLimit: 70,
     eventsSearch: "",
     eventsFilter: "all",
@@ -916,6 +951,7 @@
       logTruncated: false,
       logFilter: "",
       logAutoPoll: false,
+      logPollActive: false,
       logPollTimer: null,
       logLoading: false,
       logError: "",
@@ -945,6 +981,57 @@
     archivePollTimer: null,
     toastTimer: null,
   };
+
+  let connectionEpoch = 0;
+  let connectionAbortController = new AbortController();
+  let stateSyncSeq = 0;
+  let workbenchLoadSeq = 0;
+  let driveBrowseSeq = 0;
+  let studioLogSeq = 0;
+  let eventsRefreshSeq = 0;
+  const dirtySections = new Set(VALID_SECTIONS);
+
+  function resetConnectionEpoch() {
+    connectionEpoch += 1;
+    stateSyncSeq += 1;
+    workbenchLoadSeq += 1;
+    driveBrowseSeq += 1;
+    studioLogSeq += 1;
+    eventsRefreshSeq += 1;
+    state.driveLoading = false;
+    if (state.studio) state.studio.logLoading = false;
+    try {
+      connectionAbortController.abort();
+    } catch {
+      // Ignore abort errors
+    }
+    connectionAbortController = new AbortController();
+    return connectionEpoch;
+  }
+
+  function isAbortedError(err, myEpoch) {
+    return myEpoch !== connectionEpoch || (err instanceof ApiError && err.code === "aborted");
+  }
+
+  function makeDefaultCapabilities() {
+    return {
+      gpu_choices: ["CPU", "T4", "L4", "G4", "A100", "H100"],
+      model_categories: [
+        "animatediff_models", "audio_encoders", "checkpoints", "classifiers", "clip", "clip_vision",
+        "configs", "controlnet", "diffusion_models", "embeddings", "gligen", "hypernetworks",
+        "ipadapter", "latent_upscale_models", "loras", "model_patches", "photomaker", "pulid",
+        "sam", "sams", "style_models", "text_encoders", "ultralytics", "ultralytics_bbox",
+        "ultralytics_segm", "unet", "upscale_models", "vae", "vae_approx",
+      ],
+      download_sources: ["auto", "direct", "huggingface", "civitai"],
+      max_parallel_sessions: 5,
+      cpu_download_mode: true,
+      smart_downloads: true,
+      hot_reload: true,
+      dev_mode: false,
+      plugin_protocol: 1,
+    };
+  }
 
   // ==================== Safe DOM & SVG Helpers ====================
 
@@ -1667,7 +1754,13 @@
       };
     }
     if (host === "huggingface.co" || host === "www.huggingface.co") {
-      const mHf = decodeURIComponent(url.pathname).match(/^\/([^/]+\/[^/]+)\/(?:blob|resolve|raw)\/([^/]+)\/(.+)$/i);
+      let decodedPath = url.pathname;
+      try {
+        decodedPath = decodeURIComponent(url.pathname);
+      } catch {
+        decodedPath = url.pathname;
+      }
+      const mHf = decodedPath.match(/^\/([^/]+\/[^/]+)\/(?:blob|resolve|raw)\/([^/]+)\/(.+)$/i);
       if (mHf) {
         return {
           source: "huggingface",
@@ -1808,13 +1901,34 @@
     }
   }
 
+  function crossOriginWarningText(targetOrigin) {
+    if (!isHostedHttpOrigin() || !targetOrigin || targetOrigin === window.location.origin) {
+      return "";
+    }
+    return tr(
+      `当前页面由 ${window.location.origin} 提供服务，同源 CSP / CORS 策略会拦截浏览器向跨源地址（${targetOrigin}）发起请求；请直接从 ${targetOrigin} 打开控制台。`,
+      `This page is served from ${window.location.origin}. Same-origin CSP/CORS policy blocks cross-origin browser requests to ${targetOrigin} unless served from that origin.`
+    );
+  }
+
   async function apiFetch(method, path, body, timeoutMs = 70000) {
     if (!state.token || !TOKEN_REGEX.test(state.token)) {
       throw new ApiError(0, "not_configured", tr("请先输入配对令牌", "Please enter your pairing token."));
     }
+    const reqEpoch = connectionEpoch;
+    const epochSignal = connectionAbortController.signal;
+    if (epochSignal.aborted) {
+      throw new ApiError(0, "aborted", tr("请求已取消", "Request cancelled."));
+    }
     const effectiveTimeout = Math.max(5000, Number(timeoutMs) || 70000);
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), effectiveTimeout);
+    let timedOut = false;
+    const timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, effectiveTimeout);
+    const onEpochAbort = () => controller.abort();
+    epochSignal.addEventListener("abort", onEpochAbort, { once: true });
     const headers = { Accept: "application/json", Authorization: `Bearer ${state.token}` };
     const init = {
       method,
@@ -1830,22 +1944,34 @@
     }
     try {
       const resp = await fetch(state.serverOrigin + path, init);
+      if (reqEpoch !== connectionEpoch || epochSignal.aborted) {
+        throw new ApiError(0, "aborted", tr("请求已取消", "Request cancelled."));
+      }
       let data = {};
       try {
         data = await resp.json();
       } catch {
         data = {};
       }
+      if (reqEpoch !== connectionEpoch || epochSignal.aborted) {
+        throw new ApiError(0, "aborted", tr("请求已取消", "Request cancelled."));
+      }
       if (!resp.ok) {
         throw new ApiError(resp.status, data.code || "http_error", data.message || `HTTP ${resp.status}`);
       }
       return data;
     } catch (err) {
+      if (reqEpoch !== connectionEpoch || epochSignal.aborted) {
+        throw new ApiError(0, "aborted", tr("请求已取消", "Request cancelled."));
+      }
       if (err instanceof ApiError) throw err;
-      if (err && err.name === "AbortError") throw new Error("timeout");
+      if (err && err.name === "AbortError") {
+        throw new Error(timedOut ? "timeout" : "aborted");
+      }
       throw new Error(err && err.message ? err.message : "connection failed");
     } finally {
       clearTimeout(timeoutId);
+      epochSignal.removeEventListener("abort", onEpochAbort);
     }
   }
 
@@ -1865,13 +1991,21 @@
   function applyTheme(theme) {
     state.theme = resolveTheme(theme);
     document.documentElement.dataset.theme = state.theme;
-    localStorage.setItem("xicolab_theme", state.theme);
+    storageSet("local", "xicolab_theme", state.theme);
     const brandSrc = state.theme === "autumn-techo"
       ? "/assets/techo/xicolab_techo.png"
       : "/assets/xicolab.png";
     document.querySelectorAll(".brand-avatar, .brand-avatar-sm").forEach((img) => {
       if (img.getAttribute("src") !== brandSrc) img.setAttribute("src", brandSrc);
     });
+    if (state.theme === "autumn-techo") {
+      document.querySelectorAll("img[data-techo-src]").forEach((img) => {
+        const target = img.dataset.techoSrc;
+        if (target && !img.getAttribute("src")) {
+          img.src = target;
+        }
+      });
+    }
     document.querySelectorAll("[data-theme-set]").forEach((btn) => {
       const isActive = btn.dataset.themeSet === state.theme;
       btn.classList.toggle("active", isActive);
@@ -1883,7 +2017,7 @@
   function applyLanguage(lang) {
     state.lang = lang === "en" ? "en" : "zh";
     document.documentElement.lang = isEn() ? "en" : "zh-CN";
-    localStorage.setItem("xicolab_lang", state.lang);
+    storageSet("local", "xicolab_lang", state.lang);
     document.querySelectorAll("[data-lang-set]").forEach((btn) => {
       const isActive = btn.dataset.langSet === state.lang;
       btn.classList.toggle("active", isActive);
@@ -1949,12 +2083,16 @@
       if (typeof stopStudioLogAutoPoll === "function") {
         stopStudioLogAutoPoll();
       } else if (state.studio.logPollTimer) {
-        clearInterval(state.studio.logPollTimer);
+        clearTimeout(state.studio.logPollTimer);
         state.studio.logPollTimer = null;
+        state.studio.logPollActive = false;
       }
     }
 
     renderTopHeader();
+    if (dirtySections.has(nextSection)) {
+      renderSection(nextSection);
+    }
 
     const cur = activeSession();
     if (nextSection === "workbench" && cur.workbench_available && !state.workbench && typeof loadWorkbench === "function") {
@@ -1971,7 +2109,6 @@
     ) {
       browseDrive("root", null, true);
     } else if (nextSection === "studio") {
-      if (typeof renderStudio === "function") renderStudio();
       if (activeGpuSession()) {
         if (!state.studio.logText && typeof fetchStudioLogs === "function") {
           fetchStudioLogs(true);
@@ -1998,10 +2135,11 @@
     const cur = activeSession();
     const wbOk = Boolean(cur.workbench_available && cur.phase === "running");
     if (!wbOk || (state.workbench && cur.workbench_url && state.workbench.url !== cur.workbench_url)) {
+      workbenchLoadSeq += 1;
       state.workbench = null;
       state.wbLoadedUrl = "";
       const frame = $("wb-canvas-frame");
-      if (frame && frame.src) frame.removeAttribute("src");
+      if (frame && frame.hasAttribute("src")) frame.removeAttribute("src");
     }
     if (state.section === "workbench" && wbOk && !state.workbench && typeof loadWorkbench === "function") {
       loadWorkbench();
@@ -2012,17 +2150,25 @@
 
   async function connectAndSync(notify = true) {
     if (!state.token) return;
+    const myEpoch = connectionEpoch;
+    const mySeq = ++stateSyncSeq;
+    state.pollHaltedAuth = false;
     try {
-      state.rttMs = await measurePingMs();
+      const rtt = await measurePingMs();
+      if (myEpoch !== connectionEpoch || mySeq !== stateSyncSeq) return;
       const [caps, snap] = await Promise.all([
         apiFetch("GET", "/v1/capabilities"),
         apiFetch("GET", "/v1/state"),
       ]);
+      if (myEpoch !== connectionEpoch || mySeq !== stateSyncSeq) return;
+      state.rttMs = rtt;
       state.capabilities = { ...state.capabilities, ...(caps || {}) };
       applySnapshot(snap, false);
       state.isConnected = true;
       state.isDisconnected = false;
       state.connectionError = "";
+      state.pollErrorCount = 0;
+      state.pollHaltedAuth = false;
       const choices = state.capabilities.gpu_choices || ["CPU", "T4", "L4", "G4", "A100", "H100"];
       if (!choices.includes(state.selectedGpu)) {
         state.selectedGpu = choices.includes("L4") ? "L4" : (choices[0] || "L4");
@@ -2041,27 +2187,42 @@
       if (notify) showToast(tr(`已连接 · ${state.rttMs} ms`, `Connected · ${state.rttMs} ms`), "success");
       scheduleNextPoll();
     } catch (err) {
+      if (myEpoch !== connectionEpoch || mySeq !== stateSyncSeq || (err instanceof ApiError && err.code === "aborted")) return;
       handleConnectionError(err, notify);
+      if (!state.pollHaltedAuth && state.token) {
+        state.pollErrorCount = Math.min((state.pollErrorCount || 0) + 1, 10);
+        scheduleNextPoll();
+      }
     }
   }
 
   async function refreshState(silent = false) {
     if (!state.token) return;
+    const myEpoch = connectionEpoch;
+    const mySeq = ++stateSyncSeq;
     try {
       const prev = activeSession();
+      let rtt = state.rttMs;
       try {
-        state.rttMs = await measurePingMs();
+        rtt = await measurePingMs();
       } catch {
         // Keep last RTT if ping fails while state succeeds
       }
+      if (myEpoch !== connectionEpoch || mySeq !== stateSyncSeq) return;
       const snap = await apiFetch("GET", "/v1/state");
+      if (myEpoch !== connectionEpoch || mySeq !== stateSyncSeq) return;
+      state.rttMs = rtt;
       applySnapshot(snap, true, prev);
       state.isConnected = true;
       state.isDisconnected = false;
       state.connectionError = "";
+      state.pollErrorCount = 0;
+      state.pollHaltedAuth = false;
       renderAll();
+      if (!state.pollTimer) scheduleNextPoll();
       if (!silent) showToast(tr("状态已刷新", "Status updated."), "success");
     } catch (err) {
+      if (myEpoch !== connectionEpoch || mySeq !== stateSyncSeq || (err instanceof ApiError && err.code === "aborted")) return;
       handleConnectionError(err, !silent);
     }
   }
@@ -2101,7 +2262,17 @@
   }
 
   function handleConnectionError(err, notify) {
-    const msg = formatApiError(err);
+    if (err instanceof ApiError && err.code === "aborted") return;
+    if (err instanceof ApiError && (err.status === 401 || err.code === "unauthorized")) {
+      state.pollHaltedAuth = true;
+      clearTimeout(state.pollTimer);
+      state.pollTimer = null;
+      if (typeof stopStudioLogAutoPoll === "function") stopStudioLogAutoPoll();
+    }
+    const crossHint = !(err instanceof ApiError)
+      ? crossOriginWarningText(state.serverOrigin)
+      : "";
+    const msg = crossHint || formatApiError(err);
     state.isDisconnected = true;
     state.connectionError = msg;
     renderAll();
@@ -2110,28 +2281,48 @@
 
   function scheduleNextPoll() {
     clearTimeout(state.pollTimer);
-    if (!state.token) return;
-    const anyRunningDl = (state.snapshot.sessions || []).some((s) =>
-      Object.values(s.tasks || {}).some((t) => t && t.state === "running")
-    );
-    const anyPluginJob = Boolean(
-      state.snapshot.plugin_deploy && ACTIVE_JOB_STATES.has(state.snapshot.plugin_deploy.state)
-    );
-    const delayMs = hasAnyActiveSession() || anyRunningDl || anyPluginJob ? 3500 : 15000;
+    state.pollTimer = null;
+    if (!state.token || document.hidden || state.pollHaltedAuth) return;
+    const myEpoch = connectionEpoch;
+    let delayMs;
+    if (state.pollErrorCount > 0) {
+      delayMs = Math.min(30000, 5000 * (2 ** (state.pollErrorCount - 1)));
+    } else {
+      const anyRunningDl = (state.snapshot.sessions || []).some((s) =>
+        Object.values(s.tasks || {}).some((t) => t && t.state === "running")
+      );
+      const anyPluginJob = Boolean(
+        state.snapshot.plugin_deploy && ACTIVE_JOB_STATES.has(state.snapshot.plugin_deploy.state)
+      );
+      delayMs = hasAnyActiveSession() || anyRunningDl || anyPluginJob ? 3500 : 15000;
+    }
     state.pollTimer = setTimeout(async () => {
-      if (!state.token) return;
+      state.pollTimer = null;
+      if (!state.token || document.hidden || state.pollHaltedAuth || myEpoch !== connectionEpoch) return;
+      const mySeq = ++stateSyncSeq;
       try {
         const prev = activeSession();
         const snap = await apiFetch("GET", "/v1/state");
+        if (myEpoch !== connectionEpoch || mySeq !== stateSyncSeq) return;
         applySnapshot(snap, true, prev);
         state.isConnected = true;
         state.isDisconnected = false;
         state.connectionError = "";
+        state.pollErrorCount = 0;
+        state.pollHaltedAuth = false;
         renderAll();
       } catch (err) {
+        if (myEpoch !== connectionEpoch || mySeq !== stateSyncSeq || (err instanceof ApiError && err.code === "aborted")) return;
+        if (err instanceof ApiError && (err.status === 401 || err.code === "unauthorized")) {
+          state.pollHaltedAuth = true;
+        } else {
+          state.pollErrorCount = Math.min(state.pollErrorCount + 1, 10);
+        }
         handleConnectionError(err, false);
       } finally {
-        scheduleNextPoll();
+        if (myEpoch === connectionEpoch && state.token && !state.pollHaltedAuth && !document.hidden) {
+          scheduleNextPoll();
+        }
       }
     }, delayMs);
   }
@@ -2359,18 +2550,48 @@
     if (newBtn) newBtn.disabled = !canLaunchSession();
   }
 
-  function renderAll() {
+  function renderSection(section) {
+    if (section === "dashboard") {
+      if (typeof renderDashboard === "function") renderDashboard();
+      if (typeof renderDashRecentEvents === "function") renderDashRecentEvents();
+    } else if (section === "workbench") {
+      if (typeof renderWorkbench === "function") renderWorkbench();
+    } else if (section === "mappings") {
+      if (typeof renderMappings === "function") renderMappings();
+    } else if (section === "downloads") {
+      if (typeof renderDownloads === "function") renderDownloads();
+    } else if (section === "plugins") {
+      if (typeof renderPlugins === "function") renderPlugins();
+    } else if (section === "studio") {
+      if (typeof renderStudio === "function") renderStudio();
+    } else if (section === "logs") {
+      if (typeof renderEvents === "function") renderEvents();
+      if (typeof renderReceipts === "function") renderReceipts();
+    } else if (section === "settings") {
+      if (typeof renderSettings === "function") renderSettings();
+    }
+    dirtySections.delete(section);
+  }
+
+  function invalidateSections(sections) {
+    (sections || []).forEach((sec) => {
+      if (!VALID_SECTIONS.has(sec)) return;
+      if (sec === state.section) renderSection(sec);
+      else dirtySections.add(sec);
+    });
+  }
+
+  function renderAll(forceAll = false) {
     renderTopHeader();
     renderSessionSwitcher();
-    if (typeof renderDashboard === "function") renderDashboard();
-    if (typeof renderWorkbench === "function") renderWorkbench();
-    if (typeof renderMappings === "function") renderMappings();
-    if (typeof renderDownloads === "function") renderDownloads();
-    if (typeof renderPlugins === "function") renderPlugins();
-    if (typeof renderStudio === "function") renderStudio();
-    if (typeof renderEvents === "function") renderEvents();
-    if (typeof renderReceipts === "function") renderReceipts();
-    if (typeof renderSettings === "function") renderSettings();
+    if (forceAll) {
+      VALID_SECTIONS.forEach((sec) => renderSection(sec));
+      return;
+    }
+    VALID_SECTIONS.forEach((sec) => {
+      if (sec !== state.section) dirtySections.add(sec);
+    });
+    renderSection(state.section);
   }
 
   function bindCoreEvents() {
@@ -2426,6 +2647,28 @@
         toastBanner.classList.add("hidden");
       });
     }
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        clearTimeout(state.pollTimer);
+        state.pollTimer = null;
+        if (typeof stopStudioLogAutoPoll === "function") stopStudioLogAutoPoll();
+      } else if (state.token && !state.pollHaltedAuth) {
+        const myEpoch = connectionEpoch;
+        refreshState(true).finally(() => {
+          if (myEpoch === connectionEpoch && state.token && !state.pollHaltedAuth && !document.hidden) {
+            scheduleNextPoll();
+          }
+        });
+        if (state.section === "studio" && state.studio && state.studio.logAutoPoll) {
+          const cur = activeSession();
+          if (cur && cur.id && cur.phase === "running" && typeof fetchStudioLogs === "function") {
+            fetchStudioLogs(true);
+          }
+          if (typeof startStudioLogAutoPoll === "function") startStudioLogAutoPoll();
+        }
+      }
+    });
   }
 
 // ==================== Module 2: Primary Views (Dashboard, Workbench, Mappings, Downloads) ====================
@@ -2603,14 +2846,19 @@
 
   async function refreshUsage() {
     if (!state.token || primaryUsageBusy) return;
+    const myEpoch = connectionEpoch;
     primaryUsageBusy = true;
     const btn = $("btn-refresh-usage");
     if (btn) btn.disabled = true;
     try {
-      state.snapshot.usage = await apiFetch("GET", "/v1/usage");
+      const usage = await apiFetch("GET", "/v1/usage");
+      if (myEpoch !== connectionEpoch) return;
+      stateSyncSeq += 1;
+      state.snapshot.usage = usage;
       renderAll();
       showToast(tr("余额已刷新", "Balance refreshed."), "success");
     } catch (err) {
+      if (myEpoch !== connectionEpoch || (err instanceof ApiError && err.code === "aborted")) return;
       showToast(formatApiError(err), "error");
     } finally {
       primaryUsageBusy = false;
@@ -2625,12 +2873,15 @@
       return;
     }
     primaryPreflightBusy = true;
+    const myEpoch = connectionEpoch;
     const dashBtn = $("btn-dashboard-preflight");
     const mapBtn = $("btn-run-preflight");
     if (dashBtn) dashBtn.disabled = true;
     if (mapBtn) mapBtn.disabled = true;
     try {
-      state.preflight = await apiFetch("POST", "/v1/preflight");
+      const pf = await apiFetch("POST", "/v1/preflight");
+      if (myEpoch !== connectionEpoch) return;
+      state.preflight = pf;
       renderAll();
       if (state.preflight && state.preflight.ok) {
         showToast(tr("网盘目录检查通过", "Drive check passed."), "success");
@@ -2639,6 +2890,7 @@
         showToast(tr(`发现 ${errCnt} 处目录问题`, `Found ${errCnt} folder issue(s).`), "error");
       }
     } catch (err) {
+      if (isAbortedError(err, myEpoch)) return;
       showToast(formatApiError(err), "error");
     } finally {
       primaryPreflightBusy = false;
@@ -2657,6 +2909,7 @@
       return;
     }
     primaryStartingSession = true;
+    const myEpoch = connectionEpoch;
     const startBtn = $("btn-start-session");
     if (startBtn) startBtn.disabled = true;
     try {
@@ -2669,6 +2922,8 @@
       };
       if (isPreflightValid()) payload.preflight_id = state.preflight.id;
       const created = await apiFetch("POST", "/v1/session/start", payload);
+      if (myEpoch !== connectionEpoch) return;
+      stateSyncSeq += 1;
       state.snapshot.sessions = [created, ...(state.snapshot.sessions || []).filter((s) => s.id !== created.id)];
       state.snapshot.session = created;
       state.selectedSessionId = created.id;
@@ -2683,11 +2938,12 @@
       );
       scheduleNextPoll();
     } catch (err) {
+      if (myEpoch !== connectionEpoch || (err instanceof ApiError && err.code === "aborted")) return;
       showToast(formatApiError(err), "error");
       await refreshState(true);
     } finally {
       primaryStartingSession = false;
-      renderDashboard();
+      invalidateSections(["dashboard"]);
     }
   }
 
@@ -2695,23 +2951,28 @@
     const sid = sessionId || primaryStopSessionId || activeSession().id;
     primaryStopSessionId = null;
     if (!sid) return;
+    const myEpoch = connectionEpoch;
     try {
       const updated = await apiFetch("POST", `/v1/sessions/${encodeURIComponent(sid)}/stop`);
+      if (myEpoch !== connectionEpoch) return;
+      stateSyncSeq += 1;
       state.snapshot.sessions = (state.snapshot.sessions || []).map((s) => (s.id === updated.id ? updated : s));
       if (!state.snapshot.session || state.snapshot.session.id === updated.id) {
         state.snapshot.session = updated;
       }
       if (sid === activeSession().id) {
+        workbenchLoadSeq += 1;
         state.workbench = null;
         state.wbLoadedUrl = "";
         const frame = $("wb-canvas-frame");
-        if (frame && frame.src) frame.removeAttribute("src");
+        if (frame && frame.hasAttribute("src")) frame.removeAttribute("src");
         exitCanvasFullscreen();
       }
       renderAll();
       showToast(tr("正在停止并释放实例…", "Stopping and releasing instance..."), "info");
       scheduleNextPoll();
     } catch (err) {
+      if (myEpoch !== connectionEpoch || (err instanceof ApiError && err.code === "aborted")) return;
       showToast(formatApiError(err), "error");
       await refreshState(true);
     }
@@ -2719,8 +2980,11 @@
 
   async function dismissSession(sessionId) {
     if (!sessionId) return;
+    const myEpoch = connectionEpoch;
     try {
       await apiFetch("DELETE", `/v1/sessions/${encodeURIComponent(sessionId)}`);
+      if (myEpoch !== connectionEpoch) return;
+      stateSyncSeq += 1;
       state.snapshot.sessions = (state.snapshot.sessions || []).filter((s) => s.id !== sessionId);
       if (state.snapshot.session && state.snapshot.session.id === sessionId) {
         state.snapshot.session = state.snapshot.sessions[0] || {
@@ -2742,6 +3006,7 @@
       if (typeof syncWorkbenchForActive === "function") syncWorkbenchForActive();
       renderAll();
     } catch (err) {
+      if (myEpoch !== connectionEpoch || (err instanceof ApiError && err.code === "aborted")) return;
       showToast(formatApiError(err), "error");
     }
   }
@@ -2749,12 +3014,15 @@
   async function applyRunningIdle() {
     const cur = activeSession();
     if (!cur.id || cur.phase !== "running") return;
+    const myEpoch = connectionEpoch;
     const slider = $("running-idle-slider");
     const minutes = clampInt(slider ? slider.value : cur.idle_minutes, 5, 120, 30);
     const applyBtn = $("btn-apply-running-idle");
     if (applyBtn) applyBtn.disabled = true;
     try {
       const updated = await apiFetch("PUT", `/v1/sessions/${encodeURIComponent(cur.id)}/idle`, { minutes });
+      if (myEpoch !== connectionEpoch) return;
+      stateSyncSeq += 1;
       state.snapshot.sessions = (state.snapshot.sessions || []).map((s) => (s.id === updated.id ? updated : s));
       if (state.snapshot.session && state.snapshot.session.id === updated.id) {
         state.snapshot.session = updated;
@@ -2766,6 +3034,7 @@
         "success"
       );
     } catch (err) {
+      if (myEpoch !== connectionEpoch || (err instanceof ApiError && err.code === "aborted")) return;
       showToast(formatApiError(err), "error");
     } finally {
       if (applyBtn) applyBtn.disabled = false;
@@ -3218,15 +3487,22 @@
   async function loadWorkbench() {
     const cur = activeSession();
     if (!cur.id || !cur.workbench_available || cur.phase !== "running") return;
+    const targetSessionId = cur.id;
+    const myEpoch = connectionEpoch;
+    const mySeq = ++workbenchLoadSeq;
     try {
-      const wb = await apiFetch("GET", `/v1/sessions/${encodeURIComponent(cur.id)}/workbench`);
+      const wb = await apiFetch("GET", `/v1/sessions/${encodeURIComponent(targetSessionId)}/workbench`);
+      if (myEpoch !== connectionEpoch || mySeq !== workbenchLoadSeq) return;
+      const nowCur = activeSession();
+      if (!nowCur || nowCur.id !== targetSessionId || nowCur.phase !== "running" || !nowCur.workbench_available) return;
       const parsed = new URL(wb.url);
       if (parsed.protocol !== "https:" || !/^[a-z0-9-]+\.trycloudflare\.com$/.test(parsed.hostname)) {
         throw new Error("Invalid workbench URL");
       }
       state.workbench = wb;
-      renderWorkbench();
+      invalidateSections(["workbench"]);
     } catch (err) {
+      if (myEpoch !== connectionEpoch || mySeq !== workbenchLoadSeq || (err instanceof ApiError && err.code === "aborted")) return;
       showToast(formatApiError(err), "error");
     }
   }
@@ -3437,10 +3713,13 @@
       showToast(err, "error");
       return;
     }
+    const myEpoch = connectionEpoch;
     const saveBtn = $("btn-save-mappings");
     if (saveBtn) saveBtn.disabled = true;
     try {
       const saved = await apiFetch("PUT", "/v1/mappings", buildMappingsPayload());
+      if (myEpoch !== connectionEpoch) return;
+      stateSyncSeq += 1;
       state.snapshot.mappings = saved;
       state.mappingsDraft = cloneMappings(saved);
       state.mappingsDirty = false;
@@ -3449,6 +3728,7 @@
       renderAll();
       showToast(tr("目录配置已保存", "Folder mappings saved."), "success");
     } catch (e) {
+      if (myEpoch !== connectionEpoch || (e instanceof ApiError && e.code === "aborted")) return;
       showToast(formatApiError(e), "error");
     } finally {
       if (saveBtn) saveBtn.disabled = hasAnyActiveSession();
@@ -3457,16 +3737,25 @@
 
   async function browseDrive(parentId = "root", pushName = null, resetStack = false, page = null) {
     if (!state.token) return;
-    const refreshBtn = $("btn-drive-refresh");
-    if (refreshBtn) refreshBtn.disabled = true;
+    const myEpoch = connectionEpoch;
+    const mySeq = ++driveBrowseSeq;
+    const baseStack = resetStack
+      ? [{ id: "root", name: tr("我的云端硬盘", "My Drive") }]
+      : (state.driveStack || [{ id: "root", name: tr("我的云端硬盘", "My Drive") }]).map((c) => ({ ...c }));
+    state.driveLoading = true;
+    if (state.section === "mappings") renderDriveBrowser();
     try {
       state.driveError = "";
       const qs = `?parent=${encodeURIComponent(parentId)}${page ? `&page=${encodeURIComponent(page)}` : ""}`;
       const data = await apiFetch("GET", `/v1/drive/folders${qs}`);
+      if (myEpoch !== connectionEpoch || mySeq !== driveBrowseSeq) return;
       if (resetStack) {
         state.driveStack = [{ id: "root", name: tr("我的云端硬盘", "My Drive") }];
       } else if (pushName) {
-        state.driveStack.push({ id: parentId, name: pushName });
+        const top = baseStack[baseStack.length - 1];
+        state.driveStack = top && top.id === parentId
+          ? baseStack
+          : [...baseStack, { id: parentId, name: pushName }];
       }
       if (!page && (pushName || resetStack)) {
         state.driveSearch = "";
@@ -3474,14 +3763,26 @@
         if (searchInp) searchInp.value = "";
       }
       const items = Array.isArray(data.items) ? data.items : [];
-      state.driveItems = page ? [...state.driveItems, ...items] : items;
+      if (page) {
+        const seenIds = new Set((state.driveItems || []).map((it) => it && it.id));
+        state.driveItems = [...(state.driveItems || []), ...items.filter((it) => !it || !seenIds.has(it.id))];
+      } else {
+        state.driveItems = items;
+      }
       state.driveNextPage = data.next_page || null;
-      renderDriveBrowser();
+      if (state.section === "mappings") renderDriveBrowser();
+      else dirtySections.add("mappings");
     } catch (err) {
+      if (myEpoch !== connectionEpoch || mySeq !== driveBrowseSeq || (err instanceof ApiError && err.code === "aborted")) return;
       state.driveError = formatApiError(err);
-      renderDriveBrowser();
+      if (state.section === "mappings") renderDriveBrowser();
+      else dirtySections.add("mappings");
     } finally {
-      if (refreshBtn) refreshBtn.disabled = false;
+      if (mySeq === driveBrowseSeq) {
+        state.driveLoading = false;
+        if (state.section === "mappings") renderDriveBrowser();
+        else dirtySections.add("mappings");
+      }
     }
   }
 
@@ -3512,9 +3813,15 @@
       const prevCat = catSelect.value || "loras";
       const modelCats = (state.capabilities && state.capabilities.model_categories) || [];
       const cats = Array.from(new Set([...PRIMARY_CATEGORY_ORDER, ...modelCats, ...Object.keys(folders)]));
-      clearEl(catSelect);
-      cats.forEach((c) => catSelect.append(el("option", { value: c }, categoryLabel(c))));
-      catSelect.value = cats.includes(prevCat) ? prevCat : "loras";
+      const sig = `${state.lang}|${cats.join(",")}`;
+      if (catSelect.dataset.optionsSig !== sig) {
+        clearEl(catSelect);
+        cats.forEach((c) => catSelect.append(el("option", { value: c }, categoryLabel(c))));
+        catSelect.dataset.optionsSig = sig;
+        catSelect.value = cats.includes(prevCat) ? prevCat : (cats.includes("loras") ? "loras" : (cats[0] || ""));
+      } else if (!cats.includes(catSelect.value)) {
+        catSelect.value = cats.includes("loras") ? "loras" : (cats[0] || "");
+      }
     }
 
     const keys = Object.keys(folders).sort((a, b) => {
@@ -3714,6 +4021,10 @@
     }
 
     primarySetHidden("btn-drive-more", !state.driveNextPage);
+    const driveRefreshBtn = $("btn-drive-refresh");
+    const driveMoreBtn = $("btn-drive-more");
+    if (driveRefreshBtn) driveRefreshBtn.disabled = Boolean(state.driveLoading);
+    if (driveMoreBtn) driveMoreBtn.disabled = Boolean(state.driveLoading);
   }
 
   function renderPreflightReport() {
@@ -3877,17 +4188,21 @@
     }
 
     primarySubmittingDownload = true;
+    const myEpoch = connectionEpoch;
     updateDownloadLinkPreview();
     try {
       await apiFetch("POST", `/v1/sessions/${encodeURIComponent(cur.id)}/downloads`, payload);
+      if (myEpoch !== connectionEpoch) return;
       if (urlInput) urlInput.value = "";
       if (fnInput) fnInput.value = "";
       if (fileIdInput) fileIdInput.value = "";
       if (shaInput) shaInput.value = "";
       showToast(tr("下载已开始，正在写入网盘…", "Download started. Writing to Drive..."), "success");
       await refreshState(true);
+      if (myEpoch !== connectionEpoch) return;
       scheduleNextPoll();
     } catch (err) {
+      if (isAbortedError(err, myEpoch)) return;
       showToast(formatApiError(err), "error");
       await refreshState(true);
     } finally {
@@ -3948,43 +4263,60 @@
     let selectedTarget = "";
     if (targetSelect) {
       const prevTarget = targetSelect.value || "loras";
-      clearEl(targetSelect);
-      targets.forEach((c) => targetSelect.append(el("option", { value: c }, categoryLabel(c))));
-      selectedTarget = targets.includes(prevTarget)
-        ? prevTarget
-        : (targets.includes("loras") ? "loras" : (targets[0] || ""));
-      targetSelect.value = selectedTarget;
+      const sig = `${state.lang}|${targets.join(",")}`;
+      if (targetSelect.dataset.optionsSig !== sig) {
+        clearEl(targetSelect);
+        targets.forEach((c) => targetSelect.append(el("option", { value: c }, categoryLabel(c))));
+        targetSelect.dataset.optionsSig = sig;
+        selectedTarget = targets.includes(prevTarget)
+          ? prevTarget
+          : (targets.includes("loras") ? "loras" : (targets[0] || ""));
+        targetSelect.value = selectedTarget;
+      } else {
+        selectedTarget = targets.includes(targetSelect.value)
+          ? targetSelect.value
+          : (targets.includes("loras") ? "loras" : (targets[0] || ""));
+        if (targetSelect.value !== selectedTarget) {
+          targetSelect.value = selectedTarget;
+        }
+      }
     }
 
     // Quick-Select Writable Category Chips synced 2-way with #dl-target
     const quickWrap = $("dl-quick-categories");
     if (quickWrap) {
-      clearEl(quickWrap);
       const preferred = Array.isArray(QUICK_MODEL_CATEGORIES) && QUICK_MODEL_CATEGORIES.length
         ? QUICK_MODEL_CATEGORIES
         : ["checkpoints", "diffusion_models", "loras", "vae", "text_encoders", "controlnet", "upscale_models"];
       const quickList = preferred.filter((c) => targets.includes(c));
       const finalQuick = quickList.length ? quickList : targets.slice(0, 6);
-      finalQuick.forEach((cat) => {
-        const isActive = cat === selectedTarget;
-        const shortName = cat.replace(/_/g, " ");
-        const chip = el(
-          "button",
-          {
-            class: `chip-btn quick-cat-chip${isActive ? " active" : ""}`,
-            type: "button",
-            "aria-pressed": String(isActive),
-            dataset: { category: cat },
-          },
-          shortName
-        );
-        chip.title = categoryLabel(cat);
-        chip.addEventListener("click", () => {
-          if (targetSelect) targetSelect.value = cat;
-          primarySyncQuickCatSelection(cat);
+      const chipsSig = `${state.lang}|${finalQuick.join(",")}`;
+      if (quickWrap.dataset.chipsSig !== chipsSig) {
+        clearEl(quickWrap);
+        finalQuick.forEach((cat) => {
+          const isActive = cat === selectedTarget;
+          const shortName = cat.replace(/_/g, " ");
+          const chip = el(
+            "button",
+            {
+              class: `chip-btn quick-cat-chip${isActive ? " active" : ""}`,
+              type: "button",
+              "aria-pressed": String(isActive),
+              dataset: { category: cat },
+            },
+            shortName
+          );
+          chip.title = categoryLabel(cat);
+          chip.addEventListener("click", () => {
+            if (targetSelect) targetSelect.value = cat;
+            primarySyncQuickCatSelection(cat);
+          });
+          quickWrap.append(chip);
         });
-        quickWrap.append(chip);
-      });
+        quickWrap.dataset.chipsSig = chipsSig;
+      } else {
+        primarySyncQuickCatSelection(selectedTarget);
+      }
     }
 
     const sec = (state.snapshot && state.snapshot.secrets_configured) || {};
@@ -4342,8 +4674,8 @@
   const STUDIO_NODE_NAME_RE = typeof NODE_NAME_REGEX !== "undefined"
     ? NODE_NAME_REGEX
     : /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
-  const STUDIO_SYNC_CHUNK_MAX_BYTES = 120000;
-  const STUDIO_SYNC_SINGLE_MAX_BYTES = 115000;
+  const STUDIO_SYNC_CHUNK_MAX_BYTES = 1500000;
+  const STUDIO_SYNC_SINGLE_MAX_BYTES = 512 * 1024;
   const STUDIO_PIP_TIMEOUT_MS = 330000;
   const STUDIO_RESTART_TIMEOUT_MS = 130000;
   const STUDIO_CORE_PIP_BLOCKED = new Set(["torch", "torchvision", "torchaudio", "triton", "xformers"]);
@@ -4413,6 +4745,7 @@
       logTail: 200,
       logFilter: "",
       logAutoPoll: false,
+      logPollActive: false,
       logPollTimer: null,
       logText: "",
       logLines: 0,
@@ -4509,11 +4842,13 @@
       if (urlInput) urlInput.focus();
       return;
     }
+    const myEpoch = connectionEpoch;
     state.pluginInspecting = true;
     state.pluginInspectError = "";
-    renderPlugins();
+    invalidateSections(["plugins"]);
     try {
       const preview = await apiFetch("POST", "/v1/plugins/inspect", { url });
+      if (myEpoch !== connectionEpoch) return;
       state.pluginPreview = preview;
       state.pluginSelectedModels = new Set(
         (preview.models || []).filter((m) => m.required !== false).map((m) => m.id)
@@ -4524,12 +4859,13 @@
       const pName = (preview.manifest && preview.manifest.name) || (preview.manifest && preview.manifest.id) || "";
       showToast(tr(`已解析插件：${pName}`, `Inspected: ${pName}`), "success");
     } catch (err) {
+      if (isAbortedError(err, myEpoch)) return;
       state.pluginPreview = null;
       state.pluginInspectError = formatApiError(err);
       showToast(state.pluginInspectError, "error");
     } finally {
       state.pluginInspecting = false;
-      renderPlugins();
+      invalidateSections(["plugins"]);
     }
   }
 
@@ -4546,6 +4882,7 @@
       return;
     }
 
+    const myEpoch = connectionEpoch;
     const btnDeploy = $("btn-plugin-install-deploy");
     const btnOnly = $("btn-plugin-install-only");
     if (btnDeploy) btnDeploy.disabled = true;
@@ -4560,6 +4897,7 @@
       };
       if (rootId) installPayload.root_folder_id = rootId;
       const res = await apiFetch("POST", "/v1/plugins/install", installPayload);
+      if (myEpoch !== connectionEpoch) return;
       const pid = res.plugin.id;
       showToast(tr(`已导入插件「${res.plugin.name}」`, `Installed '${res.plugin.name}'.`), "success");
 
@@ -4574,6 +4912,7 @@
         };
         if (rootId) deployPayload.root_folder_id = rootId;
         await apiFetch("POST", `/v1/plugins/${encodeURIComponent(pid)}/deploy`, deployPayload);
+        if (myEpoch !== connectionEpoch) return;
         showToast(tr("已启动一键下载部署任务", "One-click deploy started."), "info");
       }
 
@@ -4582,40 +4921,51 @@
       const urlInput = $("plugin-url-input");
       if (urlInput) urlInput.value = "";
       await refreshState(true);
+      if (myEpoch !== connectionEpoch) return;
       scheduleNextPoll();
     } catch (err) {
+      if (isAbortedError(err, myEpoch)) return;
       showToast(formatApiError(err), "error");
     } finally {
       if (btnDeploy) btnDeploy.disabled = false;
       if (btnOnly) btnOnly.disabled = false;
-      renderPlugins();
+      invalidateSections(["plugins"]);
     }
   }
 
   async function togglePluginEnabled(pluginId, enabled) {
+    const myEpoch = connectionEpoch;
     try {
       await apiFetch("PUT", `/v1/plugins/${encodeURIComponent(pluginId)}`, { enabled: Boolean(enabled) });
+      if (myEpoch !== connectionEpoch) return;
       await refreshState(true);
+      if (myEpoch !== connectionEpoch) return;
       showToast(enabled ? tr("已启用插件", "Plugin enabled.") : tr("已停用插件", "Plugin disabled."), "success");
     } catch (err) {
+      if (isAbortedError(err, myEpoch)) return;
       showToast(formatApiError(err), "error");
-      renderPlugins();
+      invalidateSections(["plugins"]);
     }
   }
 
   async function updateInstalledPlugin(pluginId) {
+    const myEpoch = connectionEpoch;
     try {
       const res = await apiFetch("POST", `/v1/plugins/${encodeURIComponent(pluginId)}/update`);
+      if (myEpoch !== connectionEpoch) return;
       await refreshState(true);
+      if (myEpoch !== connectionEpoch) return;
       const ver = (res.plugin && res.plugin.version) || "";
       showToast(tr(`已同步最新配置 (v${ver})`, `Updated to v${ver}.`), "success");
     } catch (err) {
+      if (isAbortedError(err, myEpoch)) return;
       showToast(formatApiError(err), "error");
     }
   }
 
   async function deployInstalledPlugin(plugin) {
     if (!plugin || !plugin.id) return;
+    const myEpoch = connectionEpoch;
     try {
       const allIds = (plugin.models || []).map((m) => m.id);
       await apiFetch("POST", `/v1/plugins/${encodeURIComponent(plugin.id)}/deploy`, {
@@ -4625,10 +4975,13 @@
         auto_launch_cpu: true,
         auto_release_cpu: true,
       });
+      if (myEpoch !== connectionEpoch) return;
       await refreshState(true);
+      if (myEpoch !== connectionEpoch) return;
       scheduleNextPoll();
       showToast(tr(`已开始补齐「${plugin.name}」的缺失模型与工作流`, `Deploying '${plugin.name}'...`), "info");
     } catch (err) {
+      if (isAbortedError(err, myEpoch)) return;
       showToast(formatApiError(err), "error");
     }
   }
@@ -4668,6 +5021,7 @@
       closeUninstallModal();
       return;
     }
+    const myEpoch = connectionEpoch;
     const deleteWf = Boolean($("chk-uninstall-delete-wf") && $("chk-uninstall-delete-wf").checked);
     const confirmBtn = $("plugin-uninstall-confirm");
     if (confirmBtn) confirmBtn.disabled = true;
@@ -4676,8 +5030,10 @@
         "DELETE",
         `/v1/plugins/${encodeURIComponent(target.id)}?delete_workflows=${deleteWf ? "true" : "false"}`
       );
+      if (myEpoch !== connectionEpoch) return;
       closeUninstallModal();
       await refreshState(true);
+      if (myEpoch !== connectionEpoch) return;
       showToast(
         deleteWf
           ? tr("已卸载插件并清理同步的工作流（网盘模型已保留）", "Plugin uninstalled and synced workflows removed (Drive models kept).")
@@ -4685,6 +5041,7 @@
         "success"
       );
     } catch (err) {
+      if (isAbortedError(err, myEpoch)) return;
       showToast(formatApiError(err), "error");
     } finally {
       if (confirmBtn) confirmBtn.disabled = false;
@@ -4694,11 +5051,15 @@
   async function cancelActivePluginJob() {
     const job = state.snapshot && state.snapshot.plugin_deploy;
     if (!job || !job.id) return;
+    const myEpoch = connectionEpoch;
     try {
       await apiFetch("POST", `/v1/plugins/jobs/${encodeURIComponent(job.id)}/cancel`);
+      if (myEpoch !== connectionEpoch) return;
       await refreshState(true);
+      if (myEpoch !== connectionEpoch) return;
       showToast(tr("已请求取消部署任务", "Cancellation requested."), "warning");
     } catch (err) {
+      if (isAbortedError(err, myEpoch)) return;
       showToast(formatApiError(err), "error");
     }
   }
@@ -5182,12 +5543,11 @@
     }
 
     if (state.studio.restarting) return;
+    const myEpoch = connectionEpoch;
     state.studio.restarting = true;
     state.studio.restartResult = tr("正在热重启 ComfyUI…", "Hot-restarting ComfyUI...");
     state.studio.restartResultTone = "info";
-    renderDashboard();
-    renderWorkbench();
-    renderStudio();
+    invalidateSections(["dashboard", "workbench", "studio"]);
 
     const t0 = performance.now();
     try {
@@ -5197,6 +5557,7 @@
         { timeout_seconds: 90 },
         STUDIO_RESTART_TIMEOUT_MS
       );
+      if (myEpoch !== connectionEpoch) return;
       const elapsedMs = Math.round(performance.now() - t0);
       state.studio.lastRestartMs = elapsedMs;
       const elapsedLabel = elapsedMs >= 1000 ? `${(elapsedMs / 1000).toFixed(1)}s (${elapsedMs} ms)` : `${elapsedMs} ms`;
@@ -5206,15 +5567,14 @@
       await refreshState(true);
       reloadWorkbenchCanvasIfLoaded();
     } catch (err) {
+      if (myEpoch !== connectionEpoch || (err instanceof ApiError && err.code === "aborted")) return;
       const msg = formatApiError(err);
       state.studio.restartResult = tr(`热重启失败：${msg}`, `Restart failed: ${msg}`);
       state.studio.restartResultTone = "danger";
       showToast(msg, "error");
     } finally {
       state.studio.restarting = false;
-      renderDashboard();
-      renderWorkbench();
-      renderStudio();
+      invalidateSections(["dashboard", "workbench", "studio"]);
     }
   }
 
@@ -5276,10 +5636,12 @@
       if (!silent) showToast(tr("请先选中一台运行中的实例", "Select a running instance first."), "warning");
       return;
     }
-    if (state.studio.logLoading) return;
 
+    const targetSessionId = cur.id;
     const source = state.studio.logSource || "comfyui";
     const tail = clampInt(state.studio.logTail, 1, 1000, 200);
+    const myEpoch = connectionEpoch;
+    const mySeq = ++studioLogSeq;
     state.studio.logLoading = true;
     state.studio.logError = "";
     const refreshBtn = $("btn-studio-log-refresh");
@@ -5287,31 +5649,41 @@
 
     try {
       const qs = `?source=${encodeURIComponent(source)}&tail=${tail}`;
-      const res = await apiFetch("GET", `/v1/sessions/${encodeURIComponent(cur.id)}/comfy/logs${qs}`, null, 30000);
+      const res = await apiFetch("GET", `/v1/sessions/${encodeURIComponent(targetSessionId)}/comfy/logs${qs}`, null, 30000);
+      if (myEpoch !== connectionEpoch || mySeq !== studioLogSeq) return;
+      const nowCur = activeSession();
+      if (!nowCur || nowCur.id !== targetSessionId || state.studio.logSource !== source) return;
       state.studio.logText = String(res.text || "");
       state.studio.logLines = Number(res.lines || 0);
       state.studio.logTruncated = Boolean(res.truncated);
-      state.studio.logSessionId = cur.id;
-      renderStudioLogs();
+      state.studio.logSessionId = targetSessionId;
+      if (state.section === "studio") renderStudioLogs();
+      else dirtySections.add("studio");
       const copyBtn = $("btn-studio-log-copy");
       if (copyBtn) copyBtn.disabled = !state.studio.logText;
       if (!silent) showToast(tr(`已拉取 ${source} 日志 (${state.studio.logLines} 行)`, `Fetched ${source} logs (${state.studio.logLines} lines).`), "success");
     } catch (err) {
+      if (myEpoch !== connectionEpoch || mySeq !== studioLogSeq || (err instanceof ApiError && err.code === "aborted")) return;
       state.studio.logError = formatApiError(err);
-      renderStudioLogs();
+      if (state.section === "studio") renderStudioLogs();
+      else dirtySections.add("studio");
       if (!silent) showToast(state.studio.logError, "error");
     } finally {
-      state.studio.logLoading = false;
-      if (refreshBtn) refreshBtn.disabled = !(cur && cur.id && cur.phase === "running");
+      if (mySeq === studioLogSeq) {
+        state.studio.logLoading = false;
+        const nowCur = activeSession();
+        if (refreshBtn) refreshBtn.disabled = !(nowCur && nowCur.id && nowCur.phase === "running");
+      }
     }
   }
 
   function stopStudioLogAutoPoll() {
     ensureAdvancedState();
     if (state.studio.logPollTimer) {
-      clearInterval(state.studio.logPollTimer);
+      clearTimeout(state.studio.logPollTimer);
       state.studio.logPollTimer = null;
     }
+    state.studio.logPollActive = false;
     const dot = $("studio-log-live-dot");
     if (dot) dot.classList.add("hidden");
   }
@@ -5319,19 +5691,46 @@
   function startStudioLogAutoPoll() {
     ensureAdvancedState();
     stopStudioLogAutoPoll();
-    if (!state.studio.logAutoPoll || state.section !== "studio" || !state.token) return;
+    if (!state.studio.logAutoPoll || state.section !== "studio" || !state.token || state.pollHaltedAuth || document.hidden) return;
+    const myEpoch = connectionEpoch;
+    state.studio.logPollActive = true;
     const dot = $("studio-log-live-dot");
     if (dot) dot.classList.remove("hidden");
-    state.studio.logPollTimer = setInterval(() => {
-      if (state.section !== "studio" || !state.studio.logAutoPoll || !state.token) {
+    const schedule = () => {
+      if (
+        myEpoch !== connectionEpoch ||
+        state.section !== "studio" ||
+        !state.studio.logAutoPoll ||
+        !state.studio.logPollActive ||
+        !state.token ||
+        state.pollHaltedAuth ||
+        document.hidden
+      ) {
         stopStudioLogAutoPoll();
         return;
       }
-      const cur = activeSession();
-      if (cur && cur.id && cur.phase === "running" && !state.studio.logLoading) {
-        fetchStudioLogs(true);
-      }
-    }, 4000);
+      state.studio.logPollTimer = setTimeout(async () => {
+        state.studio.logPollTimer = null;
+        if (
+          myEpoch !== connectionEpoch ||
+          state.section !== "studio" ||
+          !state.studio.logAutoPoll ||
+          !state.studio.logPollActive ||
+          !state.token ||
+          state.pollHaltedAuth ||
+          document.hidden
+        ) {
+          stopStudioLogAutoPoll();
+          return;
+        }
+        const cur = activeSession();
+        if (cur && cur.id && cur.phase === "running") {
+          await fetchStudioLogs(true);
+        }
+        schedule();
+      }, 4000);
+    };
+    schedule();
   }
 
   function validateStudioRelPath(raw) {
@@ -5362,16 +5761,21 @@
     let current = [];
 
     for (const item of queue) {
-      const entryBytes = utf8ByteLength(JSON.stringify(item));
+      const contentStr = item.delete ? "" : String(item.content || "");
+      const contentBytes = utf8ByteLength(contentStr);
       const singleWrapBytes = Math.max(
         computeSyncPayloadBytes([item], false),
         computeSyncPayloadBytes([item], true)
       );
-      if (entryBytes > STUDIO_SYNC_SINGLE_MAX_BYTES || singleWrapBytes > STUDIO_SYNC_CHUNK_MAX_BYTES) {
+      if (
+        contentStr.length > STUDIO_SYNC_SINGLE_MAX_BYTES ||
+        contentBytes > STUDIO_SYNC_SINGLE_MAX_BYTES ||
+        singleWrapBytes > STUDIO_SYNC_CHUNK_MAX_BYTES
+      ) {
         return {
           ok: false,
           oversizedItem: item,
-          bytes: entryBytes,
+          bytes: contentBytes,
         };
       }
 
@@ -5421,16 +5825,21 @@
       ? { path: checked.path, delete: true }
       : { path: checked.path, content: String(contentInp ? contentInp.value : ""), delete: false };
 
-    const entryBytes = utf8ByteLength(JSON.stringify(entry));
+    const contentStr = isDelete ? "" : String(entry.content || "");
+    const contentBytes = utf8ByteLength(contentStr);
     const singleWrapBytes = Math.max(
       computeSyncPayloadBytes([entry], false),
       computeSyncPayloadBytes([entry], true)
     );
-    if (entryBytes > STUDIO_SYNC_SINGLE_MAX_BYTES || singleWrapBytes > STUDIO_SYNC_CHUNK_MAX_BYTES) {
+    if (
+      contentStr.length > STUDIO_SYNC_SINGLE_MAX_BYTES ||
+      contentBytes > STUDIO_SYNC_SINGLE_MAX_BYTES ||
+      singleWrapBytes > STUDIO_SYNC_CHUNK_MAX_BYTES
+    ) {
       showToast(
         tr(
-          `单个文件「${entry.path}」体积过大（${formatBytes(entryBytes)}），超出控制器 128 KB 单次请求上限（单文件最大 115 KB）`,
-          `File '${entry.path}' (${formatBytes(entryBytes)}) exceeds the 128 KB controller payload limit (max 115 KB per file).`
+          `单个文件「${entry.path}」体积过大（${formatBytes(contentBytes)}），超出单文件 512 KB 上限（单次请求上限 1.5 MB）`,
+          `File '${entry.path}' (${formatBytes(contentBytes)}) exceeds the 512 KB per-file limit (1.5 MB per batch).`
         ),
         "error"
       );
@@ -5498,22 +5907,23 @@
     if (!plan.ok) {
       showToast(
         tr(
-          `文件「${plan.oversizedItem.path}」大小 ${formatBytes(plan.bytes)} 超出 128 KB 传输限制（单文件上限 115 KB），请拆分后重试`,
-          `File '${plan.oversizedItem.path}' (${formatBytes(plan.bytes)}) exceeds the 128 KB request limit (max 115 KB per file). Split it before pushing.`
+          `文件「${plan.oversizedItem.path}」大小 ${formatBytes(plan.bytes)} 超出单文件 512 KB 或单批 1.5 MB 传输限制，请拆分后重试`,
+          `File '${plan.oversizedItem.path}' (${formatBytes(plan.bytes)}) exceeds the 512 KB per-file / 1.5 MB per-batch limit. Split it before pushing.`
         ),
         "error"
       );
       return;
     }
 
+    const myEpoch = connectionEpoch;
     const wantRestart = Boolean($("chk-studio-sync-restart") && $("chk-studio-sync-restart").checked);
     const chunks = plan.chunks;
     state.studio.syncing = true;
     state.studio.syncResult = chunks.length > 1
-      ? tr(`正在分 ${chunks.length} 批推送（自动适配 128 KB 限制）…`, `Pushing ${chunks.length} auto-chunked batches (128 KB safe)...`)
+      ? tr(`正在分 ${chunks.length} 批推送（自动适配 1.5 MB 分片上限）…`, `Pushing ${chunks.length} auto-chunked batches (1.5 MB safe)...`)
       : tr("正在推送文件到云端实例…", "Pushing files to cloud runtime...");
     state.studio.syncResultTone = "info";
-    renderStudio();
+    invalidateSections(["studio"]);
 
     const t0 = performance.now();
     const allWritten = [];
@@ -5522,6 +5932,7 @@
 
     try {
       for (let i = 0; i < chunks.length; i += 1) {
+        if (myEpoch !== connectionEpoch) return;
         const isLast = i === chunks.length - 1;
         const chunkRestart = isLast ? wantRestart : false;
         if (chunks.length > 1) {
@@ -5537,6 +5948,7 @@
           { files: chunks[i], restart: chunkRestart },
           chunkRestart ? 140000 : 45000
         );
+        if (myEpoch !== connectionEpoch) return;
         if (Array.isArray(res.written)) allWritten.push(...res.written);
         if (Array.isArray(res.deleted)) allDeleted.push(...res.deleted);
         if (res.restarted) restarted = true;
@@ -5559,16 +5971,18 @@
       showToast(state.studio.syncResult, "success");
       if (restarted) {
         await refreshState(true);
+        if (myEpoch !== connectionEpoch) return;
         reloadWorkbenchCanvasIfLoaded();
       }
     } catch (err) {
+      if (isAbortedError(err, myEpoch)) return;
       const msg = formatApiError(err);
       state.studio.syncResult = tr(`推送未完成：${msg}`, `Sync failed: ${msg}`);
       state.studio.syncResultTone = "danger";
       showToast(msg, "error");
     } finally {
       state.studio.syncing = false;
-      renderStudio();
+      invalidateSections(["studio"]);
     }
   }
 
@@ -5582,7 +5996,10 @@
 
     const pkgInput = $("studio-pip-packages");
     const raw = pkgInput ? pkgInput.value : "";
-    const packages = raw.split(/[\r\n\s,]+/).map((s) => s.trim()).filter(Boolean);
+    const packages = raw
+      .split(/\r?\n/)
+      .map((s) => s.split("#", 1)[0].trim())
+      .filter(Boolean);
     if (!packages.length) {
       showToast(tr("请输入至少一个 Python 包名（如 einops>=0.7.0）", "Enter at least one Python package spec (e.g. einops>=0.7.0)."), "warning");
       if (pkgInput) pkgInput.focus();
@@ -5598,7 +6015,7 @@
         showToast(tr(`不允许的 pip 参数或字符：${spec}`, `Unsupported pip flag or characters: ${spec}`), "error");
         return;
       }
-      const pkgBase = spec.split(/[<>=!~;\[\s]/)[0].toLowerCase().replace(/_/g, "-");
+      const pkgBase = spec.split(/[<>=!~;\[\s(]/)[0].toLowerCase().replace(/_/g, "-");
       if (STUDIO_CORE_PIP_BLOCKED.has(pkgBase)) {
         showToast(
           tr(
@@ -5611,6 +6028,7 @@
       }
     }
 
+    const myEpoch = connectionEpoch;
     const restart = Boolean($("chk-studio-pip-restart") && $("chk-studio-pip-restart").checked);
     state.studio.pipRunning = true;
     state.studio.pipResult = tr(
@@ -5618,7 +6036,7 @@
       `Installing ${packages.length} package(s) with uv pip + constraints.txt (up to 5 min)...\n${packages.join("\n")}`
     );
     state.studio.pipResultTone = "info";
-    renderStudio();
+    invalidateSections(["studio"]);
 
     const t0 = performance.now();
     try {
@@ -5628,6 +6046,7 @@
         { packages, restart },
         STUDIO_PIP_TIMEOUT_MS
       );
+      if (myEpoch !== connectionEpoch) return;
       const elapsedSec = ((performance.now() - t0) / 1000).toFixed(1);
       const installed = Array.isArray(res.installed) ? res.installed : packages;
       state.studio.pipResult = tr(
@@ -5638,16 +6057,18 @@
       showToast(tr(`依赖安装完成 (${installed.length} 个包)`, `Installed ${installed.length} package(s).`), "success");
       if (res.restarted) {
         await refreshState(true);
+        if (myEpoch !== connectionEpoch) return;
         reloadWorkbenchCanvasIfLoaded();
       }
     } catch (err) {
+      if (isAbortedError(err, myEpoch)) return;
       const msg = formatApiError(err);
       state.studio.pipResult = tr(`依赖安装失败\n${msg}`, `Pip install failed\n${msg}`);
       state.studio.pipResultTone = "danger";
       showToast(msg, "error");
     } finally {
       state.studio.pipRunning = false;
-      renderStudio();
+      invalidateSections(["studio"]);
     }
   }
 
@@ -5691,9 +6112,10 @@
       }
     }
 
+    const myEpoch = connectionEpoch;
     state.studio.proxyRunning = true;
     state.studio.proxyError = "";
-    renderStudio();
+    invalidateSections(["studio"]);
 
     const t0 = performance.now();
     try {
@@ -5703,6 +6125,7 @@
         payload,
         55000
       );
+      if (myEpoch !== connectionEpoch) return;
       const latencyMs = Math.round(performance.now() - t0);
       state.studio.proxyStatus = Number(res.status || 200);
       state.studio.proxyLatencyMs = latencyMs;
@@ -5711,6 +6134,7 @@
         : JSON.stringify(res.data, null, 2);
       state.studio.proxyError = "";
     } catch (err) {
+      if (isAbortedError(err, myEpoch)) return;
       const latencyMs = Math.round(performance.now() - t0);
       state.studio.proxyStatus = err instanceof ApiError && err.status ? err.status : 0;
       state.studio.proxyLatencyMs = latencyMs;
@@ -5719,7 +6143,7 @@
       showToast(state.studio.proxyError, "error");
     } finally {
       state.studio.proxyRunning = false;
-      renderStudio();
+      invalidateSections(["studio"]);
     }
   }
 
@@ -5858,7 +6282,7 @@
     }
     const liveDot = $("studio-log-live-dot");
     if (liveDot) {
-      liveDot.classList.toggle("hidden", !(state.studio.logAutoPoll && Boolean(state.studio.logPollTimer)));
+      liveDot.classList.toggle("hidden", !(state.studio.logAutoPoll && Boolean(state.studio.logPollActive)));
     }
     const logRefreshBtn = $("btn-studio-log-refresh");
     if (logRefreshBtn) logRefreshBtn.disabled = !runningAny || state.studio.logLoading;
@@ -6035,12 +6459,16 @@
 
   async function refreshEvents(silent = false) {
     if (!state.token) return;
+    const myEpoch = connectionEpoch;
+    const mySeq = ++eventsRefreshSeq;
     try {
       const data = await apiFetch("GET", `/v1/events?limit=${state.eventsLimit}`);
+      if (myEpoch !== connectionEpoch || mySeq !== eventsRefreshSeq) return;
       state.events = Array.isArray(data.items) ? data.items : [];
-      renderEvents();
+      invalidateSections(["dashboard", "logs"]);
       if (!silent) showToast(tr("日志已刷新", "Logs updated."), "success");
     } catch (err) {
+      if (myEpoch !== connectionEpoch || mySeq !== eventsRefreshSeq || (err instanceof ApiError && err.code === "aborted")) return;
       if (!silent) showToast(formatApiError(err), "error");
     }
   }
@@ -6118,6 +6546,44 @@
     }
   }
 
+  function renderDashRecentEvents() {
+    ensureAdvancedState();
+    const cutoff = state.logsClearedBefore || "";
+    const allEvents = Array.isArray(state.events) ? state.events : [];
+    const visible = cutoff ? allEvents.filter((ev) => String(ev.at || "") > cutoff) : allEvents;
+    const mini = $("dash-events-list");
+    if (!mini) return;
+    clearEl(mini);
+    const recent = [...visible].reverse().slice(0, 5);
+    if (!recent.length) {
+      mini.append(el("p", { class: "muted-text" }, tr("暂无动态记录", "No activity yet.")));
+      return;
+    }
+    recent.forEach((ev) => {
+      const sev = classifyEventSeverity(ev);
+      const timeShort = String(ev.at || "").replace("T", " ").replace("+00:00", "").slice(11, 19);
+      const row = el("div", {
+        class: "list-row list-row-clickable event-row",
+        dataset: { severity: sev },
+        role: "button",
+        tabindex: "0",
+      }, [
+        el("div", { class: "list-row-main" }, [
+          el("div", { class: "list-row-title" }, `${eventTitle(ev.event)}${ev.detail ? ` · ${detailLabel(ev.detail)}` : ""}`),
+        ]),
+        el("span", { class: "muted-label mono-text tabular-nums" }, timeShort),
+      ]);
+      row.addEventListener("click", () => openRawLogModal(ev));
+      row.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openRawLogModal(ev);
+        }
+      });
+      mini.append(row);
+    });
+  }
+
   function renderEvents() {
     ensureAdvancedState();
     const cutoff = state.logsClearedBefore || "";
@@ -6131,38 +6597,10 @@
       btn.classList.toggle("active", btn.dataset.eventFilter === state.eventsFilter);
     });
 
-    // Dashboard mini recent activity (latest 5 visible events)
-    const mini = $("dash-events-list");
-    if (mini) {
-      clearEl(mini);
-      const recent = [...visible].reverse().slice(0, 5);
-      if (!recent.length) {
-        mini.append(el("p", { class: "muted-text" }, tr("暂无动态记录", "No activity yet.")));
-      } else {
-        recent.forEach((ev) => {
-          const sev = classifyEventSeverity(ev);
-          const timeShort = String(ev.at || "").replace("T", " ").replace("+00:00", "").slice(11, 19);
-          const row = el("div", {
-            class: "list-row list-row-clickable event-row",
-            dataset: { severity: sev },
-            role: "button",
-            tabindex: "0",
-          }, [
-            el("div", { class: "list-row-main" }, [
-              el("div", { class: "list-row-title" }, `${eventTitle(ev.event)}${ev.detail ? ` · ${detailLabel(ev.detail)}` : ""}`),
-            ]),
-            el("span", { class: "muted-label mono-text tabular-nums" }, timeShort),
-          ]);
-          row.addEventListener("click", () => openRawLogModal(ev));
-          row.addEventListener("keydown", (e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              openRawLogModal(ev);
-            }
-          });
-          mini.append(row);
-        });
-      }
+    if (state.section === "dashboard") {
+      renderDashRecentEvents();
+    } else {
+      dirtySections.add("dashboard");
     }
 
     // Apply live search + category filter
@@ -6241,8 +6679,10 @@
       return;
     }
     if (!SLUG_REGEX.test(category)) return;
+    const myEpoch = connectionEpoch;
     try {
       const res = await apiFetch("POST", "/v1/feedback", { text, category });
+      if (myEpoch !== connectionEpoch) return;
       state.archiveReceipts.unshift({
         id: res.id,
         state: res.state || "queued_for_drive",
@@ -6251,34 +6691,63 @@
         preview: text.slice(0, 60),
       });
       if (textInp) textInp.value = "";
-      renderReceipts();
+      invalidateSections(["logs"]);
       showToast(tr("反馈已发送，正在归档到网盘日志目录", "Feedback sent; archiving to Drive logs folder."), "success");
       startArchivePolling();
     } catch (err) {
+      if (isAbortedError(err, myEpoch)) return;
       showToast(formatApiError(err), "error");
     }
   }
 
+  function stopArchivePolling() {
+    clearTimeout(state.archivePollTimer);
+    state.archivePollTimer = null;
+  }
+
   function startArchivePolling() {
-    clearInterval(state.archivePollTimer);
+    stopArchivePolling();
+    const myEpoch = connectionEpoch;
     let rounds = 0;
-    state.archivePollTimer = setInterval(async () => {
-      rounds += 1;
+    const schedule = () => {
       const pending = (state.archiveReceipts || []).filter((r) => r.state !== "saved_to_drive");
-      if (!pending.length || rounds > 25 || !state.token) {
-        clearInterval(state.archivePollTimer);
-        state.archivePollTimer = null;
+      if (!pending.length || rounds >= 25 || !state.token || state.pollHaltedAuth || myEpoch !== connectionEpoch) {
+        stopArchivePolling();
         return;
       }
-      for (const rec of pending) {
-        try {
-          const res = await apiFetch("GET", `/v1/archives/${encodeURIComponent(rec.id)}`);
-          rec.state = res.state || rec.state;
-          rec.saved_at = res.saved_at || null;
-        } catch {}
-      }
-      renderReceipts();
-    }, 4000);
+      state.archivePollTimer = setTimeout(async () => {
+        state.archivePollTimer = null;
+        if (document.hidden) {
+          schedule();
+          return;
+        }
+        rounds += 1;
+        const currentPending = (state.archiveReceipts || []).filter((r) => r.state !== "saved_to_drive");
+        if (!currentPending.length || rounds > 25 || !state.token || state.pollHaltedAuth || myEpoch !== connectionEpoch) {
+          return;
+        }
+        for (const rec of currentPending) {
+          if (myEpoch !== connectionEpoch || !state.token || state.pollHaltedAuth) return;
+          try {
+            const res = await apiFetch("GET", `/v1/archives/${encodeURIComponent(rec.id)}`);
+            if (myEpoch !== connectionEpoch) return;
+            rec.state = res.state || rec.state;
+            rec.saved_at = res.saved_at || null;
+          } catch (err) {
+            if (err instanceof ApiError && err.code === "aborted") return;
+            if (err instanceof ApiError && (err.status === 401 || err.code === "unauthorized")) {
+              stopArchivePolling();
+              return;
+            }
+          }
+        }
+        if (myEpoch !== connectionEpoch) return;
+        if (state.section === "logs") renderReceipts();
+        else dirtySections.add("logs");
+        schedule();
+      }, 4000);
+    };
+    schedule();
   }
 
   function renderReceipts() {
@@ -6334,47 +6803,71 @@
       showToast(tr("请先停止运行中的实例再切换账号", "Stop active instances before changing Google account."), "warning");
       return;
     }
+    const myEpoch = connectionEpoch;
     try {
       const res = await apiFetch("POST", "/v1/google/login");
+      if (myEpoch !== connectionEpoch) return;
       state.loginFlow = { id: res.id, step: res.step || "drive", driveUrl: res.url, colabUrl: null };
-      renderSettings();
+      invalidateSections(["settings"]);
       if (res.url && !openSafeHttpsUrl(res.url)) {
         showToast(tr("授权链接不是安全的 HTTPS 地址，已拦截打开", "Blocked non-HTTPS authorization URL."), "error");
       }
       startLoginPolling();
     } catch (err) {
+      if (isAbortedError(err, myEpoch)) return;
       showToast(formatApiError(err), "error");
     }
   }
 
+  function stopLoginPolling() {
+    clearTimeout(state.loginPollTimer);
+    state.loginPollTimer = null;
+  }
+
   function startLoginPolling() {
-    clearInterval(state.loginPollTimer);
-    state.loginPollTimer = setInterval(async () => {
-      if (!state.loginFlow || state.loginFlow.step !== "drive") {
-        clearInterval(state.loginPollTimer);
-        state.loginPollTimer = null;
+    stopLoginPolling();
+    const myEpoch = connectionEpoch;
+    const schedule = () => {
+      if (myEpoch !== connectionEpoch || !state.token || !state.loginFlow || state.loginFlow.step !== "drive") {
+        stopLoginPolling();
         return;
       }
-      await pollOAuthOnce(true);
-    }, 2400);
+      state.loginPollTimer = setTimeout(async () => {
+        state.loginPollTimer = null;
+        if (myEpoch !== connectionEpoch || !state.token || !state.loginFlow || state.loginFlow.step !== "drive") {
+          return;
+        }
+        const keepGoing = await pollOAuthOnce(true);
+        if (keepGoing && myEpoch === connectionEpoch && state.token && state.loginFlow && state.loginFlow.step === "drive") {
+          schedule();
+        }
+      }, 2400);
+    };
+    schedule();
   }
 
   async function pollOAuthOnce(silent = false) {
-    if (!state.loginFlow) return;
+    if (!state.loginFlow) return false;
+    const flowId = state.loginFlow.id;
+    const myEpoch = connectionEpoch;
     try {
-      const res = await apiFetch("GET", `/v1/google/login/${encodeURIComponent(state.loginFlow.id)}`);
+      const res = await apiFetch("GET", `/v1/google/login/${encodeURIComponent(flowId)}`);
+      if (myEpoch !== connectionEpoch || !state.loginFlow || state.loginFlow.id !== flowId) return false;
       state.loginFlow.step = res.step || "drive";
       if (res.step === "colab") {
         state.loginFlow.colabUrl = res.url || null;
-        clearInterval(state.loginPollTimer);
-        state.loginPollTimer = null;
+        stopLoginPolling();
         showToast(tr("Drive 授权完成，请继续第 2 步 Colab 授权", "Drive authorized. Continue with step 2 (Colab)."), "success");
+        invalidateSections(["settings"]);
+        return false;
       }
-      renderSettings();
+      invalidateSections(["settings"]);
+      return state.loginFlow.step === "drive";
     } catch (err) {
-      clearInterval(state.loginPollTimer);
-      state.loginPollTimer = null;
+      if (myEpoch !== connectionEpoch || (err instanceof ApiError && err.code === "aborted")) return false;
+      stopLoginPolling();
       if (!silent) showToast(formatApiError(err), "error");
+      return false;
     }
   }
 
@@ -6387,14 +6880,17 @@
       if (codeInp) codeInp.focus();
       return;
     }
+    const flowId = state.loginFlow.id;
+    const myEpoch = connectionEpoch;
     try {
       const accounts = await apiFetch(
         "POST",
-        `/v1/google/login/${encodeURIComponent(state.loginFlow.id)}/complete`,
+        `/v1/google/login/${encodeURIComponent(flowId)}/complete`,
         { code }
       );
-      clearInterval(state.loginPollTimer);
-      state.loginPollTimer = null;
+      if (myEpoch !== connectionEpoch) return;
+      stopLoginPolling();
+      stateSyncSeq += 1;
       state.loginFlow = null;
       state.preflight = null;
       state.snapshot.google = accounts;
@@ -6403,6 +6899,7 @@
       showToast(tr("Google 双步授权已完成", "Google authorization completed."), "success");
       refreshState(true);
     } catch (err) {
+      if (myEpoch !== connectionEpoch || (err instanceof ApiError && err.code === "aborted")) return;
       showToast(formatApiError(err), "error");
     }
   }
@@ -6414,13 +6911,32 @@
         return;
       }
     }
+    const myEpoch = connectionEpoch;
     try {
-      state.snapshot.secrets_configured = await apiFetch("PUT", "/v1/secrets", patch);
+      const secrets = await apiFetch("PUT", "/v1/secrets", patch);
+      if (myEpoch !== connectionEpoch) return;
+      stateSyncSeq += 1;
+      state.snapshot.secrets_configured = secrets;
       renderAll();
       showToast(tr("密钥已更新", "Credentials updated."), "success");
     } catch (err) {
+      if (myEpoch !== connectionEpoch || (err instanceof ApiError && err.code === "aborted")) return;
       showToast(formatApiError(err), "error");
     }
+  }
+
+  function updateOriginWarning(rawOrigin) {
+    const warnBox = $("conn-origin-warning");
+    if (!warnBox) return;
+    let parsedOrigin = "";
+    try {
+      parsedOrigin = validateOrigin(rawOrigin);
+    } catch {
+      parsedOrigin = "";
+    }
+    const msg = crossOriginWarningText(parsedOrigin);
+    warnBox.classList.toggle("hidden", !msg);
+    warnBox.textContent = msg;
   }
 
   function renderSettings() {
@@ -6429,6 +6945,7 @@
     if (urlInp && document.activeElement !== urlInp) {
       urlInp.value = state.serverOrigin || "";
     }
+    updateOriginWarning(urlInp ? urlInp.value : state.serverOrigin);
     const tokenInp = $("input-pairing-token");
     const toggleVisBtn = $("btn-toggle-token-vis");
     if (tokenInp && toggleVisBtn) {
@@ -6955,10 +7472,12 @@
     onId("btn-studio-restart", "click", () => hotRestartComfy());
     onId("btn-studio-refresh-caps", "click", async () => {
       if (!state.token) return;
+      const myEpoch = connectionEpoch;
       try {
         const caps = await apiFetch("GET", "/v1/capabilities");
+        if (myEpoch !== connectionEpoch) return;
         state.capabilities = { ...state.capabilities, ...(caps || {}) };
-        renderStudio();
+        invalidateSections(["studio"]);
         renderTopHeader();
         showToast(
           state.capabilities.dev_mode
@@ -6967,6 +7486,7 @@
           "success"
         );
       } catch (err) {
+        if (isAbortedError(err, myEpoch)) return;
         showToast(formatApiError(err), "error");
       }
     });
@@ -7117,13 +7637,13 @@
     onId("btn-clear-logs-local", "click", () => {
       const newest = (state.events || []).reduce((m, ev) => (String(ev.at || "") > m ? String(ev.at || "") : m), "");
       state.logsClearedBefore = newest || new Date().toISOString();
-      localStorage.setItem("xicolab_logs_cleared_before", state.logsClearedBefore);
+      storageSet("local", "xicolab_logs_cleared_before", state.logsClearedBefore);
       renderEvents();
       showToast(tr("已清理本机显示的日志", "Logs cleared on this device."), "info");
     });
     onId("btn-restore-logs-local", "click", () => {
       state.logsClearedBefore = "";
-      localStorage.removeItem("xicolab_logs_cleared_before");
+      storageRemove("local", "xicolab_logs_cleared_before");
       renderEvents();
       showToast(tr("已恢复显示日志", "Logs restored."), "success");
     });
@@ -7137,6 +7657,9 @@
     onId("btn-submit-feedback", "click", submitFeedback);
 
     // ---- View 8: Settings & Auth ----
+    onId("input-server-url", "input", (e) => {
+      updateOriginWarning(e.target.value);
+    });
     onId("btn-toggle-token-vis", "click", () => {
       const inp = $("input-pairing-token");
       const btn = $("btn-toggle-token-vis");
@@ -7147,27 +7670,125 @@
     });
     onId("chk-session-storage", "change", (e) => {
       state.rememberInSession = Boolean(e.target.checked);
-      if (!state.rememberInSession) sessionStorage.removeItem("xicolab_pairing_token");
-      else if (state.token) sessionStorage.setItem("xicolab_pairing_token", state.token);
+      if (!state.rememberInSession) storageRemove("session", "xicolab_pairing_token");
+      else if (state.token) storageSet("session", "xicolab_pairing_token", state.token);
     });
+
+    const clearSessionState = ({ clearToken = false } = {}) => {
+      const frame = $("wb-canvas-frame");
+      if (frame) frame.removeAttribute("src");
+      if (state.wbFullscreen && typeof exitCanvasFullscreen === "function") {
+        exitCanvasFullscreen();
+      }
+      if (typeof closeRawLogModal === "function") closeRawLogModal();
+      if (typeof closeStopModal === "function") closeStopModal();
+      if (typeof closeUninstallModal === "function") closeUninstallModal();
+      const rawPre = $("raw-log-pre");
+      if (rawPre) rawPre.textContent = "";
+      primarySetText("raw-log-title", "");
+      primarySetText("raw-log-subtitle", "");
+
+      if (clearToken) state.token = "";
+      state.isConnected = false;
+      state.isDisconnected = false;
+      state.connectionError = "";
+      state.pollErrorCount = 0;
+      state.pollHaltedAuth = false;
+      state.rttMs = null;
+      state.capabilities = makeDefaultCapabilities();
+      state.snapshot = makeEmptySnapshot();
+      state.selectedSessionId = null;
+      state.preflight = null;
+      state.mappingsDraft = cloneMappings(state.snapshot.mappings);
+      state.mappingsDirty = false;
+      if (typeof syncMappingInputsFromDraft === "function") syncMappingInputsFromDraft();
+      state.driveStack = [{ id: "root", name: tr("我的云端硬盘", "My Drive") }];
+      state.driveItems = [];
+      state.driveNextPage = null;
+      state.driveLoading = false;
+      state.driveError = "";
+      state.driveSearch = "";
+      state.pluginPreview = null;
+      state.pluginInspectError = "";
+      state.pluginSelectedModels.clear();
+      state.uninstallTargetPlugin = null;
+      state.workbench = null;
+      state.wbLoadedUrl = "";
+      state.loginFlow = null;
+      state.events = [];
+      state.activeRawLogText = "";
+      state.archiveReceipts = [];
+      state.studio.logText = "";
+      state.studio.logLines = 0;
+      state.studio.logTruncated = false;
+      state.studio.logLoading = false;
+      state.studio.logError = "";
+      state.studio.logSessionId = null;
+      state.studio.proxyOutput = "";
+      state.studio.proxyError = "";
+      state.studio.proxyStatus = null;
+      state.studio.proxyLatencyMs = null;
+      state.studio.restartResult = "";
+      state.studio.syncResult = "";
+      state.studio.pipResult = "";
+      [
+        "input-pairing-token",
+        "input-oauth-code",
+        "input-drive-search",
+        "input-civitai-key",
+        "input-hf-token",
+        "dl-quick-civitai-input",
+      ].forEach((id) => {
+        const inp = $(id);
+        if (inp) inp.value = "";
+      });
+      const tokEl = $("input-pairing-token");
+      if (tokEl) tokEl.type = "password";
+      const visBtn = $("btn-toggle-token-vis");
+      if (visBtn) visBtn.textContent = msgKey("show");
+    };
 
     const saveAndConnectHandler = () => {
       try {
         const origin = validateOrigin($("input-server-url").value);
         const tokenInp = $("input-pairing-token");
         const inputToken = tokenInp ? tokenInp.value.trim() : "";
+
         const effectiveToken = inputToken || state.token;
         if (!TOKEN_REGEX.test(effectiveToken)) {
           throw new Error(tr("配对令牌须为 32–128 位字母、数字、下划线或短横线", "Token must be 32–128 URL-safe characters."));
         }
+        const prevOrigin = state.serverOrigin;
+        resetConnectionEpoch();
+        clearTimeout(state.pollTimer);
+        state.pollTimer = null;
+        stopLoginPolling();
+        stopArchivePolling();
+        stopStudioLogAutoPoll();
+        if (origin !== prevOrigin) {
+          clearSessionState({ clearToken: false });
+        }
         state.serverOrigin = origin;
         state.token = effectiveToken;
-        if (tokenInp) tokenInp.value = "";
-        localStorage.setItem("xicolab_server_origin", origin);
-        if (state.rememberInSession) sessionStorage.setItem("xicolab_pairing_token", effectiveToken);
-        else sessionStorage.removeItem("xicolab_pairing_token");
+        state.pollErrorCount = 0;
+        state.pollHaltedAuth = false;
+        if (tokenInp) {
+          tokenInp.value = "";
+          tokenInp.type = "password";
+        }
+        storageSet("local", "xicolab_server_origin", origin);
+        if (state.rememberInSession) storageSet("session", "xicolab_pairing_token", effectiveToken);
+        else storageRemove("session", "xicolab_pairing_token");
         state.connectionError = "";
-        connectAndSync(true);
+        updateOriginWarning(origin);
+        if (origin !== prevOrigin) renderAll(true);
+        const crossWarn = crossOriginWarningText(origin);
+        if (crossWarn) {
+          showToast(crossWarn, "warning");
+          connectAndSync(false);
+        } else {
+          connectAndSync(true);
+        }
       } catch (err) {
         state.connectionError = err.message;
         renderSettings();
@@ -7183,29 +7804,35 @@
       }
     });
     onId("btn-ping-server", "click", async () => {
+      const myEpoch = connectionEpoch;
       try {
-        state.rttMs = await measurePingMs();
+        const rtt = await measurePingMs();
+        if (myEpoch !== connectionEpoch) return;
+        state.rttMs = rtt;
         state.isConnected = true;
         state.isDisconnected = false;
         state.connectionError = "";
+        state.pollErrorCount = 0;
+        state.pollHaltedAuth = false;
         renderTopHeader();
         renderSettings();
+        if (!state.pollTimer) scheduleNextPoll();
         showToast(tr(`连接正常 · ${state.rttMs} ms`, `Connected · ${state.rttMs} ms`), "success");
       } catch (err) {
+        if (myEpoch !== connectionEpoch || (err instanceof ApiError && err.code === "aborted")) return;
         handleConnectionError(err, true);
       }
     });
     onId("btn-clear-token", "click", () => {
+      resetConnectionEpoch();
       clearTimeout(state.pollTimer);
+      state.pollTimer = null;
+      stopLoginPolling();
+      stopArchivePolling();
       stopStudioLogAutoPoll();
-      state.token = "";
-      state.isConnected = false;
-      state.isDisconnected = false;
-      state.rttMs = null;
-      state.workbench = null;
-      state.wbLoadedUrl = "";
-      sessionStorage.removeItem("xicolab_pairing_token");
-      renderAll();
+      clearSessionState({ clearToken: true });
+      storageRemove("session", "xicolab_pairing_token");
+      renderAll(true);
       showToast(tr("已清除本地配对令牌", "Pairing token cleared."), "info");
     });
 
@@ -7220,8 +7847,7 @@
     });
     onId("btn-oauth-poll", "click", () => pollOAuthOnce(false));
     onId("btn-oauth-cancel", "click", () => {
-      clearInterval(state.loginPollTimer);
-      state.loginPollTimer = null;
+      stopLoginPolling();
       state.loginFlow = null;
       renderSettings();
     });

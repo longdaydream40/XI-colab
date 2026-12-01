@@ -5,7 +5,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
@@ -344,7 +344,9 @@ class PluginManifest(Strict):
     description: str = Field(default="", max_length=600)
     author: str = Field(default="", max_length=80)
     homepage: str | None = Field(default=None, max_length=500)
-    tags: list[str] = Field(default_factory=list, max_length=12)
+    tags: list[Annotated[str, Field(min_length=1, max_length=32)]] = Field(
+        default_factory=list, max_length=12
+    )
     runtime: PluginRuntimeConfig = Field(default_factory=PluginRuntimeConfig)
     workflows: list[PluginWorkflow] = Field(default_factory=list, max_length=40)
     sample_inputs: list[PluginSampleInput] = Field(default_factory=list, max_length=20)
@@ -535,7 +537,7 @@ def fetch_manifest(raw_url: str, fetcher=None) -> tuple[PluginManifest, RepoSour
     """Fetch and validate xicolab-plugin.json from a repository or direct manifest URL."""
     source = resolve_repo_source(raw_url)
     last_err: Problem | None = None
-    for manifest_url, raw_base in zip(source.manifest_urls, source.raw_bases):
+    for manifest_url, raw_base in zip(source.manifest_urls, source.raw_bases, strict=True):
         try:
             raw_bytes = fetch_remote_bytes(manifest_url, MAX_MANIFEST_BYTES, fetcher=fetcher)
         except Problem as err:

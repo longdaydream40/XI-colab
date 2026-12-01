@@ -1,5 +1,6 @@
 import hashlib
 import json
+import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -304,7 +305,7 @@ class Drive:
         filename = f"{row['event']}-{row['archive_id']}.json"
         if self._match(folder, filename, False):
             return
-        boundary = f"xicolab_{row['archive_id']}"
+        boundary = f"xicolab_{secrets.token_hex(16)}"
         body = b"".join(
             (
                 f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".encode(),
@@ -380,7 +381,7 @@ class Drive:
                 data=content,
             )
             return {"id": updated["id"], "name": updated.get("name", filename), "updated": True}
-        boundary = f"xicolab_upload_{hashlib.sha256(filename.encode()).hexdigest()[:16]}"
+        boundary = f"xicolab_upload_{secrets.token_hex(16)}"
         body = b"".join(
             (
                 f"--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".encode(),

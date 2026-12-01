@@ -1,11 +1,15 @@
 package app.xicolab.studio
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -72,6 +76,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -80,6 +85,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.xicolab.studio.model.SessionPhase
 import app.xicolab.studio.security.AppThemeMode
+import app.xicolab.studio.security.ConnectionMode
 import app.xicolab.studio.ui.i18n.t
 import app.xicolab.studio.ui.screens.DashboardScreen
 import app.xicolab.studio.ui.screens.DownloadsScreen
@@ -100,6 +106,10 @@ import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private val viewModel: ComfyViewModel by viewModels()
+    private var notificationPermissionRequested: Boolean = false
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* Foreground service continues cleanly regardless of notification grant. */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -109,6 +119,20 @@ class MainActivity : ComponentActivity() {
             val ui by viewModel.ui.collectAsState()
             val isDark = ui.themeMode == AppThemeMode.OBSIDIAN_LUXE
             val immersive = ui.destination == AppDestination.WORKBENCH && ui.workbenchFullscreen
+
+            LaunchedEffect(ui.connectionMode) {
+                if (ui.connectionMode == ConnectionMode.LOCAL_DIRECT &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    !notificationPermissionRequested &&
+                    ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    notificationPermissionRequested = true
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
 
             LaunchedEffect(isDark) {
                 enableEdgeToEdge(

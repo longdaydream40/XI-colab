@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import secrets
+import threading
 import time
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
@@ -32,6 +33,8 @@ class OAuthClient(Strict):
 class Google:
     def __init__(self, store, drive_config: Path | None = None, callback_url: str = ""):
         self.store, self.callback_url = store, callback_url
+        self._oauth_lock = threading.RLock()
+        self._active_verifier = None
         self.flow = None
         self.clients = {}
         if drive_config:
@@ -132,13 +135,22 @@ class Google:
             ) from None
 
     def _code(self, name, code):
+        verifier = self._active_verifier
+        if verifier is None:
+            with self.store.lock:
+                f = self.flow
+                verifier = f.get(f"{name}_verifier") if f else None
+        if not verifier:
+            raise Problem(
+                "oauth_invalid_state", "Authorization expired or did not match this sign-in.", 400
+            )
         payload = self._exchange(
             name,
             dict(
                 grant_type="authorization_code",
                 code=code,
                 redirect_uri=self.callback_url if name == "drive" else REMOTE_REDIRECT_URI,
-                code_verifier=self.flow[f"{name}_verifier"],
+                code_verifier=verifier,
             ),
         )
         granted = scopes(payload)
@@ -176,41 +188,84 @@ class Google:
             ) from None
 
     def drive_callback(self, state, code):
-        with self.store.lock:
-            f = self.flow
-            if (
-                not f
-                or f["until"] < time.time()
-                or f["step"] != "drive"
-                or not secrets.compare_digest(f["state"], state)
-            ):
-                raise Problem(
-                    "oauth_invalid_state", "Authorization expired or did not match this sign-in.", 400
-                )
-            f["step"] = "failed"
-            if not code:
-                return
-            f["drive"] = self._code("drive", code)
-            f["colab_url"] = self._url("colab")
-            f["step"] = "colab"
+        with self._oauth_lock:
+            with self.store.lock:
+                f = self.flow
+                if (
+                    not f
+                    or f["until"] < time.time()
+                    or f["step"] != "drive"
+                    or not secrets.compare_digest(f["state"], state)
+                ):
+                    raise Problem(
+                        "oauth_invalid_state", "Authorization expired or did not match this sign-in.", 400
+                    )
+                if not code:
+                    f["step"] = "failed"
+                    return
+                f["step"] = "drive_exchanging"
+                expected_id = f["id"]
+                verifier = f.get("drive_verifier")
+            self._active_verifier = verifier
+            try:
+                drive_grant = self._code("drive", code)
+            except Exception:
+                with self.store.lock:
+                    if self.flow is f and f.get("id") == expected_id:
+                        f["step"] = "failed"
+                raise
+            finally:
+                self._active_verifier = None
+            with self.store.lock:
+                if self.flow is not f or self.flow.get("id") != expected_id:
+                    raise Problem(
+                        "oauth_invalid_state", "Authorization expired or did not match this sign-in.", 400
+                    )
+                f["drive"] = drive_grant
+                f["colab_url"] = self._url("colab")
+                f["step"] = "colab"
 
     def progress(self, login_id):
         with self.store.lock:
             f = self.flow
             if not f or f["until"] < time.time() or not secrets.compare_digest(f["id"], login_id):
                 raise Problem("oauth_session_missing", "Start a new sign-in.", 404)
-            return {"step": f["step"], "url": f.get("colab_url") if f["step"] == "colab" else None}
+            step = f["step"]
+            if step == "drive_exchanging":
+                step = "drive"
+            elif step == "colab_exchanging":
+                step = "colab"
+            return {"step": step, "url": f.get("colab_url") if step == "colab" else None}
 
     def complete(self, login_id, code):
-        with self.store.lock:
-            if self.progress(login_id)["step"] != "colab":
-                raise Problem("oauth_step", "Complete Drive consent before Colab consent.")
-            f = self.flow
-            f["step"] = "failed"
-            grants = {"drive": f["drive"], "colab": self._code("colab", code)}
-            self.store.put("grants.json", grants)
-            self.flow = None
-            return self.status()
+        with self._oauth_lock:
+            with self.store.lock:
+                f = self.flow
+                if not f or f["until"] < time.time() or not secrets.compare_digest(f["id"], login_id):
+                    raise Problem("oauth_session_missing", "Start a new sign-in.", 404)
+                if f["step"] != "colab":
+                    raise Problem("oauth_step", "Complete Drive consent before Colab consent.")
+                f["step"] = "colab_exchanging"
+                expected_id = f["id"]
+                drive_grant = f["drive"]
+                verifier = f.get("colab_verifier")
+            self._active_verifier = verifier
+            try:
+                colab_grant = self._code("colab", code)
+            except Exception:
+                with self.store.lock:
+                    if self.flow is f and f.get("id") == expected_id:
+                        f["step"] = "failed"
+                raise
+            finally:
+                self._active_verifier = None
+            with self.store.lock:
+                if self.flow is not f or self.flow.get("id") != expected_id:
+                    raise Problem("oauth_session_missing", "Start a new sign-in.", 404)
+                grants = {"drive": drive_grant, "colab": colab_grant}
+                self.store.put("grants.json", grants)
+                self.flow = None
+                return self.status()
 
     def access(self, name):
         with self.store.lock:
@@ -218,14 +273,29 @@ class Google:
             if name not in self.clients or name not in grants:
                 raise Problem("google_sign_in_required", f"Complete {name} authorization.", 401)
             grant = grants[name]
-            if grant["expires"] < time.time() + 180:
-                data = self._exchange(
-                    name, dict(grant_type="refresh_token", refresh_token=grant["refresh"])
-                )
+            if grant["expires"] >= time.time() + 180:
+                return grant["access"], int(grant["expires"] - time.time())
+        with self._oauth_lock:
+            with self.store.lock:
+                grants = self.store.get("grants.json", {})
+                if name not in self.clients or name not in grants:
+                    raise Problem("google_sign_in_required", f"Complete {name} authorization.", 401)
+                grant = grants[name]
+                if grant["expires"] >= time.time() + 180:
+                    return grant["access"], int(grant["expires"] - time.time())
+                refresh_token = grant["refresh"]
+            data = self._exchange(
+                name, dict(grant_type="refresh_token", refresh_token=refresh_token)
+            )
+            with self.store.lock:
+                grants = self.store.get("grants.json", {})
+                if name not in grants:
+                    raise Problem("google_sign_in_required", f"Complete {name} authorization.", 401)
+                grant = grants[name]
                 grant.update(
                     access=data["access_token"],
                     expires=time.time() + int(data["expires_in"]),
                     refresh=data.get("refresh_token") or grant["refresh"],
                 )
                 self.store.put("grants.json", grants)
-            return grant["access"], int(grant["expires"] - time.time())
+                return grant["access"], int(grant["expires"] - time.time())

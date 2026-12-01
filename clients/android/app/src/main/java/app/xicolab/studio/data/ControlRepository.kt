@@ -17,8 +17,7 @@ import app.xicolab.studio.model.SecretsStatus
 import app.xicolab.studio.model.SessionState
 import app.xicolab.studio.model.UsageMetrics
 import app.xicolab.studio.model.WorkbenchSessionInfo
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
 import org.json.JSONArray
 import org.json.JSONObject
 import xi.xicolab.XIcolabClient
@@ -28,6 +27,8 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CompletionException
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 class ControlApiException(
     val status: Int,
@@ -60,19 +61,33 @@ class ControlRepository(
     private fun requireClient(): XIcolabClient =
         client ?: throw ControlApiException(0, "not_configured", "Controller not configured.")
 
-    private suspend fun <T> awaitFuture(block: (XIcolabClient) -> CompletableFuture<T>): T =
-        withContext(Dispatchers.IO) {
-            val c = requireClient()
-            try {
-                block(c).join()
-            } catch (ex: CompletionException) {
-                val cause = ex.cause ?: ex
-                if (cause is XIcolabClient.ResponseError) {
-                    throw ControlApiException(cause.status, cause.code, cause.message ?: "Request failed (${cause.status})")
+    private suspend fun <T> awaitFuture(block: (XIcolabClient) -> CompletableFuture<T>): T {
+        val c = requireClient()
+        val future = block(c)
+        return suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation {
+                future.cancel(true)
+            }
+            future.whenComplete { value, err ->
+                if (!cont.isActive) return@whenComplete
+                if (err == null) {
+                    cont.resume(value)
+                } else {
+                    val cause = if (err is CompletionException && err.cause != null) err.cause!! else err
+                    val mapped: Throwable = when (cause) {
+                        is XIcolabClient.ResponseError -> ControlApiException(
+                            cause.status,
+                            cause.code,
+                            cause.message ?: "Request failed (${cause.status})"
+                        )
+                        is IOException -> cause
+                        else -> IOException(cause.message ?: "Unable to connect to controller", cause)
+                    }
+                    cont.resumeWithException(mapped)
                 }
-                throw IOException(cause.message ?: "Unable to connect to controller", cause)
             }
         }
+    }
 
     suspend fun pingLatencyMs(): Long = awaitFuture { it.latencyMillis() }
     suspend fun fetchCapabilities(): Capabilities = Capabilities.fromJson(awaitFuture { it.capabilities() })

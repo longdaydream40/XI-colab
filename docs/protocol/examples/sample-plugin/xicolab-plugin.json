@@ -4,7 +4,7 @@
   "id": "starter-txt2img-pack",
   "name": "Starter ComfyUI Pack (Example)",
   "version": "1.0.0",
-  "description": "Reference XIcolab plugin manifest demonstrating workflow sync, node config injection, and model downloads.",
+  "description": "Reference XIcolab plugin manifest demonstrating workflow sync, runtime settings, and model downloads (see configs/node_preset.json and docs/protocol/README.md for custom_nodes config_files injection).",
   "author": "XIcolab Contributors",
   "homepage": "https://github.com/longdaydream40/XI-colab",
   "tags": ["starter", "example", "txt2img"],

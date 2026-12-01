@@ -1,4 +1,5 @@
 import hmac
+import logging
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -9,6 +10,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import Field, SecretStr
+from starlette.middleware.gzip import GZipMiddleware
 
 from .controller import MAX_PARALLEL_SESSIONS
 from .schema import (
@@ -67,6 +69,14 @@ WEB_HEADERS = {
     ),
     "X-Frame-Options": "DENY",
 }
+STATIC_WEB_HEADERS = {**WEB_HEADERS, "Cache-Control": "public, no-cache"}
+STATIC_ASSET_HEADERS = {**WEB_HEADERS, "Cache-Control": "public, max-age=3600"}
+SECURITY_HEADERS = {
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+}
+logger = logging.getLogger("xicolab.api")
 
 SessionIdPath = Annotated[str, Field(pattern=r"^[0-9a-fA-F-]{36}$")]
 PluginIdPath = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_-]{1,47}$")]
@@ -92,6 +102,17 @@ class BodyLimit:
             if ("/comfy/nodes/" in path or path.endswith("/comfy/core/sync"))
             else 128_000
         )
+        for header_name, header_value in scope.get("headers") or ():
+            if header_name.lower() == b"content-length":
+                size = header_value.decode("latin-1").strip()
+                if not size.isdecimal() or int(size) > limit:
+                    response = JSONResponse(
+                        {"code": "body_too_large", "message": "Request is too large."},
+                        status_code=413,
+                        headers=SECURITY_HEADERS,
+                    )
+                    await response(scope, receive, send)
+                    return
         body = bytearray()
         while True:
             msg = await receive()
@@ -100,7 +121,9 @@ class BodyLimit:
             part = msg.get("body", b"")
             if len(body) + len(part) > limit:
                 response = JSONResponse(
-                    {"code": "body_too_large", "message": "Request is too large."}, status_code=413
+                    {"code": "body_too_large", "message": "Request is too large."},
+                    status_code=413,
+                    headers=SECURITY_HEADERS,
                 )
                 await response(scope, receive, send)
                 return
@@ -117,6 +140,43 @@ class BodyLimit:
             return {"type": "http.request", "body": bytes(body), "more_body": False}
 
         await self.app(scope, read, send)
+
+
+class SecurityHeadersMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers") or ())
+                names = {k.lower() for k, _ in headers}
+                if b"cache-control" not in names:
+                    headers.append((b"cache-control", b"no-store"))
+                if b"referrer-policy" not in names:
+                    headers.append((b"referrer-policy", b"no-referrer"))
+                if b"x-content-type-options" not in names:
+                    headers.append((b"x-content-type-options", b"nosniff"))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
+class SelectiveGZipMiddleware:
+    def __init__(self, app, minimum_size: int = 1024):
+        self.app = app
+        self.gzip = GZipMiddleware(app, minimum_size=minimum_size)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope.get("path", "").startswith("/assets/"):
+            await self.app(scope, receive, send)
+            return
+        await self.gzip(scope, receive, send)
 
 
 def create_api(controller, api_key):
@@ -137,8 +197,6 @@ def create_api(controller, api_key):
         openapi_url=None,
     )
 
-    api.add_middleware(BodyLimit)
-
     def guard(
         auth: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))],
     ):
@@ -147,18 +205,9 @@ def create_api(controller, api_key):
 
     auth = [Depends(guard)]
 
-    @api.middleware("http")
-    async def no_cache(request, call_next):
-        size = request.headers.get("content-length", "")
-        if size and (not size.isdecimal() or int(size) > 128_000):
-            return JSONResponse(
-                {"code": "body_too_large", "message": "Request is too large."}, status_code=413
-            )
-        response = await call_next(request)
-        response.headers["Cache-Control"] = "no-store"
-        response.headers["Referrer-Policy"] = "no-referrer"
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        return response
+    api.add_middleware(SelectiveGZipMiddleware, minimum_size=1024)
+    api.add_middleware(SecurityHeadersMiddleware)
+    api.add_middleware(BodyLimit)
 
     @api.exception_handler(Problem)
     async def expected(_, ex):
@@ -176,10 +225,12 @@ def create_api(controller, api_key):
         )
 
     @api.exception_handler(Exception)
-    async def unexpected(_, ex):
+    async def unexpected(request, ex):
+        logger.exception("Unhandled error on %s %s", request.method, request.url.path, exc_info=ex)
         return JSONResponse(
             {"code": "internal_error", "message": "The controller did not complete the request."},
             status_code=500,
+            headers=SECURITY_HEADERS,
         )
 
     @api.get("/", include_in_schema=False)
@@ -195,14 +246,14 @@ def create_api(controller, api_key):
         target = WEB_DIR / asset if media_type else None
         if not media_type or not target or not target.is_file():
             raise Problem("not_found", "Web asset was not found.", 404)
-        return FileResponse(target, media_type=media_type, headers=WEB_HEADERS)
+        return FileResponse(target, media_type=media_type, headers=STATIC_WEB_HEADERS)
 
     @api.get("/assets/xicolab.png", include_in_schema=False)
     def brand_icon():
         for name in ("xicolab_icon.png", "xicolab.png"):
             target = BRAND_DIR / name
             if target.is_file():
-                return FileResponse(target, media_type="image/png", headers=WEB_HEADERS)
+                return FileResponse(target, media_type="image/png", headers=STATIC_ASSET_HEADERS)
         raise Problem("not_found", "Brand icon not found.", 404)
 
     @api.get("/assets/techo/{asset}", include_in_schema=False)
@@ -212,7 +263,7 @@ def create_api(controller, api_key):
         target = TECHO_DIR / asset
         if not target.is_file():
             raise Problem("not_found", "Techo asset was not found.", 404)
-        return FileResponse(target, media_type="image/png", headers=WEB_HEADERS)
+        return FileResponse(target, media_type="image/png", headers=STATIC_ASSET_HEADERS)
 
     @api.get("/v1/ping", dependencies=auth)
     def ping():

@@ -497,5 +497,7 @@ def test_cpu_worker_mode_health_and_command(tmp_path):
         q = requests.get(f"http://127.0.0.1:{port}/queue", timeout=3).json()
         assert q["mode"] == "cpu_download" and q["queue_running"] == []
     finally:
-        w.control_server.shutdown()
-        w.control_server.server_close()
+        w.cleanup()
+    assert w.control_server is None
+    # Second cleanup call is a safe no-op
+    w.cleanup()

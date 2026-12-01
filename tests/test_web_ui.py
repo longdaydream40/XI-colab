@@ -83,3 +83,42 @@ def test_web_ui_served_same_origin_with_strict_security_headers(tmp_path):
     broker = TestClient(broker_app(ctl.store, ctl.google))
     assert broker.get("/").status_code == 404
     assert broker.get("/web/app.js").status_code == 404
+
+
+def test_static_assets_cache_headers_and_gzip_compression(tmp_path):
+    ctl = Controller(Store(tmp_path / "state"), Accounts(), StubDrive(), StubColab(), StubBroker())
+    api = TestClient(create_api(ctl, TOKEN))
+    gzip_hdrs = {"Accept-Encoding": "gzip"}
+
+    index = api.get("/", headers=gzip_hdrs)
+    assert index.status_code == 200
+    assert index.headers["cache-control"] == "no-store"
+    assert index.headers.get("content-encoding") == "gzip"
+
+    css = api.get("/web/styles.css", headers=gzip_hdrs)
+    assert css.status_code == 200
+    assert css.headers["cache-control"] == "public, no-cache"
+    assert css.headers.get("content-encoding") == "gzip"
+
+    js = api.get("/web/app.js", headers=gzip_hdrs)
+    assert js.status_code == 200
+    assert js.headers["cache-control"] == "public, no-cache"
+    assert js.headers.get("content-encoding") == "gzip"
+
+    icon = api.get("/assets/xicolab.png", headers=gzip_hdrs)
+    assert icon.status_code == 200
+    assert icon.headers["cache-control"] == "public, max-age=3600"
+    assert "content-encoding" not in icon.headers
+
+    sticker = api.get("/assets/techo/kitten_peek.png", headers=gzip_hdrs)
+    assert sticker.status_code == 200
+    assert sticker.headers["cache-control"] == "public, max-age=3600"
+    assert "content-encoding" not in sticker.headers
+
+    ping = api.get("/v1/ping", headers={"Authorization": f"Bearer {TOKEN}", **gzip_hdrs})
+    assert ping.status_code == 200
+    assert ping.headers["cache-control"] == "no-store"
+    assert "content-encoding" not in ping.headers
+
+    cb = api.get("/google/callback?state=invalid")
+    assert cb.headers["cache-control"] == "no-store"

@@ -1,3 +1,6 @@
+import logging
+import os
+import threading
 import time
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -6,6 +9,7 @@ from uuid import uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from comfy_backend import store as store_mod
 from comfy_backend.api import create_api
 from comfy_backend.broker import broker_app
 from comfy_backend.controller import Controller
@@ -216,7 +220,8 @@ def test_control_plane_full_lifecycle(setup, monkeypatch):
     row = next(r for _, r in ctl.drive.archived if r["event"] == "feedback")
     assert row["text"] == "model done [redacted]"
     assert "workbench_url" not in row["session"]
-    assert (ctl.store.path / "download-secrets.json").stat().st_mode & 0o777 == 0o600
+    if os.name != "nt":
+        assert (ctl.store.path / "download-secrets.json").stat().st_mode & 0o777 == 0o600
 
 
 def test_workbench_is_published_only_after_public_auth_probe(setup, monkeypatch):
@@ -559,3 +564,197 @@ def test_drive_refuses_name_ambiguity_and_shortcuts(monkeypatch):
     )
     with pytest.raises(Problem, match="regular binary"):
         drv._child("id", "shortcut.bin", False)
+
+
+def test_store_put_overwrite_and_events_malformed_and_rotation(tmp_path, monkeypatch):
+    st = Store(tmp_path / "state")
+    # Repeated overwrites must succeed atomically on Windows and POSIX
+    st.put("config.json", {"v": 1})
+    st.put("config.json", {"v": 2})
+    assert st.get("config.json") == {"v": 2}
+
+    # Malformed JSON lines in events.jsonl are skipped cleanly
+    events_file = st.path / "events.jsonl"
+    events_file.write_text(
+        '{"event":"a"}\n{corrupt-json\n\n{"event":"b"}\nnot-json\n{"event":"c"}\n',
+        encoding="utf-8",
+    )
+    assert [e["event"] for e in st.events(2)] == ["b", "c"]
+    assert [e["event"] for e in st.events(10)] == ["a", "b", "c"]
+
+    # Atomic rotation when events.jsonl exceeds cap
+    monkeypatch.setattr(store_mod, "EVENTS_MAX_BYTES", 200)
+    monkeypatch.setattr(store_mod, "EVENTS_RETAIN_LINES", 5)
+    for i in range(15):
+        st.event("sid", f"ev-{i}", payload="x" * 30)
+    lines = events_file.read_text(encoding="utf-8").splitlines()
+    assert len(lines) <= 5
+    assert st.events(5)[-1]["event"] == "ev-14"
+
+
+def test_unhandled_exception_is_logged_and_sanitized(setup, monkeypatch, caplog):
+    ctl, _ = setup
+    monkeypatch.setattr(ctl, "mappings", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("secret-db-err")))
+    api = TestClient(create_api(ctl, TOKEN), headers=HEADERS, raise_server_exceptions=False)
+    with caplog.at_level(logging.ERROR, logger="xicolab.api"):
+        resp = api.get("/v1/mappings")
+    assert resp.status_code == 500
+    assert resp.json()["code"] == "internal_error"
+    assert resp.headers["cache-control"] == "no-store"
+    assert resp.headers["x-content-type-options"] == "nosniff"
+    assert "secret-db-err" not in resp.text
+    assert any(rec.name == "xicolab.api" and "Unhandled error" in rec.getMessage() for rec in caplog.records)
+
+
+def test_google_oauth_does_not_hold_store_lock_during_http(tmp_path, monkeypatch):
+    store = Store(tmp_path / "state")
+    google = Google(store)
+    google.clients = {"drive": OAuthClient(client_id="cid", client_secret="sec")}
+    store.put(
+        "grants.json",
+        {
+            "drive": {
+                "email": "u@example.test",
+                "access": "old-tok",
+                "refresh": "ref-tok",
+                "expires": time.time() - 10,
+            }
+        },
+    )
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_exchange(name, data):
+        entered.set()
+        assert release.wait(timeout=3)
+        return {"access_token": "new-tok", "expires_in": 3600}
+
+    monkeypatch.setattr(google, "_exchange", slow_exchange)
+    result = {}
+
+    def refresh_worker():
+        result["val"] = google.access("drive")
+
+    t = threading.Thread(target=refresh_worker)
+    t.start()
+    assert entered.wait(timeout=2)
+    # store.lock must be free while _exchange blocks on HTTP
+    acquired = store.lock.acquire(blocking=False)
+    try:
+        assert acquired is True
+    finally:
+        if acquired:
+            store.lock.release()
+    release.set()
+    t.join(timeout=3)
+    assert result["val"][0] == "new-tok"
+
+
+def test_drive_multipart_boundaries_are_random(monkeypatch):
+    drv = Drive(Accounts())
+    boundaries = []
+    monkeypatch.setattr(drv, "_match", lambda *a, **kw: None)
+
+    def fake_call(method, url, **kw):
+        ctype = kw.get("headers", {}).get("Content-Type", "")
+        boundaries.append(ctype)
+        return {"id": "f1", "name": "demo.json"}
+
+    monkeypatch.setattr(drv, "_call", fake_call)
+    drv.upload_file("folder1", "demo.json", b'{"a":1}')
+    drv.upload_file("folder1", "demo.json", b'{"a":1}')
+    assert len(boundaries) == 2
+    assert boundaries[0] != boundaries[1]
+    assert all("boundary=xicolab_upload_" in b for b in boundaries)
+
+
+def test_tick_runs_multiple_active_sessions_concurrently(setup, monkeypatch):
+    ctl, api = setup
+    api.put("/v1/mappings", json=BINDINGS).raise_for_status()
+    r1 = api.post("/v1/session/start", json={"gpu": "CPU"})
+    r2 = api.post("/v1/session/start", json={"gpu": "L4"})
+    assert r1.status_code == 202 and r2.status_code == 202
+    wait_for_launch(ctl)
+
+    barrier = threading.Barrier(2, timeout=2.0)
+    ticked = []
+
+    def parallel_tick(sid):
+        barrier.wait()
+        ticked.append(sid)
+
+    monkeypatch.setattr(ctl, "_tick_session", parallel_tick)
+    ctl.tick()
+    assert set(ticked) == {r1.json()["id"], r2.json()["id"]}
+
+
+def test_loop_only_spawns_archive_flush_when_outbox_non_empty(setup, monkeypatch):
+    ctl, _ = setup
+    flushed = []
+    monkeypatch.setattr(ctl, "tick", lambda: None)
+    monkeypatch.setattr(ctl, "flush_archives", lambda: flushed.append(True))
+
+    calls = [0]
+
+    def fake_wait(_interval):
+        calls[0] += 1
+        if calls[0] == 1:
+            ctl.store.put("outbox.json", {"k": {"folder": "f", "row": {}, "drive_email": "a"}})
+        else:
+            ctl.quit.set()
+        return ctl.quit.is_set()
+
+    monkeypatch.setattr(ctl.quit, "wait", fake_wait)
+    ctl._loop()
+    # Allow daemon flush thread spawned on second iteration to finish
+    deadline = time.time() + 2.0
+    while not flushed and time.time() < deadline:
+        time.sleep(0.01)
+    assert len(flushed) == 1
+
+
+def test_google_drive_callback_never_exposes_transient_failed_during_exchange(tmp_path, monkeypatch):
+    store = Store(tmp_path / "state")
+    google = Google(store)
+    google.callback_url = "http://127.0.0.1:8765/google/callback"
+    google.clients = {
+        "drive": OAuthClient(client_id="drive-cid", client_secret="drive-sec"),
+        "colab": OAuthClient(client_id="colab-cid", client_secret="colab-sec"),
+    }
+    login_id, _ = google.begin()
+    state = google.flow["state"]
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_code(name, code):
+        assert name == "drive" and code == "auth-code-1" and google._active_verifier
+        entered.set()
+        assert release.wait(timeout=3)
+        return {
+            "email": "u@example.test",
+            "scopes": ["openid"],
+            "access": "drive-tok",
+            "refresh": "drive-ref",
+            "expires": time.time() + 3600,
+        }
+
+    monkeypatch.setattr(google, "_code", slow_code)
+    err = []
+
+    def run_cb():
+        try:
+            google.drive_callback(state, "auth-code-1")
+        except Exception as exc:
+            err.append(exc)
+
+    t = threading.Thread(target=run_cb)
+    t.start()
+    assert entered.wait(timeout=2)
+    # Polling progress while token exchange is in flight must stay on "drive", never "failed"
+    assert google.progress(login_id)["step"] == "drive"
+    release.set()
+    t.join(timeout=3)
+    assert not err
+    prog = google.progress(login_id)
+    assert prog["step"] == "colab" and prog["url"]

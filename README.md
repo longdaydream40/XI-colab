@@ -185,13 +185,13 @@ chmod 600 "$HOME/.config/xicolab/drive-client.json"
 
 ### 方式零：一行命令自动部署 Linux 服务器（推荐）
 
-适配 Debian / Ubuntu / Fedora / CentOS / Rocky / Arch / Alpine / WSL2 等常见发行版，并自动兼容 `root`、有 `sudo` 权限用户与无 `sudo` 普通用户：
+适配 Debian / Ubuntu / Fedora / CentOS / Rocky / Arch / Alpine（Alpine 需预先安装 Bash 4+，如 `apk add --no-cache bash curl`）/ WSL2 等常见发行版，并自动兼容 `root`、有 `sudo` 权限用户与无 `sudo` 普通用户：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/longdaydream40/XI-colab/main/scripts/install-server.sh | bash
 ```
 
-脚本会交互式引导你选择安装目录、监听模式（本机回环 / Tailscale / 局域网 / 反代回环）、端口、Google Drive OAuth JSON 路径、是否开启 `--dev-mode` 与配对令牌，并按权限自动选择最稳妥的后台常驻方案（系统级 `systemd` → 用户级 `systemd --user` → `setsid/nohup` 守护进程 + PID），安装完成后生成运维命令 `xicolab-ctl {start|stop|restart|status|logs|url|token}` 并直接打印所有可访问地址与配对令牌。
+脚本会交互式引导你选择监听模式（本机回环 / Tailscale / 局域网 / 反代回环）、端口、Google Drive OAuth JSON 路径与是否开启 `--dev-mode`（安装目录与配对令牌默认自动确定，也可在执行前通过 `XICOLAB_INSTALL_DIR` 与 `XICOLAB_PAIR_TOKEN` 环境变量自定义），并按权限自动选择最稳妥的后台常驻方案（系统级 `systemd`——以 `root` 运行时自动创建并隔离至专用非特权系统用户 `xicolab`——→ 用户级 `systemd --user` → `setsid/nohup` 守护进程 + PID），安装完成后生成运维命令 `xicolab-ctl {start|stop|restart|status|logs|urls|token|uninstall}` 并直接打印所有可访问地址与配对令牌。
 
 ### 基础初始化
 

@@ -39,6 +39,39 @@ TUNNEL = (
 COMFY_COMMIT = "355cd6b14c92c19ac3188fe528e47a3f21ef5178"
 CORE = frozenset("torch torchvision torchaudio triton".split())
 COMFY_SETTINGS = "comfy.settings.json"
+PIP_SPEC_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-,\[\]<>=!~+()* ]{0,159}$")
+PIP_MARKER_RE = re.compile(r"^[A-Za-z0-9._\s<>=!()'\"\-]{1,120}$")
+FORBIDDEN_PIP_TOKENS = ("--", " -", ";", "&", "|", "`", "$", "\n", "\r", "\\", "://", "@")
+
+
+def _valid_pip_spec(raw: str, *, allow_markers: bool = False) -> str | None:
+    spec = str(raw).strip()
+    if not spec or spec.startswith("-"):
+        return None
+    if allow_markers and ";" in spec:
+        if len(spec) > 220:
+            return None
+        req_part, marker_part = spec.split(";", 1)
+        req_clean = _valid_pip_spec(req_part, allow_markers=False)
+        marker_clean = marker_part.strip()
+        if (
+            req_clean is None
+            or not marker_clean
+            or not PIP_MARKER_RE.fullmatch(marker_clean)
+            or any(tok in marker_clean for tok in FORBIDDEN_PIP_TOKENS)
+        ):
+            return None
+        return f"{req_clean}; {marker_clean}"
+    if (
+        len(spec) > 160
+        or not PIP_SPEC_RE.fullmatch(spec)
+        or any(tok in spec for tok in FORBIDDEN_PIP_TOKENS)
+    ):
+        return None
+    head = re.split(r"[<>=!~;\[\s(]", spec, maxsplit=1)[0].lower()
+    if head in CORE:
+        return None
+    return spec
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -190,6 +223,7 @@ class Worker:
         self.comfy_constraints = None
         self.comfy_cmd = None
         self.restarting_comfy = False
+        self.comfy_restart_failed = False
         self.comfy_op_lock = threading.Lock()
         self.comfy_settings_digest = None
         self.done = False
@@ -261,7 +295,8 @@ class Worker:
                 stderr=subprocess.STDOUT,
                 stdin=subprocess.DEVNULL,
             )
-        self.processes.append(process)
+        with self.lock:
+            self.processes.append(process)
         return process
 
     def binary(self, name, spec, member=None):
@@ -510,6 +545,7 @@ token = {token}
                 self.wfile.write(data)
 
         self.relay_server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.relay_server.block_on_close = False
         threading.Thread(target=self.relay_server.serve_forever, daemon=True).start()
         return f"http://127.0.0.1:{self.relay_server.server_port}"
 
@@ -828,19 +864,40 @@ token = {token}
                 dest.mkdir(parents=True, exist_ok=True)
                 self.run(["git", "init", "-q", dest], 20, f"Could not init git for node {name}.")
                 self.run(
-                    ["git", "-C", dest, "fetch", "--depth=1", repo, commit],
+                    [
+                        "git",
+                        "-c",
+                        "core.hooksPath=/dev/null",
+                        "-C",
+                        dest,
+                        "fetch",
+                        "--depth=1",
+                        repo,
+                        commit,
+                    ],
                     180,
                     f"Could not fetch pinned commit for custom node {name}.",
                 )
                 self.run(
-                    ["git", "-C", dest, "checkout", "--detach", "FETCH_HEAD"],
+                    ["git", "-c", "core.hooksPath=/dev/null", "-C", dest, "checkout", "--detach", "FETCH_HEAD"],
                     30,
                     f"Could not check out custom node {name}.",
                 )
             elif ref:
                 try:
                     self.run(
-                        ["git", "clone", "--depth=1", "--branch", ref, "--single-branch", repo, dest],
+                        [
+                            "git",
+                            "-c",
+                            "core.hooksPath=/dev/null",
+                            "clone",
+                            "--depth=1",
+                            "--branch",
+                            ref,
+                            "--single-branch",
+                            repo,
+                            dest,
+                        ],
                         180,
                         f"Could not clone custom node {name} ({ref}).",
                     )
@@ -850,18 +907,37 @@ token = {token}
                     dest.mkdir(parents=True, exist_ok=True)
                     self.run(["git", "init", "-q", dest], 20, f"Could not init git for node {name}.")
                     self.run(
-                        ["git", "-C", dest, "fetch", "--depth=1", repo, ref],
+                        [
+                            "git",
+                            "-c",
+                            "core.hooksPath=/dev/null",
+                            "-C",
+                            dest,
+                            "fetch",
+                            "--depth=1",
+                            repo,
+                            ref,
+                        ],
                         180,
                         f"Could not fetch custom node {name} ({ref}).",
                     )
                     self.run(
-                        ["git", "-C", dest, "checkout", "--detach", "FETCH_HEAD"],
+                        [
+                            "git",
+                            "-c",
+                            "core.hooksPath=/dev/null",
+                            "-C",
+                            dest,
+                            "checkout",
+                            "--detach",
+                            "FETCH_HEAD",
+                        ],
                         30,
                         f"Could not check out custom node {name}.",
                     )
             else:
                 self.run(
-                    ["git", "clone", "--depth=1", repo, dest],
+                    ["git", "-c", "core.hooksPath=/dev/null", "clone", "--depth=1", repo, dest],
                     180,
                     f"Could not clone custom node {name}.",
                 )
@@ -889,21 +965,28 @@ token = {token}
                 else:
                     req_file = dest_root
                 if dest_root in req_file.parents and req_file.is_file():
+                    skipped = []
                     for line in req_file.read_text(encoding="utf-8", errors="ignore").splitlines():
                         cleaned = line.split("#", 1)[0].strip()
-                        if not cleaned or cleaned.startswith("-"):
+                        if not cleaned:
                             continue
-                        pkg_head = re.split(r"[<>=!~;\[\s]", cleaned, maxsplit=1)[0].lower()
-                        if pkg_head in CORE:
-                            continue
-                        reqs.append(cleaned)
+                        spec = _valid_pip_spec(cleaned, allow_markers=True)
+                        if spec is not None:
+                            reqs.append(spec)
+                        else:
+                            skipped.append(cleaned[:160])
+                    if skipped:
+                        with contextlib.suppress(OSError):
+                            with (self.root / "plugin-dependencies.log").open("a", encoding="utf-8") as lf:
+                                for item in skipped:
+                                    lf.write(f"[skipped requirement in {name}] {item}\n")
             for pkg in node.get("pip") or []:
-                cleaned = str(pkg).strip()
-                if cleaned and not cleaned.startswith("-"):
-                    reqs.append(cleaned)
+                spec = _valid_pip_spec(pkg)
+                if spec is not None:
+                    reqs.append(spec)
             return reqs
 
-        collected = [str(p).strip() for p in extra_pip if str(p).strip() and not str(p).strip().startswith("-")]
+        collected = [spec for p in extra_pip if (spec := _valid_pip_spec(p)) is not None]
         if nodes:
             with ThreadPoolExecutor(max_workers=min(4, len(nodes))) as executor:
                 for node_reqs in executor.map(setup_node, nodes):
@@ -1258,6 +1341,7 @@ token = {token}
                 self.wfile.write(data)
 
         self.control_server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.control_server.block_on_close = False
         threading.Thread(target=self.control_server.serve_forever, daemon=True).start()
         return self.control_server.server_port
 
@@ -1417,35 +1501,85 @@ token = {token}
     def restart_comfy(self, timeout_seconds=90):
         if self.cpu_only or not self.comfy_cmd or not self.comfy_dir:
             return 409, {"error": "ComfyUI is not running on this instance."}
-        if self.activity_blocked:
-            return 409, {"error": "Worker is stopping."}
+        with self.lock:
+            if self.activity_blocked:
+                return 409, {"error": "Worker is stopping."}
         with self.comfy_op_lock:
-            self.restarting_comfy = True
+            with self.lock:
+                if self.activity_blocked:
+                    return 409, {"error": "Worker is stopping."}
+                self.restarting_comfy = True
+                old_comfy = self.comfy
             try:
                 self.record("restarting_comfyui")
-                if self.comfy is not None and self.comfy.poll() is None:
-                    self.comfy.terminate()
+                if old_comfy is not None and old_comfy.poll() is None:
+                    old_comfy.terminate()
                     try:
-                        self.comfy.wait(timeout=10)
+                        old_comfy.wait(timeout=10)
                     except subprocess.TimeoutExpired:
-                        self.comfy.kill()
-                        self.comfy.wait(timeout=4)
-                self.comfy = self.spawn("comfyui", self.comfy_cmd, cwd=self.comfy_dir)
+                        old_comfy.kill()
+                        old_comfy.wait(timeout=4)
+                with self.lock:
+                    if old_comfy is not None:
+                        self.processes = [
+                            p for p in self.processes if p is not old_comfy and p.poll() is None
+                        ]
+                    if self.activity_blocked:
+                        return 409, {"error": "Worker is stopping."}
+                new_comfy = self.spawn("comfyui", self.comfy_cmd, cwd=self.comfy_dir)
+                with self.lock:
+                    if self.activity_blocked:
+                        self.comfy = new_comfy
+                        stopping = True
+                    else:
+                        self.comfy = new_comfy
+                        stopping = False
+                if stopping:
+                    if new_comfy.poll() is None:
+                        new_comfy.terminate()
+                        with contextlib.suppress(subprocess.TimeoutExpired):
+                            new_comfy.wait(timeout=4)
+                    return 409, {"error": "Worker is stopping."}
                 deadline = time.monotonic() + max(15, min(240, int(timeout_seconds)))
                 while time.monotonic() < deadline:
-                    code = self.comfy.poll()
+                    if self.activity_blocked:
+                        if new_comfy.poll() is None:
+                            new_comfy.terminate()
+                            with contextlib.suppress(subprocess.TimeoutExpired):
+                                new_comfy.wait(timeout=4)
+                        return 409, {"error": "Worker is stopping."}
+                    code = new_comfy.poll()
                     if code is not None:
-                        return 500, {"error": startup_error(self.root / "comfyui.log", code)}
+                        err = startup_error(self.root / "comfyui.log", code)
+                        with self.lock:
+                            self.last_active = time.monotonic()
+                            self.comfy_restart_failed = True
+                            self.record("comfyui_restart_failed", health="degraded")
+                        return 500, {"error": err}
                     try:
                         local_json(self.comfy_port, "/queue", timeout=2)
-                        self.last_active = time.monotonic()
-                        self.record("comfyui_restarted", health="ok")
+                        with self.lock:
+                            if self.activity_blocked:
+                                return 409, {"error": "Worker is stopping."}
+                            self.last_active = time.monotonic()
+                            self.comfy_restart_failed = False
+                            self.record("comfyui_restarted", health="ok")
                         return 200, {"ok": True, "restarted": True, "port": self.comfy_port}
                     except (OSError, ValueError):
                         time.sleep(0.4)
+                with self.lock:
+                    self.last_active = time.monotonic()
+                    self.comfy_restart_failed = True
+                    self.record("comfyui_restart_failed", health="degraded")
                 return 504, {"error": "ComfyUI did not become ready before restart timeout."}
+            except Exception:
+                with self.lock:
+                    self.comfy_restart_failed = True
+                    self.record("comfyui_restart_failed", health="degraded")
+                raise
             finally:
-                self.restarting_comfy = False
+                with self.lock:
+                    self.restarting_comfy = False
 
     @staticmethod
     def _apply_synced_files(base_dir: Path, files: list):
@@ -1531,7 +1665,6 @@ token = {token}
             return 409, {"error": "ComfyUI environment is not ready."}
         if not isinstance(packages, list) or not 1 <= len(packages) <= 20:
             return 422, {"error": "Provide 1 to 20 package specs."}
-        bad_tokens = ("--", " -", ";", "&", "|", "`", "$", "\n", "\r", "\\", "://", "@")
         cleaned = []
         for raw in packages:
             spec = str(raw).strip()
@@ -1539,10 +1672,11 @@ token = {token}
                 not spec
                 or spec.startswith("-")
                 or len(spec) > 160
-                or any(tok in spec for tok in bad_tokens)
+                or not PIP_SPEC_RE.fullmatch(spec)
+                or any(tok in spec for tok in FORBIDDEN_PIP_TOKENS)
             ):
                 return 422, {"error": f"Unsupported pip requirement: {spec!r}"}
-            head = re.split(r"[<>=!~;\[\s]", spec, maxsplit=1)[0].lower()
+            head = re.split(r"[<>=!~;\[\s(]", spec, maxsplit=1)[0].lower()
             if head in CORE:
                 return 422, {"error": f"Core GPU package {head!r} cannot be overridden."}
             cleaned.append(spec)
@@ -1693,18 +1827,47 @@ token = {token}
                     self.unassign()
                 continue
             try:
-                critical = [self.proxy, self.tunnel, *(p for _, p, _ in self.mounts.values())]
-                if self.comfy is not None and not self.restarting_comfy:
-                    critical.insert(0, self.comfy)
-                if any(p.poll() is not None for p in critical):
+                with self.lock:
+                    comfy = self.comfy
+                    restarting = self.restarting_comfy
+                    restart_failed = self.comfy_restart_failed
+                infra = [self.proxy, self.tunnel, *(p for _, p, _ in self.mounts.values())]
+                if any(p.poll() is not None for p in infra):
                     process_dead += 1
                     raise WorkerError("A required runtime process exited.")
+                if comfy is not None and not restarting and not restart_failed and comfy.poll() is not None:
+                    with self.lock:
+                        still_expected = (
+                            self.comfy is comfy
+                            and not self.restarting_comfy
+                            and not self.comfy_restart_failed
+                        )
+                    if still_expected:
+                        process_dead += 1
+                        raise WorkerError("A required runtime process exited.")
                 process_dead = 0
-                if self.comfy is not None and not self.restarting_comfy:
-                    queue = local_json(self.comfy_port, "/queue")
-                    history = local_json(self.comfy_port, "/history?max_items=1")
-                    marker = next(iter(history), None)
-                    running, pending = len(queue["queue_running"]), len(queue["queue_pending"])
+                if comfy is not None and not restarting and not restart_failed:
+                    try:
+                        queue = local_json(self.comfy_port, "/queue")
+                        history = local_json(self.comfy_port, "/history?max_items=1")
+                        marker = next(iter(history), None)
+                        running, pending = len(queue["queue_running"]), len(queue["queue_pending"])
+                    except (OSError, KeyError, ValueError):
+                        with self.lock:
+                            if not self.restarting_comfy and not self.comfy_restart_failed:
+                                raise
+                        running, pending, marker = 0, 0, None
+                elif comfy is not None and not restarting and restart_failed and comfy.poll() is None:
+                    try:
+                        queue = local_json(self.comfy_port, "/queue", timeout=2)
+                        history = local_json(self.comfy_port, "/history?max_items=1", timeout=2)
+                        marker = next(iter(history), None)
+                        running, pending = len(queue["queue_running"]), len(queue["queue_pending"])
+                        with self.lock:
+                            if self.comfy is comfy and not self.restarting_comfy:
+                                self.comfy_restart_failed = False
+                    except (OSError, KeyError, ValueError):
+                        running, pending, marker = 0, 0, None
                 else:
                     running, pending, marker = 0, 0, None
                 now = time.monotonic()
@@ -1720,7 +1883,7 @@ token = {token}
                         queue_running=running,
                         queue_pending=pending,
                         idle_seconds=idle,
-                        health="ok",
+                        health="degraded" if self.comfy_restart_failed else "ok",
                         idle_minutes=self.config["idle_minutes"],
                     )
                     self.snapshot()
@@ -1768,7 +1931,13 @@ token = {token}
             time.sleep(15)
 
     def cleanup(self):
+        if self.control_server:
+            self.control_server.block_on_close = False
+            self.control_server.shutdown()
+            self.control_server.server_close()
+            self.control_server = None
         if self.relay_server:
+            self.relay_server.block_on_close = False
             self.relay_server.shutdown()
             self.relay_server.server_close()
             self.relay_server = None

@@ -64,18 +64,32 @@ public sealed class LocalStateStore
 
     public JsonObject GetObject(string name) => GetNode(name) as JsonObject ?? new JsonObject();
 
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+    private const long MaxEventsLogBytes = 5L * 1024 * 1024;
+    private const int RetainedEventsAfterRotate = 1000;
+
     public void PutNode(string name, JsonNode value)
     {
         lock (_lock)
         {
             var path = Path.Combine(RootDir, name);
-            var jsonBytes = Encoding.UTF8.GetBytes(value.ToJsonString());
+            var jsonBytes = Utf8NoBom.GetBytes(value.ToJsonString());
             var payload = SensitiveFiles.Contains(name)
                 ? ProtectedData.Protect(jsonBytes, Entropy, DataProtectionScope.CurrentUser)
                 : jsonBytes;
-            var tmp = path + ".tmp";
-            File.WriteAllBytes(tmp, payload);
-            File.Move(tmp, path, overwrite: true);
+            var tmp = $"{path}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                File.WriteAllBytes(tmp, payload);
+                File.Move(tmp, path, overwrite: true);
+            }
+            finally
+            {
+                if (File.Exists(tmp))
+                {
+                    try { File.Delete(tmp); } catch { /* ignore */ }
+                }
+            }
         }
     }
 
@@ -118,8 +132,40 @@ public sealed class LocalStateStore
                     row[kv.Key] = kv.Value?.DeepClone();
             }
             var path = Path.Combine(RootDir, "events.jsonl");
-            File.AppendAllText(path, row.ToJsonString() + "\n", Encoding.UTF8);
+            File.AppendAllText(path, row.ToJsonString() + "\n", Utf8NoBom);
+            RotateEventsIfNeededLocked(path);
         }
+    }
+
+    private static void RotateEventsIfNeededLocked(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists || info.Length <= MaxEventsLogBytes) return;
+            var lines = File.ReadAllLines(path, Encoding.UTF8);
+            var start = Math.Max(0, lines.Length - RetainedEventsAfterRotate);
+            var kept = new List<string>(lines.Length - start);
+            for (int i = start; i < lines.Length; i++)
+            {
+                if (!string.IsNullOrWhiteSpace(lines[i]))
+                    kept.Add(lines[i]);
+            }
+            var tmp = $"{path}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                File.WriteAllText(tmp, kept.Count > 0 ? string.Join("\n", kept) + "\n" : "", Utf8NoBom);
+                File.Move(tmp, path, overwrite: true);
+            }
+            finally
+            {
+                if (File.Exists(tmp))
+                {
+                    try { File.Delete(tmp); } catch { /* ignore */ }
+                }
+            }
+        }
+        catch { /* keep logging best-effort */ }
     }
 
     public JsonArray ReadEvents(int limit)

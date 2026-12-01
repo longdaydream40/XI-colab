@@ -5,6 +5,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote, urlencode, urlsplit
@@ -218,13 +219,15 @@ class ColabKeepalive:
 
     def _touch_tunnel_keepalive(self, endpoint):
         try:
-            client = self._colab._client()
-            keepalive_url = f"{client.colab_domain.rstrip('/')}/tun/m/{quote(endpoint, safe='')}/keep-alive/"
-            client._issue_request(
-                keepalive_url,
-                method="GET",
-                headers={"X-Colab-Tunnel": "Google"},
-            )
+            with self._colab._client() as client:
+                keepalive_url = (
+                    f"{client.colab_domain.rstrip('/')}/tun/m/{quote(endpoint, safe='')}/keep-alive/"
+                )
+                client._issue_request(
+                    keepalive_url,
+                    method="GET",
+                    headers={"X-Colab-Tunnel": "Google"},
+                )
         except Exception:
             pass
 
@@ -328,14 +331,19 @@ class Colab:
         for ka in targets:
             ka.stop()
 
+    @contextmanager
     def _client(self):
         token, _ = self.google.access("colab")
         session = TimedSession()
         session.headers["Authorization"] = f"Bearer {token}"
-        return Client(Prod(), session)
+        try:
+            yield Client(Prod(), session)
+        finally:
+            session.close()
 
     def usage(self):
-        info = self._client().get_consumption_user_info()
+        with self._client() as client:
+            info = client.get_consumption_user_info()
         return {
             "balance": info.paid_compute_units_balance,
             "units_per_hour": info.consumption_rate_hourly,
@@ -346,12 +354,13 @@ class Colab:
     def allocate(self, session_id, gpu, high_memory):
         variant, accelerator, shape = _assign_params(gpu, high_memory)
         try:
-            return self._client().assign(
-                UUID(session_id),
-                variant=variant,
-                accelerator=accelerator,
-                shape=shape,
-            )
+            with self._client() as client:
+                return client.assign(
+                    UUID(session_id),
+                    variant=variant,
+                    accelerator=accelerator,
+                    shape=shape,
+                )
         except TooManyAssignmentsError:
             raise Problem(
                 "colab_capacity",
@@ -374,24 +383,26 @@ class Colab:
 
     def reconcile(self, session_id, gpu, high_memory):
         variant, accelerator, shape = _assign_params(gpu, high_memory)
-        result = self._client()._get_assignment(UUID(session_id), variant, accelerator, shape)
+        with self._client() as client:
+            result = client._get_assignment(UUID(session_id), variant, accelerator, shape)
         return result.endpoint if isinstance(result, Assignment) else None
 
     def lookup(self, endpoint):
-        assignment = next((a for a in self._client().list_assignments() if a.endpoint == endpoint), None)
+        with self._client() as client:
+            assignment = next((a for a in client.list_assignments() if a.endpoint == endpoint), None)
         if not assignment:
             return None
         return assignment
 
     def release(self, endpoint):
-        client = self._client()
-        if not any(a.endpoint == endpoint for a in client.list_assignments()):
-            return
-        client.unassign(endpoint)
-        for _ in range(8):
+        with self._client() as client:
             if not any(a.endpoint == endpoint for a in client.list_assignments()):
                 return
-            time.sleep(2)
+            client.unassign(endpoint)
+            for _ in range(8):
+                if not any(a.endpoint == endpoint for a in client.list_assignments()):
+                    return
+                time.sleep(2)
         raise Problem("colab_release_unconfirmed", "Colab has not confirmed release; will retry.", 502)
 
     @staticmethod

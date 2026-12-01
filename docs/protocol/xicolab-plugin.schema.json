@@ -7,7 +7,7 @@
   "additionalProperties": false,
   "required": ["schema_version", "id", "name", "version"],
   "properties": {
-    "$schema": { "type": "string" },
+    "$schema": { "type": ["string", "null"], "maxLength": 500 },
     "schema_version": { "const": 1 },
     "id": {
       "type": "string",
@@ -112,6 +112,8 @@
           },
           "inline_config": {
             "type": "object",
+            "description": "Map of safe relative config file paths to either raw UTF-8 text strings or JSON values (serialized via JSON). At most 10 entries; each serialized entry must not exceed 256 KB.",
+            "maxProperties": 10,
             "additionalProperties": true
           }
         }
@@ -127,7 +129,40 @@
         "properties": {
           "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
           "name": { "type": "string", "maxLength": 120 },
-          "target": { "type": "string", "minLength": 2, "maxLength": 40 },
+          "target": {
+            "type": "string",
+            "enum": [
+              "animatediff_models",
+              "audio_encoders",
+              "checkpoints",
+              "classifiers",
+              "clip",
+              "clip_vision",
+              "configs",
+              "controlnet",
+              "diffusion_models",
+              "embeddings",
+              "gligen",
+              "hypernetworks",
+              "ipadapter",
+              "latent_upscale_models",
+              "loras",
+              "model_patches",
+              "photomaker",
+              "pulid",
+              "sam",
+              "sams",
+              "style_models",
+              "text_encoders",
+              "ultralytics",
+              "ultralytics_bbox",
+              "ultralytics_segm",
+              "unet",
+              "upscale_models",
+              "vae",
+              "vae_approx"
+            ]
+          },
           "source": {
             "type": "string",
             "enum": ["auto", "direct", "huggingface", "civitai"],
