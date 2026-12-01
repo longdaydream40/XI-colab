@@ -472,8 +472,8 @@ def test_worker_plugin_node_install_is_safe_and_never_runs_install_py(tmp_path):
         cmd = [str(a) for a in args]
         commands.append(cmd)
         # When checkout runs, populate a fake repo with requirements.txt and a decoy install.py
-        if len(cmd) >= 4 and cmd[0] == "git" and cmd[3] == "checkout":
-            dest = Path(cmd[2])
+        if cmd and cmd[0] == "git" and "checkout" in cmd and "-C" in cmd:
+            dest = Path(cmd[cmd.index("-C") + 1])
             (dest / "requirements.txt").write_text(
                 "# comment\ntorch>=2.0\ntorchvision\n--extra-index-url https://evil.example\nscipy>=1.11\n",
                 encoding="utf-8",
@@ -568,8 +568,8 @@ def test_worker_plugin_requirements_rejects_forbidden_tokens_and_uses_safe_git_h
     def fake_run(args, seconds, message, capture=False, cwd=None, log_name=None):
         cmd = [str(a) for a in args]
         commands.append(cmd)
-        if len(cmd) >= 4 and cmd[0] == "git" and cmd[3] == "checkout":
-            dest = Path(cmd[2])
+        if cmd and cmd[0] == "git" and "checkout" in cmd and "-C" in cmd:
+            dest = Path(cmd[cmd.index("-C") + 1])
             (dest / "requirements.txt").write_text(
                 "\n".join(
                     [
@@ -601,8 +601,8 @@ def test_worker_plugin_requirements_rejects_forbidden_tokens_and_uses_safe_git_h
     reqs = (root / "plugin-requirements.txt").read_text(encoding="utf-8").splitlines()
     assert reqs == ["omegaconf>=2.3.0", "scipy>=1.11", "einops>=0.7.0"]
 
-    git_net_cmds = [c for c in commands if c[0] == "git" and ("clone" in c or "fetch" in c)]
-    assert len(git_net_cmds) == 3
+    git_net_cmds = [c for c in commands if c[0] == "git" and ("clone" in c or "fetch" in c or "checkout" in c)]
+    assert len(git_net_cmds) == 4
     for cmd in git_net_cmds:
         assert "-c" in cmd and "core.hooksPath=/dev/null" in cmd
 

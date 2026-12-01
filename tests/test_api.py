@@ -727,8 +727,8 @@ def test_google_drive_callback_never_exposes_transient_failed_during_exchange(tm
     entered = threading.Event()
     release = threading.Event()
 
-    def slow_code(name, code, verifier=None):
-        assert name == "drive" and code == "auth-code-1" and verifier
+    def slow_code(name, code):
+        assert name == "drive" and code == "auth-code-1" and google._active_verifier
         entered.set()
         assert release.wait(timeout=3)
         return {

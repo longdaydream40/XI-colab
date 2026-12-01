@@ -34,6 +34,7 @@ class Google:
     def __init__(self, store, drive_config: Path | None = None, callback_url: str = ""):
         self.store, self.callback_url = store, callback_url
         self._oauth_lock = threading.RLock()
+        self._active_verifier = None
         self.flow = None
         self.clients = {}
         if drive_config:
@@ -133,7 +134,8 @@ class Google:
                 502,
             ) from None
 
-    def _code(self, name, code, verifier=None):
+    def _code(self, name, code):
+        verifier = self._active_verifier
         if verifier is None:
             with self.store.lock:
                 f = self.flow
@@ -204,13 +206,16 @@ class Google:
                 f["step"] = "drive_exchanging"
                 expected_id = f["id"]
                 verifier = f.get("drive_verifier")
+            self._active_verifier = verifier
             try:
-                drive_grant = self._code("drive", code, verifier=verifier)
+                drive_grant = self._code("drive", code)
             except Exception:
                 with self.store.lock:
                     if self.flow is f and f.get("id") == expected_id:
                         f["step"] = "failed"
                 raise
+            finally:
+                self._active_verifier = None
             with self.store.lock:
                 if self.flow is not f or self.flow.get("id") != expected_id:
                     raise Problem(
@@ -244,13 +249,16 @@ class Google:
                 expected_id = f["id"]
                 drive_grant = f["drive"]
                 verifier = f.get("colab_verifier")
+            self._active_verifier = verifier
             try:
-                colab_grant = self._code("colab", code, verifier=verifier)
+                colab_grant = self._code("colab", code)
             except Exception:
                 with self.store.lock:
                     if self.flow is f and f.get("id") == expected_id:
                         f["step"] = "failed"
                 raise
+            finally:
+                self._active_verifier = None
             with self.store.lock:
                 if self.flow is not f or self.flow.get("id") != expected_id:
                     raise Problem("oauth_session_missing", "Start a new sign-in.", 404)
