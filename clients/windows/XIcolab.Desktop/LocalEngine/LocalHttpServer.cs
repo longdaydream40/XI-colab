@@ -86,6 +86,15 @@ public sealed class LocalHttpServer : IDisposable
                     }
                 });
             }
+            catch (SocketException) when (!ct.IsCancellationRequested)
+            {
+                if (acquired)
+                {
+                    try { _concurrency.Release(); } catch (ObjectDisposedException) { }
+                }
+                try { await Task.Delay(50, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
+            }
             catch
             {
                 if (acquired)
@@ -203,6 +212,27 @@ public sealed class LocalHttpServer : IDisposable
             }
         }
 
+        static string? ReadOptionalString(JsonObject obj, string key)
+        {
+            if (!obj.TryGetPropertyValue(key, out var node) || node is null) return null;
+            if (node is JsonValue jv && jv.TryGetValue<string>(out var v)) return v;
+            throw new LocalProblemException("validation_error", $"Field '{key}' must be a string.", 422);
+        }
+
+        static int? ReadOptionalInt(JsonObject obj, string key)
+        {
+            if (!obj.TryGetPropertyValue(key, out var node) || node is null) return null;
+            if (node is JsonValue jv && jv.TryGetValue<int>(out var v)) return v;
+            throw new LocalProblemException("validation_error", $"Field '{key}' must be an integer.", 422);
+        }
+
+        static bool? ReadOptionalBool(JsonObject obj, string key)
+        {
+            if (!obj.TryGetPropertyValue(key, out var node) || node is null) return null;
+            if (node is JsonValue jv && jv.TryGetValue<bool>(out var v)) return v;
+            throw new LocalProblemException("validation_error", $"Field '{key}' must be a boolean.", 422);
+        }
+
         var segs = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
 
         if (method == "GET" && path == "/v1/ping")
@@ -228,8 +258,10 @@ public sealed class LocalHttpServer : IDisposable
         if (method == "POST" && segs.Length == 5 && segs[0] == "v1" && segs[1] == "google" && segs[2] == "login" && segs[4] == "complete")
         {
             Controller.RequireInactive();
-            var code = BodyObj()["code"]?.GetValue<string>() ?? "";
-            return (200, await Controller.Google.CompleteLoginAsync(Uri.UnescapeDataString(segs[3]), code, ct).ConfigureAwait(false));
+            var code = ReadOptionalString(BodyObj(), "code") ?? "";
+            var loginRes = await Controller.Google.CompleteLoginAsync(Uri.UnescapeDataString(segs[3]), code, ct).ConfigureAwait(false);
+            Controller.InvalidateUsageCache();
+            return (200, loginRes);
         }
 
         // Secrets, Drive browser, Mappings, Preflight
@@ -254,9 +286,9 @@ public sealed class LocalHttpServer : IDisposable
         if (method == "DELETE" && segs.Length == 3 && segs[0] == "v1" && segs[1] == "sessions")
             return (200, Controller.DismissSession(Uri.UnescapeDataString(segs[2])));
         if (method == "PUT" && path == "/v1/session/idle")
-            return (200, await Controller.SetIdleAsync(BodyObj()["minutes"]?.GetValue<int>() ?? 30, query["session_id"], ct).ConfigureAwait(false));
+            return (200, await Controller.SetIdleAsync(ReadOptionalInt(BodyObj(), "minutes") ?? 30, query["session_id"], ct).ConfigureAwait(false));
         if (method == "PUT" && segs.Length == 4 && segs[0] == "v1" && segs[1] == "sessions" && segs[3] == "idle")
-            return (200, await Controller.SetIdleAsync(BodyObj()["minutes"]?.GetValue<int>() ?? 30, Uri.UnescapeDataString(segs[2]), ct).ConfigureAwait(false));
+            return (200, await Controller.SetIdleAsync(ReadOptionalInt(BodyObj(), "minutes") ?? 30, Uri.UnescapeDataString(segs[2]), ct).ConfigureAwait(false));
         if (method == "GET" && path == "/v1/workbench")
             return (200, Controller.Workbench(query["session_id"]));
         if (method == "GET" && segs.Length == 4 && segs[0] == "v1" && segs[1] == "sessions" && segs[3] == "workbench")
@@ -276,11 +308,11 @@ public sealed class LocalHttpServer : IDisposable
         if (method == "GET" && path == "/v1/plugins")
             return (200, Controller.PluginsListJson());
         if (method == "POST" && path == "/v1/plugins/inspect")
-            return (200, await Controller.PluginInspectAsync(BodyObj()["url"]?.GetValue<string>() ?? "", ct).ConfigureAwait(false));
+            return (200, await Controller.PluginInspectAsync(ReadOptionalString(BodyObj(), "url") ?? "", ct).ConfigureAwait(false));
         if (method == "POST" && path == "/v1/plugins/install")
             return (201, await Controller.PluginInstallAsync(BodyObj(), ct).ConfigureAwait(false));
         if (method == "PUT" && segs.Length == 3 && segs[0] == "v1" && segs[1] == "plugins")
-            return (200, Controller.PluginToggle(Uri.UnescapeDataString(segs[2]), BodyObj()["enabled"]?.GetValue<bool>() ?? true));
+            return (200, Controller.PluginToggle(Uri.UnescapeDataString(segs[2]), ReadOptionalBool(BodyObj(), "enabled") ?? true));
         if (method == "POST" && segs.Length == 4 && segs[0] == "v1" && segs[1] == "plugins" && segs[3] == "update")
             return (200, await Controller.PluginUpdateAsync(Uri.UnescapeDataString(segs[2]), ct).ConfigureAwait(false));
         if (method == "DELETE" && segs.Length == 3 && segs[0] == "v1" && segs[1] == "plugins")
@@ -364,10 +396,12 @@ public sealed class LocalHttpServer : IDisposable
         public async Task<string?> ReadCrLfLineAsync(int maxLen, CancellationToken ct)
         {
             var line = new List<byte>(64);
-            while (line.Count < maxLen)
+            while (true)
             {
                 int b = await ReadByteAsync(ct).ConfigureAwait(false);
                 if (b < 0) return null;
+                if (b == '\n')
+                    throw new LocalProblemException("bad_request", "Malformed CRLF line ending.", 400);
                 if (b == '\r')
                 {
                     int next = await ReadByteAsync(ct).ConfigureAwait(false);
@@ -375,9 +409,10 @@ public sealed class LocalHttpServer : IDisposable
                         throw new LocalProblemException("bad_request", "Malformed CRLF line ending.", 400);
                     return Encoding.ASCII.GetString(line.ToArray());
                 }
+                if (line.Count >= maxLen)
+                    throw new LocalProblemException("bad_request", "Chunk framing line exceeded maximum length.", 400);
                 line.Add((byte)b);
             }
-            throw new LocalProblemException("bad_request", "Chunk framing line exceeded maximum length.", 400);
         }
     }
 
@@ -434,14 +469,21 @@ public sealed class LocalHttpServer : IDisposable
         int bodyLimit = BodyLimitForPath(path);
         string bodyText = "";
 
-        if (headers.TryGetValue("transfer-encoding", out var te) &&
-            te.Contains("chunked", StringComparison.OrdinalIgnoreCase))
+        bool hasTe = headers.TryGetValue("transfer-encoding", out var te);
+        bool hasCl = headers.TryGetValue("content-length", out var clStr);
+        if (hasTe && hasCl)
+            throw new LocalProblemException("bad_request", "Request must not contain both Transfer-Encoding and Content-Length.", 400);
+
+        if (hasTe)
         {
+            var normalizedTe = (te ?? "").Trim().ToLowerInvariant();
+            if (normalizedTe != "chunked")
+                throw new LocalProblemException("not_implemented", "Unsupported Transfer-Encoding.", 501);
             bodyText = await ReadChunkedBodyAsync(reader, bodyLimit, ct).ConfigureAwait(false);
         }
-        else if (headers.TryGetValue("content-length", out var clStr))
+        else if (hasCl)
         {
-            if (!long.TryParse(clStr.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var cl))
+            if (!long.TryParse((clStr ?? "").Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var cl))
                 throw new LocalProblemException("bad_request", "Invalid Content-Length header.", 400);
             if (cl > bodyLimit)
                 throw new LocalProblemException("body_too_large", "Request is too large.", 413);
@@ -471,12 +513,22 @@ public sealed class LocalHttpServer : IDisposable
 
             if (chunkSize == 0)
             {
-                // Consume optional trailer headers until empty line
-                for (int trailer = 0; trailer < 64; trailer++)
+                // Consume up to 64 optional trailer headers followed by the mandatory terminating empty CRLF line.
+                bool terminated = false;
+                for (int trailer = 0; trailer <= 64; trailer++)
                 {
-                    var tLine = await reader.ReadCrLfLineAsync(1024, ct).ConfigureAwait(false);
-                    if (tLine is null || tLine.Length == 0) break;
+                    var tLine = await reader.ReadCrLfLineAsync(1024, ct).ConfigureAwait(false)
+                        ?? throw new LocalProblemException("bad_request", "Unexpected EOF in chunked request trailer.", 400);
+                    if (tLine.Length == 0)
+                    {
+                        terminated = true;
+                        break;
+                    }
+                    if (trailer == 64)
+                        throw new LocalProblemException("bad_request", "Too many chunked trailer headers.", 400);
                 }
+                if (!terminated)
+                    throw new LocalProblemException("bad_request", "Incomplete chunked request trailer.", 400);
                 break;
             }
 
@@ -522,6 +574,7 @@ public sealed class LocalHttpServer : IDisposable
             422 => "Unprocessable Entity",
             431 => "Request Header Fields Too Large",
             500 => "Internal Server Error",
+            501 => "Not Implemented",
             502 => "Bad Gateway",
             503 => "Service Unavailable",
             504 => "Gateway Timeout",
@@ -536,9 +589,11 @@ public sealed class LocalHttpServer : IDisposable
             extraHeaders +
             $"Content-Length: {payload.Length}\r\n" +
             $"Connection: close\r\n\r\n");
-        await stream.WriteAsync(head, ct).ConfigureAwait(false);
-        await stream.WriteAsync(payload, ct).ConfigureAwait(false);
-        await stream.FlushAsync(ct).ConfigureAwait(false);
+        using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        writeCts.CancelAfter(TimeSpan.FromSeconds(30));
+        await stream.WriteAsync(head, writeCts.Token).ConfigureAwait(false);
+        await stream.WriteAsync(payload, writeCts.Token).ConfigureAwait(false);
+        await stream.FlushAsync(writeCts.Token).ConfigureAwait(false);
     }
 
     public void Dispose()

@@ -128,7 +128,7 @@ class LocalHttpServer(
         }
         if (m == "POST" && segs.size == 5 && segs[0] == "v1" && segs[1] == "google" && segs[2] == "login" && segs[4] == "complete") {
             engine.requireInactive()
-            return 200 to engine.google.completeLogin(decPath(segs[3]), bodyObj().optString("code", ""))
+            return 200 to engine.google.completeLogin(decPath(segs[3]), bodyObj().optStr("code", ""))
         }
 
         if (m == "PUT" && p == "/v1/secrets") return 200 to engine.updateSecrets(bodyObj())
@@ -152,7 +152,7 @@ class LocalHttpServer(
         if (m == "GET" && segs.size == 3 && segs[0] == "v1" && segs[1] == "archives") return 200 to engine.getArchiveStatus(decPath(segs[2]))
 
         if (m == "GET" && p == "/v1/plugins") return 200 to engine.pluginsListJson()
-        if (m == "POST" && p == "/v1/plugins/inspect") return 200 to engine.pluginInspect(bodyObj().optString("url", ""))
+        if (m == "POST" && p == "/v1/plugins/inspect") return 200 to engine.pluginInspect(bodyObj().optStr("url", ""))
         if (m == "POST" && p == "/v1/plugins/install") return 201 to engine.pluginInstall(bodyObj())
         if (m == "PUT" && segs.size == 3 && segs[0] == "v1" && segs[1] == "plugins") return 200 to engine.pluginToggle(decPath(segs[2]), bodyObj().optBoolean("enabled", true))
         if (m == "POST" && segs.size == 4 && segs[0] == "v1" && segs[1] == "plugins" && segs[3] == "update") return 200 to engine.pluginUpdate(decPath(segs[2]))
@@ -266,7 +266,15 @@ class LocalHttpServer(
             val headers = mutableMapOf<String, String>()
             for (i in 1 until lines.size) {
                 val c = lines[i].indexOf(':')
-                if (c > 0) headers[lines[i].substring(0, c).trim().lowercase(Locale.US)] = lines[i].substring(c + 1).trim()
+                if (c > 0) {
+                    val key = lines[i].substring(0, c).trim().lowercase(Locale.US)
+                    val value = lines[i].substring(c + 1).trim()
+                    if (key == "transfer-encoding" && headers.containsKey(key)) {
+                        headers[key] = headers[key] + ", " + value
+                    } else {
+                        headers[key] = value
+                    }
+                }
             }
             val te = headers["transfer-encoding"]?.lowercase(Locale.US)
             val clHeader = headers["content-length"]
@@ -277,7 +285,7 @@ class LocalHttpServer(
             val body = when {
                 te != null -> {
                     val tokens = te.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-                    if (tokens.isEmpty() || tokens.last() != "chunked") {
+                    if (tokens != listOf("chunked")) {
                         throw LocalProblemException("bad_request", "Unsupported Transfer-Encoding.", 400)
                     }
                     String(readChunkedBody(input, maxBody), StandardCharsets.UTF_8)
@@ -345,7 +353,7 @@ class LocalHttpServer(
                     }
                     return out.toByteArray()
                 }
-                if (out.size().toLong() + chunkSize > maxBytes.toLong()) {
+                if (chunkSize > (maxBytes - out.size()).toLong()) {
                     throw LocalProblemException("body_too_large", "Request is too large.", 413)
                 }
                 var remaining = chunkSize.toInt()

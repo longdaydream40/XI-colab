@@ -62,7 +62,7 @@ class LocalStateStore(context: Context) {
     }
 
     fun getOrCreateLocalToken(): String = synchronized(lock) {
-        val existing = getObject("local-token.json").optString("token", "")
+        val existing = getObject("local-token.json").optStr("token", "")
         if (existing.length >= 32) return@synchronized existing
         val token = randomUrlSafe(36)
         putObject("local-token.json", JSONObject().put("token", token))

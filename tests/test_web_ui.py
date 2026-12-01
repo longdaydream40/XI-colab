@@ -97,25 +97,28 @@ def test_static_assets_cache_headers_and_gzip_compression(tmp_path):
 
     css = api.get("/web/styles.css", headers=gzip_hdrs)
     assert css.status_code == 200
-    assert css.headers["cache-control"] == "public, max-age=3600"
+    assert css.headers["cache-control"] == "public, no-cache"
     assert css.headers.get("content-encoding") == "gzip"
 
     js = api.get("/web/app.js", headers=gzip_hdrs)
     assert js.status_code == 200
-    assert js.headers["cache-control"] == "public, max-age=3600"
+    assert js.headers["cache-control"] == "public, no-cache"
     assert js.headers.get("content-encoding") == "gzip"
 
-    icon = api.get("/assets/xicolab.png")
+    icon = api.get("/assets/xicolab.png", headers=gzip_hdrs)
     assert icon.status_code == 200
     assert icon.headers["cache-control"] == "public, max-age=3600"
+    assert "content-encoding" not in icon.headers
 
-    sticker = api.get("/assets/techo/kitten_peek.png")
+    sticker = api.get("/assets/techo/kitten_peek.png", headers=gzip_hdrs)
     assert sticker.status_code == 200
     assert sticker.headers["cache-control"] == "public, max-age=3600"
+    assert "content-encoding" not in sticker.headers
 
-    ping = api.get("/v1/ping", headers={"Authorization": f"Bearer {TOKEN}"})
+    ping = api.get("/v1/ping", headers={"Authorization": f"Bearer {TOKEN}", **gzip_hdrs})
     assert ping.status_code == 200
     assert ping.headers["cache-control"] == "no-store"
+    assert "content-encoding" not in ping.headers
 
     cb = api.get("/google/callback?state=invalid")
     assert cb.headers["cache-control"] == "no-store"

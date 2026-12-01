@@ -139,12 +139,11 @@ public sealed class LocalColabClient : IDisposable
         {
             throw;
         }
-        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException)
         {
-            throw new LocalProblemException("colab_allocation_timeout", $"Google did not confirm the {gpu} allocation in time.", 502);
-        }
-        catch (HttpRequestException)
-        {
+            if (ct.IsCancellationRequested) throw;
+            if (ex is OperationCanceledException)
+                throw new LocalProblemException("colab_allocation_timeout", $"Google did not confirm the {gpu} allocation in time.", 502);
             throw new LocalProblemException("colab_allocation_connection", "Connection to Google failed during allocation.", 502);
         }
     }

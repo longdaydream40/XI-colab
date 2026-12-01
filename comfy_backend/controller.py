@@ -37,7 +37,7 @@ ACTIVE = frozenset(("queued", "allocating", "booting", "running", "stopping", "r
 ACTIVE_PLUGIN_JOBS = frozenset(
     ("queued", "syncing_assets", "launching_cpu", "downloading", "releasing_cpu")
 )
-COMFY_PROXY_MAX_BYTES = 262_144
+COMFY_PROXY_MAX_BYTES = 8 * 1024 * 1024
 WORKBENCH = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 MAX_PARALLEL_SESSIONS = 5
 MAX_HISTORY_SESSIONS = 6
@@ -1103,9 +1103,10 @@ class Controller:
                 kwargs["json"] = req.body
             resp = requests.request(req.method, target, **kwargs)
             ctype = resp.headers.get("Content-Type", "")
+            is_json = "application/json" in ctype.lower()
+            truncated = False
             if hasattr(resp, "iter_content"):
                 buf = bytearray()
-                truncated = False
                 for chunk in resp.iter_content(chunk_size=16_384):
                     if not chunk:
                         continue
@@ -1115,20 +1116,19 @@ class Controller:
                         truncated = True
                         break
                     buf.extend(chunk)
-                encoding = (
-                    "utf-8"
-                    if "application/json" in ctype
-                    else (getattr(resp, "encoding", None) or "utf-8")
-                )
-                text = buf.decode(encoding, errors="replace")
-                if "application/json" in ctype and not truncated:
+                encoding = "utf-8" if is_json else (getattr(resp, "encoding", None) or "utf-8")
+                try:
+                    text = buf.decode(encoding, errors="replace")
+                except LookupError:
+                    text = buf.decode("utf-8", errors="replace")
+                if is_json and not truncated:
                     try:
                         data = json.loads(text)
                     except ValueError:
                         data = text[:65536]
                 else:
                     data = text[:65536]
-            elif "application/json" in ctype:
+            elif is_json:
                 try:
                     data = resp.json()
                 except ValueError:
@@ -1139,6 +1139,7 @@ class Controller:
                 "status": resp.status_code,
                 "content_type": ctype,
                 "data": data,
+                "truncated": truncated,
                 "session_id": current["id"],
             }
         except requests.RequestException:
@@ -1277,11 +1278,7 @@ class Controller:
         with self.lock:
             if not self.plugin_jobs:
                 return None
-            active = [
-                j
-                for j in self.plugin_jobs.values()
-                if j["state"] in ("queued", "syncing_assets", "launching_cpu", "downloading", "releasing_cpu")
-            ]
+            active = [j for j in self.plugin_jobs.values() if j["state"] in ACTIVE_PLUGIN_JOBS]
             pool = active if active else list(self.plugin_jobs.values())
             latest = max(pool, key=lambda j: j.get("at", 0))
             return self._public_job(latest)
@@ -1365,8 +1362,9 @@ class Controller:
         cfg_root = base / manifest.id
         has_configs = any(node.config_files for node in manifest.custom_nodes)
         if not has_configs:
-            if cfg_root.exists():
-                shutil.rmtree(cfg_root, ignore_errors=True)
+            with self.lock:
+                if cfg_root.exists():
+                    shutil.rmtree(cfg_root, ignore_errors=True)
             return
         staging = base / f".{manifest.id}.{uuid4().hex}.tmp"
         backup = base / f".{manifest.id}.{uuid4().hex}.bak"

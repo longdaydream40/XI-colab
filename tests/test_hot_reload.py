@@ -1,3 +1,4 @@
+import json
 import time
 from types import SimpleNamespace
 
@@ -505,6 +506,34 @@ def test_comfy_proxy_streams_caps_size_and_closes_response(tmp_path, monkeypatch
         def close(self):
             self.closed = True
 
+    # 400 KiB JSON /object_info exceeds legacy 256 KiB cap and must parse cleanly without truncation
+    big_json_bytes = json.dumps({"KSampler": {"blob": "x" * 400_000}}).encode("utf-8")
+
+    class _LargeJsonResp:
+        status_code = 200
+        headers = {"Content-Type": "application/json; charset=utf-8"}
+        encoding = "utf-8"
+
+        def __init__(self):
+            self.closed = False
+
+        def iter_content(self, chunk_size=16_384):
+            for i in range(0, len(big_json_bytes), chunk_size):
+                yield big_json_bytes[i : i + chunk_size]
+
+        def close(self):
+            self.closed = True
+
+    json_resp = _LargeJsonResp()
+    monkeypatch.setattr("comfy_backend.controller.requests.request", lambda method, url, **kw: json_resp)
+    res_json = api.post("/v1/comfy/proxy", json={"method": "GET", "path": "/object_info"})
+    assert res_json.status_code == 200
+    assert res_json.json()["truncated"] is False
+    assert "KSampler" in res_json.json()["data"]
+    assert json_resp.closed is True
+
+    # Streaming response exceeding cap truncates cleanly and closes response early
+    monkeypatch.setattr("comfy_backend.controller.COMFY_PROXY_MAX_BYTES", 262_144)
     fake_resp = _StreamingResp()
 
     def fake_request(method, url, **kw):
@@ -514,7 +543,56 @@ def test_comfy_proxy_streams_caps_size_and_closes_response(tmp_path, monkeypatch
     monkeypatch.setattr("comfy_backend.controller.requests.request", fake_request)
     res = api.post("/v1/comfy/proxy", json={"method": "GET", "path": "/huge"})
     assert res.status_code == 200
+    assert res.json()["truncated"] is True
     assert captured.get("stream") is True
     assert fake_resp.closed is True
     assert fake_resp.chunks_read < 40
     assert len(res.json()["data"]) == 65536
+
+
+def test_worker_pip_spec_wildcards_markers_and_core_parens():
+    assert worker_mod._valid_pip_spec("numpy==1.26.*") == "numpy==1.26.*"
+    assert worker_mod._valid_pip_spec("torch(>=2.0)") is None
+    assert (
+        worker_mod._valid_pip_spec("onnxruntime-gpu>=1.17; sys_platform == 'linux'", allow_markers=True)
+        == "onnxruntime-gpu>=1.17; sys_platform == 'linux'"
+    )
+    assert worker_mod._valid_pip_spec("onnxruntime-gpu; sys_platform == 'linux'") is None
+    assert worker_mod._valid_pip_spec("foo; --index-url https://evil.test", allow_markers=True) is None
+
+
+def test_worker_monitor_recovers_after_slow_restart_timeout(tmp_path, monkeypatch):
+    w = _make_worker(tmp_path)
+    slow_proc = _FakeProc()
+    w.comfy = slow_proc
+    w.proxy = _FakeProc()
+    w.tunnel = _FakeProc()
+    w.comfy_restart_failed = True
+    w.state["health"] = "degraded"
+    w.config["idle_minutes"] = 5
+
+    clock = [0.0]
+    drained = []
+
+    def fake_local_json(port, path, data=None, timeout=12):
+        if path == "/queue":
+            return {"queue_running": [["active-job"]], "queue_pending": []}
+        return {"job-1": {}}
+
+    def fake_sleep(_seconds):
+        clock[0] += 400.0
+        if clock[0] >= 800.0:
+            w.done = True
+
+    monkeypatch.setattr(worker_mod, "local_json", fake_local_json)
+    monkeypatch.setattr(worker_mod.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(worker_mod.time, "sleep", fake_sleep)
+    monkeypatch.setattr(w, "drain", lambda: drained.append(w.state.get("stop_reason")))
+    w.last_active = 0.0
+    w.hard_deadline = 5000.0
+    w.monitor()
+
+    assert w.comfy_restart_failed is False
+    assert w.state["health"] == "ok"
+    assert w.state["busy"] is True
+    assert drained == []

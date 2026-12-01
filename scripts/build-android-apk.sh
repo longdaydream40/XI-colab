@@ -70,13 +70,13 @@ if DETECTED_JAVA="$(detect_java_home)"; then
     export JAVA_HOME="${DETECTED_JAVA}"
     export PATH="${JAVA_HOME}/bin:${PATH}"
 elif command -v java >/dev/null 2>&1 && command -v javac >/dev/null 2>&1 && is_supported_jdk "$(command -v java)"; then
-    :
+    unset JAVA_HOME
 else
     echo "ERROR: JDK 17+ not found. Install OpenJDK 17/21 (or Android Studio) and set JAVA_HOME." >&2
     exit 1
 fi
 
-echo "[1/4] Java Toolchain: $(java -version 2>&1 | head -n 1)"
+echo "[1/4] Java Toolchain: $(java -version 2>&1 | head -n 1 || true)"
 
 detect_android_sdk() {
     local candidates=(
@@ -105,6 +105,8 @@ fi
 export ANDROID_HOME="${SDK_DIR}"
 export ANDROID_SDK_ROOT="${SDK_DIR}"
 
+TMP_PROPS=""
+trap 'rm -f "${TMP_PROPS}"' EXIT
 LOCAL_PROPS="${ANDROID_DIR}/local.properties"
 if [[ -f "${LOCAL_PROPS}" ]]; then
     TMP_PROPS="$(mktemp "${ANDROID_DIR}/.local.properties.XXXXXX")"
@@ -165,6 +167,8 @@ if [[ -d "${SDK_DIR}/build-tools" ]]; then
             | while IFS= read -r dir; do
                 if [[ -x "${dir}/apksigner" ]]; then
                     printf '%s\t%s\n' "$(basename "${dir}")" "${dir}/apksigner"
+                elif [[ -f "${dir}/apksigner.bat" ]]; then
+                    printf '%s\t%s\n' "$(basename "${dir}")" "${dir}/apksigner.bat"
                 fi
             done \
             | sort -t. -k1,1n -k2,2n -k3,3n \
@@ -175,7 +179,7 @@ fi
 if [[ -z "${APKSIGNER_BIN}" ]] && command -v apksigner >/dev/null 2>&1; then
     APKSIGNER_BIN="$(command -v apksigner)"
 fi
-if [[ -z "${APKSIGNER_BIN}" || ! -x "${APKSIGNER_BIN}" ]]; then
+if [[ -z "${APKSIGNER_BIN}" ]] || { [[ ! -x "${APKSIGNER_BIN}" ]] && ! [[ "${APKSIGNER_BIN}" == *.bat && -f "${APKSIGNER_BIN}" ]]; }; then
     echo "ERROR: apksigner not found under ${SDK_DIR}/build-tools (or on PATH); cannot verify APK signature." >&2
     exit 1
 fi

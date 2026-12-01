@@ -39,21 +39,36 @@ TUNNEL = (
 COMFY_COMMIT = "355cd6b14c92c19ac3188fe528e47a3f21ef5178"
 CORE = frozenset("torch torchvision torchaudio triton".split())
 COMFY_SETTINGS = "comfy.settings.json"
-PIP_SPEC_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-,\[\]<>=!~+() ]{0,159}$")
+PIP_SPEC_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-,\[\]<>=!~+()* ]{0,159}$")
+PIP_MARKER_RE = re.compile(r"^[A-Za-z0-9._\s<>=!()'\"\-]{1,120}$")
 FORBIDDEN_PIP_TOKENS = ("--", " -", ";", "&", "|", "`", "$", "\n", "\r", "\\", "://", "@")
 
 
-def _valid_pip_spec(raw: str) -> str | None:
+def _valid_pip_spec(raw: str, *, allow_markers: bool = False) -> str | None:
     spec = str(raw).strip()
+    if not spec or spec.startswith("-"):
+        return None
+    if allow_markers and ";" in spec:
+        if len(spec) > 220:
+            return None
+        req_part, marker_part = spec.split(";", 1)
+        req_clean = _valid_pip_spec(req_part, allow_markers=False)
+        marker_clean = marker_part.strip()
+        if (
+            req_clean is None
+            or not marker_clean
+            or not PIP_MARKER_RE.fullmatch(marker_clean)
+            or any(tok in marker_clean for tok in FORBIDDEN_PIP_TOKENS)
+        ):
+            return None
+        return f"{req_clean}; {marker_clean}"
     if (
-        not spec
-        or spec.startswith("-")
-        or len(spec) > 160
+        len(spec) > 160
         or not PIP_SPEC_RE.fullmatch(spec)
         or any(tok in spec for tok in FORBIDDEN_PIP_TOKENS)
     ):
         return None
-    head = re.split(r"[<>=!~;\[\s]", spec, maxsplit=1)[0].lower()
+    head = re.split(r"[<>=!~;\[\s(]", spec, maxsplit=1)[0].lower()
     if head in CORE:
         return None
     return spec
@@ -530,6 +545,7 @@ token = {token}
                 self.wfile.write(data)
 
         self.relay_server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.relay_server.block_on_close = False
         threading.Thread(target=self.relay_server.serve_forever, daemon=True).start()
         return f"http://127.0.0.1:{self.relay_server.server_port}"
 
@@ -863,7 +879,7 @@ token = {token}
                     f"Could not fetch pinned commit for custom node {name}.",
                 )
                 self.run(
-                    ["git", "-C", dest, "checkout", "--detach", "FETCH_HEAD"],
+                    ["git", "-c", "core.hooksPath=/dev/null", "-C", dest, "checkout", "--detach", "FETCH_HEAD"],
                     30,
                     f"Could not check out custom node {name}.",
                 )
@@ -906,7 +922,16 @@ token = {token}
                         f"Could not fetch custom node {name} ({ref}).",
                     )
                     self.run(
-                        ["git", "-C", dest, "checkout", "--detach", "FETCH_HEAD"],
+                        [
+                            "git",
+                            "-c",
+                            "core.hooksPath=/dev/null",
+                            "-C",
+                            dest,
+                            "checkout",
+                            "--detach",
+                            "FETCH_HEAD",
+                        ],
                         30,
                         f"Could not check out custom node {name}.",
                     )
@@ -940,11 +965,21 @@ token = {token}
                 else:
                     req_file = dest_root
                 if dest_root in req_file.parents and req_file.is_file():
+                    skipped = []
                     for line in req_file.read_text(encoding="utf-8", errors="ignore").splitlines():
                         cleaned = line.split("#", 1)[0].strip()
-                        spec = _valid_pip_spec(cleaned)
+                        if not cleaned:
+                            continue
+                        spec = _valid_pip_spec(cleaned, allow_markers=True)
                         if spec is not None:
                             reqs.append(spec)
+                        else:
+                            skipped.append(cleaned[:160])
+                    if skipped:
+                        with contextlib.suppress(OSError):
+                            with (self.root / "plugin-dependencies.log").open("a", encoding="utf-8") as lf:
+                                for item in skipped:
+                                    lf.write(f"[skipped requirement in {name}] {item}\n")
             for pkg in node.get("pip") or []:
                 spec = _valid_pip_spec(pkg)
                 if spec is not None:
@@ -1306,6 +1341,7 @@ token = {token}
                 self.wfile.write(data)
 
         self.control_server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.control_server.block_on_close = False
         threading.Thread(target=self.control_server.serve_forever, daemon=True).start()
         return self.control_server.server_port
 
@@ -1488,11 +1524,30 @@ token = {token}
                         self.processes = [
                             p for p in self.processes if p is not old_comfy and p.poll() is None
                         ]
+                    if self.activity_blocked:
+                        return 409, {"error": "Worker is stopping."}
                 new_comfy = self.spawn("comfyui", self.comfy_cmd, cwd=self.comfy_dir)
                 with self.lock:
-                    self.comfy = new_comfy
+                    if self.activity_blocked:
+                        self.comfy = new_comfy
+                        stopping = True
+                    else:
+                        self.comfy = new_comfy
+                        stopping = False
+                if stopping:
+                    if new_comfy.poll() is None:
+                        new_comfy.terminate()
+                        with contextlib.suppress(subprocess.TimeoutExpired):
+                            new_comfy.wait(timeout=4)
+                    return 409, {"error": "Worker is stopping."}
                 deadline = time.monotonic() + max(15, min(240, int(timeout_seconds)))
                 while time.monotonic() < deadline:
+                    if self.activity_blocked:
+                        if new_comfy.poll() is None:
+                            new_comfy.terminate()
+                            with contextlib.suppress(subprocess.TimeoutExpired):
+                                new_comfy.wait(timeout=4)
+                        return 409, {"error": "Worker is stopping."}
                     code = new_comfy.poll()
                     if code is not None:
                         err = startup_error(self.root / "comfyui.log", code)
@@ -1504,6 +1559,8 @@ token = {token}
                     try:
                         local_json(self.comfy_port, "/queue", timeout=2)
                         with self.lock:
+                            if self.activity_blocked:
+                                return 409, {"error": "Worker is stopping."}
                             self.last_active = time.monotonic()
                             self.comfy_restart_failed = False
                             self.record("comfyui_restarted", health="ok")
@@ -1619,7 +1676,7 @@ token = {token}
                 or any(tok in spec for tok in FORBIDDEN_PIP_TOKENS)
             ):
                 return 422, {"error": f"Unsupported pip requirement: {spec!r}"}
-            head = re.split(r"[<>=!~;\[\s]", spec, maxsplit=1)[0].lower()
+            head = re.split(r"[<>=!~;\[\s(]", spec, maxsplit=1)[0].lower()
             if head in CORE:
                 return 422, {"error": f"Core GPU package {head!r} cannot be overridden."}
             cleaned.append(spec)
@@ -1780,7 +1837,11 @@ token = {token}
                     raise WorkerError("A required runtime process exited.")
                 if comfy is not None and not restarting and not restart_failed and comfy.poll() is not None:
                     with self.lock:
-                        still_expected = not self.restarting_comfy and not self.comfy_restart_failed
+                        still_expected = (
+                            self.comfy is comfy
+                            and not self.restarting_comfy
+                            and not self.comfy_restart_failed
+                        )
                     if still_expected:
                         process_dead += 1
                         raise WorkerError("A required runtime process exited.")
@@ -1795,6 +1856,17 @@ token = {token}
                         with self.lock:
                             if not self.restarting_comfy and not self.comfy_restart_failed:
                                 raise
+                        running, pending, marker = 0, 0, None
+                elif comfy is not None and not restarting and restart_failed and comfy.poll() is None:
+                    try:
+                        queue = local_json(self.comfy_port, "/queue", timeout=2)
+                        history = local_json(self.comfy_port, "/history?max_items=1", timeout=2)
+                        marker = next(iter(history), None)
+                        running, pending = len(queue["queue_running"]), len(queue["queue_pending"])
+                        with self.lock:
+                            if self.comfy is comfy and not self.restarting_comfy:
+                                self.comfy_restart_failed = False
+                    except (OSError, KeyError, ValueError):
                         running, pending, marker = 0, 0, None
                 else:
                     running, pending, marker = 0, 0, None
@@ -1860,10 +1932,12 @@ token = {token}
 
     def cleanup(self):
         if self.control_server:
+            self.control_server.block_on_close = False
             self.control_server.shutdown()
             self.control_server.server_close()
             self.control_server = None
         if self.relay_server:
+            self.relay_server.block_on_close = False
             self.relay_server.shutdown()
             self.relay_server.server_close()
             self.relay_server = None

@@ -3,6 +3,7 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -21,7 +22,7 @@ public sealed class LocalControllerService : IDisposable
     public const int MaxParallelSessions = 5;
     private const int MaxHistorySessions = 6;
     private const int MaxPluginJobHistory = 12;
-    private const int MaxComfyProxyBytes = 262_144;
+    private const int MaxComfyProxyBytes = 8 * 1024 * 1024;
     private const int MaxRemoteRedirects = 5;
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
@@ -63,10 +64,12 @@ public sealed class LocalControllerService : IDisposable
 
     private readonly object _lock = new();
     private readonly object _pluginLock = new();
+    private readonly object _usageLock = new();
     private readonly HttpClient _http = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
     {
         Timeout = Timeout.InfiniteTimeSpan,
     };
+    private readonly HttpClient _pluginHttp;
     private readonly ConcurrentDictionary<string, double> _nextDriveRefresh = new();
     private readonly ConcurrentDictionary<string, double> _workerSeen = new();
     private readonly ConcurrentDictionary<string, bool> _inProgress = new();
@@ -74,8 +77,10 @@ public sealed class LocalControllerService : IDisposable
     private readonly Dictionary<string, CancellationTokenSource> _pluginCancels = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource _shutdown = new();
     private readonly CancellationToken _shutdownToken;
+    private readonly Task _monitorTask;
     private JsonObject? _usageCache;
     private double _usageAt;
+    private long _usageGeneration;
     private int _tickBusy;
     private int _disposed;
 
@@ -84,9 +89,59 @@ public sealed class LocalControllerService : IDisposable
         Store = store;
         Google = google;
         Colab = colab;
+        _pluginHttp = CreatePluginHttpClient();
         _shutdownToken = _shutdown.Token;
         RecoverOrphanedSessions();
-        _ = Task.Run(() => MonitorLoopAsync(_shutdownToken));
+        _monitorTask = Task.Run(() => MonitorLoopAsync(_shutdownToken));
+    }
+
+    private static HttpClient CreatePluginHttpClient()
+    {
+        var handler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            UseCookies = false,
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+            ConnectCallback = ConnectPluginSocketAsync,
+        };
+        return new HttpClient(handler)
+        {
+            Timeout = Timeout.InfiniteTimeSpan,
+        };
+    }
+
+    private static async ValueTask<Stream> ConnectPluginSocketAsync(SocketsHttpConnectionContext context, CancellationToken ct)
+    {
+        IPAddress[] addrs;
+        try
+        {
+            addrs = await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host, ct).ConfigureAwait(false);
+        }
+        catch (SocketException ex)
+        {
+            throw new HttpRequestException($"DNS resolution failed for {context.DnsEndPoint.Host}.", ex);
+        }
+
+        if (addrs.Length == 0 || !addrs.All(PluginValidation.IsPublicIpAddress))
+            throw new LocalProblemException("invalid_plugin_url", "Plugin URL host did not resolve exclusively to public addresses.", 422);
+
+        Exception? lastError = null;
+        foreach (var ip in addrs)
+        {
+            var socket = new Socket(ip.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            try
+            {
+                await socket.ConnectAsync(ip, context.DnsEndPoint.Port, ct).ConfigureAwait(false);
+                return new NetworkStream(socket, ownsSocket: true);
+            }
+            catch (Exception ex)
+            {
+                socket.Dispose();
+                if (ct.IsCancellationRequested) throw;
+                lastError = ex;
+            }
+        }
+        throw new HttpRequestException("Could not connect to any resolved public address.", lastError);
     }
 
     private void RecoverOrphanedSessions()
@@ -177,29 +232,53 @@ public sealed class LocalControllerService : IDisposable
         };
     }
 
+    public void InvalidateUsageCache()
+    {
+        lock (_usageLock)
+        {
+            _usageGeneration++;
+            _usageCache = null;
+            _usageAt = 0;
+        }
+    }
+
     public async Task<JsonObject> UsageAsync(bool force, CancellationToken ct = default)
     {
         if (Google.StatusJson()["colab"] is null)
             return new JsonObject { ["balance"] = null, ["units_per_hour"] = null, ["active_assignments"] = 0, ["stale"] = true };
         var now = NowEpoch();
-        if (!force && _usageCache is not null && now - _usageAt < 45)
-            return (JsonObject)_usageCache.DeepClone();
+        long gen;
+        lock (_usageLock)
+        {
+            if (!force && _usageCache is not null && now - _usageAt < 45)
+                return (JsonObject)_usageCache.DeepClone();
+            gen = _usageGeneration;
+        }
         try
         {
             var fresh = await Colab.UsageAsync(ct).ConfigureAwait(false);
             fresh["at"] = now;
             fresh["stale"] = false;
-            _usageCache = fresh;
-            _usageAt = now;
-            return (JsonObject)fresh.DeepClone();
+            lock (_usageLock)
+            {
+                if (_usageGeneration == gen)
+                {
+                    _usageCache = fresh;
+                    _usageAt = now;
+                }
+                return (JsonObject)fresh.DeepClone();
+            }
         }
         catch
         {
-            if (_usageCache is not null)
+            lock (_usageLock)
             {
-                var copy = (JsonObject)_usageCache.DeepClone();
-                copy["stale"] = true;
-                return copy;
+                if (_usageCache is not null)
+                {
+                    var copy = (JsonObject)_usageCache.DeepClone();
+                    copy["stale"] = true;
+                    return copy;
+                }
             }
             return new JsonObject { ["balance"] = null, ["units_per_hour"] = null, ["active_assignments"] = 0, ["stale"] = true };
         }
@@ -226,28 +305,31 @@ public sealed class LocalControllerService : IDisposable
 
     public JsonObject UpdateSecrets(JsonObject body)
     {
-        var current = Store.GetObject("download-secrets.json");
-        foreach (var key in new[] { "civitai_key", "huggingface_token" })
+        lock (_lock)
         {
-            if (!body.ContainsKey(key)) continue;
-            var val = body[key]?.GetValue<string>()?.Trim();
-            if (string.IsNullOrEmpty(val))
+            var current = Store.GetObject("download-secrets.json");
+            foreach (var key in new[] { "civitai_key", "huggingface_token" })
             {
-                current.Remove(key);
+                if (!body.ContainsKey(key)) continue;
+                var val = ReadOptionalString(body, key)?.Trim();
+                if (string.IsNullOrEmpty(val))
+                {
+                    current.Remove(key);
+                }
+                else
+                {
+                    if (!RequestValidation.IsPrintableAsciiSecret(val))
+                        throw new LocalProblemException("invalid_secret", "Keys must contain printable ASCII with no spaces.", 422);
+                    current[key] = val;
+                }
             }
-            else
+            Store.PutNode("download-secrets.json", current);
+            return new JsonObject
             {
-                if (!RequestValidation.IsPrintableAsciiSecret(val))
-                    throw new LocalProblemException("invalid_secret", "Keys must contain printable ASCII with no spaces.", 422);
-                current[key] = val;
-            }
+                ["civitai_key"] = !string.IsNullOrWhiteSpace(TryGetString(current["civitai_key"])),
+                ["huggingface_token"] = !string.IsNullOrWhiteSpace(TryGetString(current["huggingface_token"])),
+            };
         }
-        Store.PutNode("download-secrets.json", current);
-        return new JsonObject
-        {
-            ["civitai_key"] = !string.IsNullOrWhiteSpace(current["civitai_key"]?.GetValue<string>()),
-            ["huggingface_token"] = !string.IsNullOrWhiteSpace(current["huggingface_token"]?.GetValue<string>()),
-        };
     }
 
     public async Task<JsonObject> PreflightAsync(CancellationToken ct = default)
@@ -264,10 +346,10 @@ public sealed class LocalControllerService : IDisposable
 
     public async Task<JsonObject> SubmitFeedbackAsync(JsonObject req, CancellationToken ct = default)
     {
-        var text = req["text"]?.GetValue<string>()?.Trim() ?? "";
+        var text = ReadOptionalString(req, "text")?.Trim() ?? "";
         if (text.Length == 0 || text.Length > 8000)
             throw new LocalProblemException("validation_error", "Feedback text must be between 1 and 8000 characters.", 422);
-        var category = req["category"]?.GetValue<string>()?.Trim();
+        var category = ReadOptionalString(req, "category")?.Trim();
         if (string.IsNullOrWhiteSpace(category)) category = "general";
         if (!RequestValidation.IsValidSlug(category))
             throw new LocalProblemException("validation_error", "Invalid feedback category.", 422);
@@ -454,12 +536,12 @@ public sealed class LocalControllerService : IDisposable
         if ((mappings["folders"] as JsonObject)?.ContainsKey("logs") != true)
             throw new LocalProblemException("mappings_incomplete", "Configure a writable logs Drive folder first.", 422);
 
-        var gpu = req["gpu"]?.GetValue<string>()?.Trim().ToUpperInvariant() ?? "L4";
+        var gpu = ReadOptionalString(req, "gpu")?.Trim().ToUpperInvariant() ?? "L4";
         if (!AllGpus.Contains(gpu))
             throw new LocalProblemException("validation_error", $"Unsupported GPU tier: {gpu}", 422);
-        var highMem = req["high_memory"]?.GetValue<bool>() ?? false;
-        var idleMin = Math.Clamp(req["idle_minutes"]?.GetValue<int>() ?? 30, 5, 120);
-        var maxMin = Math.Clamp(req["max_runtime_minutes"]?.GetValue<int>() ?? 240, 20, 720);
+        var highMem = ReadOptionalBool(req, "high_memory") ?? false;
+        var idleMin = Math.Clamp(ReadOptionalInt(req, "idle_minutes") ?? 30, 5, 120);
+        var maxMin = Math.Clamp(ReadOptionalInt(req, "max_runtime_minutes") ?? 240, 20, 720);
 
         JsonObject? runtimePlan = gpu == "CPU" ? null : CompilePluginPlan(mappings);
 
@@ -476,6 +558,7 @@ public sealed class LocalControllerService : IDisposable
             {
                 ["id"] = sid,
                 ["alloc_id"] = sid,
+                ["alloc_ids"] = new JsonArray(sid),
                 ["phase"] = "queued",
                 ["detail"] = "preflight_recheck",
                 ["mode"] = gpu == "CPU" ? "download_only" : "comfyui",
@@ -504,9 +587,22 @@ public sealed class LocalControllerService : IDisposable
         return PublicSessionJson(session);
     }
 
+    private static void RecordAllocId(JsonObject session, string allocId)
+    {
+        if (string.IsNullOrWhiteSpace(allocId)) return;
+        if (session["alloc_ids"] is not JsonArray arr)
+        {
+            arr = new JsonArray();
+            session["alloc_ids"] = arr;
+        }
+        bool exists = arr.Any(n => string.Equals(TryGetString(n), allocId, StringComparison.Ordinal));
+        if (!exists) arr.Add(allocId);
+    }
+
     private async Task<ColabAssignment> AllocateWithRetryAsync(string sid, string gpu, bool highMem, string initialAllocId, CancellationToken ct)
     {
         string allocId = initialAllocId;
+        UpdateSession(sid, null, s => RecordAllocId(s, allocId));
         int[] retryDelays = [5, 10, 16];
         int maxAttempts = 1 + retryDelays.Length;
 
@@ -519,6 +615,7 @@ public sealed class LocalControllerService : IDisposable
             catch (LocalProblemException ex) when (RetryableAllocCodes.Contains(ex.Code) && attempt + 1 < maxAttempts)
             {
                 // Check if Colab actually created the assignment despite a transient 503/timeout/connection error.
+                bool confirmedNoAssignment = false;
                 try
                 {
                     var existingEp = await Colab.ReconcileAsync(allocId, gpu, highMem, ct).ConfigureAwait(false);
@@ -527,8 +624,17 @@ public sealed class LocalControllerService : IDisposable
                         var found = await Colab.LookupAsync(existingEp, ct).ConfigureAwait(false);
                         if (found is not null) return found;
                     }
+                    else
+                    {
+                        confirmedNoAssignment = true;
+                    }
                 }
-                catch { /* proceed with retry */ }
+                catch
+                {
+                    // Reconcile failed; reuse the same allocId on retry so Colab idempotently
+                    // returns any existing assignment instead of allocating a second GPU.
+                    confirmedNoAssignment = false;
+                }
 
                 bool stillAllocating;
                 lock (_lock)
@@ -555,8 +661,15 @@ public sealed class LocalControllerService : IDisposable
                 }
                 if (!stillAllocating) throw;
 
-                allocId = Guid.NewGuid().ToString();
-                UpdateSession(sid, null, s => s["alloc_id"] = allocId);
+                if (confirmedNoAssignment)
+                {
+                    allocId = Guid.NewGuid().ToString();
+                    UpdateSession(sid, null, s =>
+                    {
+                        s["alloc_id"] = allocId;
+                        RecordAllocId(s, allocId);
+                    });
+                }
             }
         }
         throw new LocalProblemException("colab_allocation_503", "Colab could not allocate runtime after retries.", 503);
@@ -847,7 +960,8 @@ public sealed class LocalControllerService : IDisposable
 
             bool isDraining = wState is "draining" or "drained";
             if (isDraining) Colab.StopKeepalive(sid);
-            var nextPhase = verified ? "running" : (isDraining ? "stopping" : "booting");
+            bool keepRunningOnTunnelRotate = phase == "running" && !isDraining;
+            var nextPhase = verified ? "running" : (isDraining ? "stopping" : (keepRunningOnTunnelRotate ? "running" : "booting"));
             UpdateSession(sid, null, s =>
             {
                 if (s["phase"]?.GetValue<string>() is not ("booting" or "running")) return;
@@ -857,8 +971,22 @@ public sealed class LocalControllerService : IDisposable
                 s["progress"] = verified ? 100 : (publish ? 94 : (status["progress"]?.GetValue<int>() ?? 10));
                 foreach (var k in new[] { "busy", "queue_running", "queue_pending", "idle_seconds", "health", "flush", "gpu_name", "mode", "mounts", "tasks", "events" })
                     if (status[k] is not null) s[k] = status[k]!.DeepClone();
-                if (verified) { s["url"] = incomingUrl; s["error"] = null; }
-                else if (publish) { s["error"] = null; }
+                if (verified)
+                {
+                    s["url"] = incomingUrl;
+                    s["workbench_verified"] = true;
+                    s["error"] = null;
+                }
+                else if (keepRunningOnTunnelRotate)
+                {
+                    s["url"] = null;
+                    s["workbench_verified"] = false;
+                    if (publish) s["error"] = null;
+                }
+                else if (publish)
+                {
+                    s["error"] = null;
+                }
                 if (nextPhase == "stopping")
                 {
                     s["reason"] = status["stop_reason"]?.GetValue<string>() ?? "worker_draining";
@@ -885,22 +1013,51 @@ public sealed class LocalControllerService : IDisposable
     private async Task ReleaseOneAsync(string sid, JsonObject cur, CancellationToken ct)
     {
         Colab.StopKeepalive(sid);
+        var deadline = TryGetDouble(cur["stop_deadline"]) ?? 0;
+        var curPhase = TryGetString(cur["phase"]);
         try
         {
-            var ep = cur["endpoint"]?.GetValue<string>();
-            if (string.IsNullOrWhiteSpace(ep) && cur["allocation_attempted"]?.GetValue<bool>() == true)
+            var endpointsToRelease = new List<string>();
+            var ep = TryGetString(cur["endpoint"]);
+            if (!string.IsNullOrWhiteSpace(ep))
             {
-                var allocId = cur["alloc_id"]?.GetValue<string>() ?? sid;
-                ep = await Colab.ReconcileAsync(allocId, cur["gpu"]?.GetValue<string>() ?? "L4", cur["high_memory"]?.GetValue<bool>() ?? false, ct).ConfigureAwait(false);
-                var allocAt = cur["allocation_at"]?.GetValue<double>() ?? cur["at"]?.GetValue<double>() ?? NowEpoch();
-                var isShutdown = string.Equals(cur["reason"]?.GetValue<string>(), "controller_shutdown", StringComparison.Ordinal);
-                if (string.IsNullOrWhiteSpace(ep) && !isShutdown && NowEpoch() - allocAt < 180)
+                endpointsToRelease.Add(ep);
+            }
+            else if (TryGetBool(cur["allocation_attempted"]) == true)
+            {
+                var candidateAllocIds = new List<string>();
+                var seenAllocIds = new HashSet<string>(StringComparer.Ordinal);
+                if (cur["alloc_ids"] is JsonArray arr)
+                {
+                    foreach (var item in arr)
+                    {
+                        var aid = TryGetString(item);
+                        if (!string.IsNullOrWhiteSpace(aid) && seenAllocIds.Add(aid))
+                            candidateAllocIds.Add(aid);
+                    }
+                }
+                var latestAllocId = TryGetString(cur["alloc_id"]);
+                if (!string.IsNullOrWhiteSpace(latestAllocId) && seenAllocIds.Add(latestAllocId))
+                    candidateAllocIds.Add(latestAllocId);
+                if (candidateAllocIds.Count == 0)
+                    candidateAllocIds.Add(sid);
+
+                var gpu = TryGetString(cur["gpu"]) ?? "L4";
+                var highMem = TryGetBool(cur["high_memory"]) ?? false;
+                foreach (var candidateId in candidateAllocIds)
+                {
+                    var foundEp = await Colab.ReconcileAsync(candidateId, gpu, highMem, ct).ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(foundEp) && !endpointsToRelease.Contains(foundEp, StringComparer.Ordinal))
+                        endpointsToRelease.Add(foundEp);
+                }
+                ep = endpointsToRelease.FirstOrDefault();
+                var allocAt = TryGetDouble(cur["allocation_at"]) ?? TryGetDouble(cur["at"]) ?? NowEpoch();
+                if (string.IsNullOrWhiteSpace(ep) && NowEpoch() - allocAt < 180)
                     return;
             }
-            var deadline = cur["stop_deadline"]?.GetValue<double>() ?? 0;
-            if (!string.IsNullOrWhiteSpace(ep) && cur["phase"]?.GetValue<string>() == "stopping" && NowEpoch() < deadline)
+            if (!string.IsNullOrWhiteSpace(ep) && curPhase == "stopping" && NowEpoch() < deadline)
             {
-                if (cur["drain_sent"]?.GetValue<bool>() != true && !string.IsNullOrWhiteSpace(cur["url"]?.GetValue<string>()))
+                if (TryGetBool(cur["drain_sent"]) != true && !string.IsNullOrWhiteSpace(TryGetString(cur["url"])))
                 {
                     try { await WorkerCallAsync(cur, "drain", new JsonObject(), 10, ct).ConfigureAwait(false); } catch { }
                     UpdateSession(sid, null, s => s["drain_sent"] = true);
@@ -909,19 +1066,19 @@ public sealed class LocalControllerService : IDisposable
                 if (assignment is not null)
                 {
                     var w = await Colab.RemoteJsonAsync(assignment, $"xicolab-{sid.Replace("-", "")}-status.json", ct).ConfigureAwait(false);
-                    if (w?["state"]?.GetValue<string>() != "drained") return;
-                    UpdateSession(sid, null, s => s["flush"] = w["flush"]?.DeepClone());
+                    if (TryGetString(w?["state"]) != "drained") return;
+                    UpdateSession(sid, null, s => s["flush"] = w?["flush"]?.DeepClone());
                 }
             }
-            if (!string.IsNullOrWhiteSpace(ep))
-                await Colab.ReleaseAsync(ep, ct).ConfigureAwait(false);
-            var reason = cur["reason"]?.GetValue<string>();
+            foreach (var targetEp in endpointsToRelease)
+                await Colab.ReleaseAsync(targetEp, ct).ConfigureAwait(false);
+            var reason = TryGetString(cur["reason"]);
             var finalPhase = reason is "startup_failed" or "worker_health_lost" ? "failed" : "stopped";
             UpdateSession(sid, finalPhase, s =>
             {
                 s["detail"] = "release_confirmed";
                 s["release_confirmed"] = true;
-                if (!string.IsNullOrWhiteSpace(s["url"]?.GetValue<string>()) && s["flush"] is null)
+                if (!string.IsNullOrWhiteSpace(TryGetString(s["url"])) && s["flush"] is null)
                     s["flush"] = "unconfirmed";
                 s["url"] = null;
                 s["password"] = null;
@@ -932,27 +1089,50 @@ public sealed class LocalControllerService : IDisposable
         }
         catch
         {
-            UpdateSession(sid, "release_pending", s => s["detail"] = "release_unconfirmed");
+            if (curPhase != "stopping" || NowEpoch() >= deadline)
+                UpdateSession(sid, "release_pending", s => s["detail"] = "release_unconfirmed");
         }
     }
 
     public JsonObject StopSession(string? sessionId, string reason = "requested")
     {
-        var target = GetSession(sessionId);
-        if (target is null) return PublicSessionJson(null);
-        var sid = target["id"]!.GetValue<string>();
-        Colab.StopKeepalive(sid);
-        var phase = target["phase"]?.GetValue<string>() ?? "idle";
-        if (ActivePhases.Contains(phase) && phase is not ("stopping" or "release_pending"))
+        string? sidToStop = null;
+        JsonObject result;
+        lock (_lock)
         {
-            UpdateSession(sid, "stopping", s =>
+            var sessions = LoadSessions();
+            JsonObject? target;
+            if (!string.IsNullOrWhiteSpace(sessionId))
             {
-                s["detail"] = "stop_requested";
-                s["reason"] = reason;
-                s["stop_deadline"] = NowEpoch() + (!string.IsNullOrWhiteSpace(s["url"]?.GetValue<string>()) ? 80 : 0);
-            });
+                target = sessions[sessionId] as JsonObject;
+            }
+            else
+            {
+                target = sessions.Select(kv => kv.Value as JsonObject)
+                    .Where(s => s is not null)
+                    .Cast<JsonObject>()
+                    .OrderByDescending(s => ActivePhases.Contains(TryGetString(s["phase"]) ?? "") ? 1 : 0)
+                    .ThenByDescending(s => TryGetDouble(s["at"]) ?? 0)
+                    .FirstOrDefault();
+            }
+            if (target is null) return PublicSessionJson(null);
+            var sid = TryGetString(target["id"]) ?? sessionId ?? "";
+            sidToStop = sid;
+            var phase = TryGetString(target["phase"]) ?? "idle";
+            if (ActivePhases.Contains(phase) && phase is not ("stopping" or "release_pending"))
+            {
+                target["phase"] = "stopping";
+                target["detail"] = "stop_requested";
+                target["reason"] = reason;
+                target["stop_deadline"] = NowEpoch() + (!string.IsNullOrWhiteSpace(TryGetString(target["url"])) ? 80 : 0);
+                target["updated_at"] = LocalStateStore.UtcStamp();
+                SaveSessions(sessions);
+            }
+            result = PublicSessionJson(target);
         }
-        return PublicSessionJson(GetSession(sid));
+        if (!string.IsNullOrWhiteSpace(sidToStop))
+            Colab.StopKeepalive(sidToStop);
+        return result;
     }
 
     public JsonObject DismissSession(string sessionId)
@@ -994,9 +1174,9 @@ public sealed class LocalControllerService : IDisposable
 
     public async Task<JsonObject> SubmitDownloadAsync(JsonObject req, string? sessionId, CancellationToken ct = default)
     {
-        var sid = sessionId ?? req["session_id"]?.GetValue<string>();
+        var sid = sessionId ?? ReadOptionalString(req, "session_id");
         var cur = RequireRunning(sid, preferCpu: string.IsNullOrWhiteSpace(sid));
-        var target = req["target"]?.GetValue<string>() ?? "";
+        var target = ReadOptionalString(req, "target") ?? "";
         if (!AllModelCategorySet.Contains(target))
             throw new LocalProblemException("validation_error", $"Unsupported model category: {target}", 422);
         var folders = cur["folders"] as JsonObject;
@@ -1022,7 +1202,7 @@ public sealed class LocalControllerService : IDisposable
     public async Task<JsonObject> ComfyRestartAsync(JsonObject req, string? sessionId, CancellationToken ct = default)
     {
         var cur = RequireRunningGpu(sessionId);
-        var timeout = Math.Clamp(req["timeout_seconds"]?.GetValue<int>() ?? 90, 15, 240);
+        var timeout = Math.Clamp(ReadOptionalInt(req, "timeout_seconds") ?? 90, 15, 240);
         var res = await WorkerCallAsync(cur, "restart_comfy", new JsonObject { ["timeout_seconds"] = timeout }, timeout + 20, ct).ConfigureAwait(false);
         res["session_id"] = cur["id"]!.GetValue<string>();
         Store.AppendEvent(cur["id"]?.GetValue<string>(), "comfy_restarted");
@@ -1043,7 +1223,7 @@ public sealed class LocalControllerService : IDisposable
         if (!PluginValidation.IsValidNodeName(nodeName))
             throw new LocalProblemException("validation_error", "Invalid custom node name.", 422);
         var cur = RequireRunningGpu(sessionId);
-        var restart = req["restart"]?.GetValue<bool>() ?? false;
+        var restart = ReadOptionalBool(req, "restart") ?? false;
         var payload = new JsonObject
         {
             ["node_name"] = nodeName,
@@ -1060,7 +1240,7 @@ public sealed class LocalControllerService : IDisposable
         if (!DevMode)
             throw new LocalProblemException("dev_mode_disabled", "Core ComfyUI source syncing is disabled. Enable dev_mode in Settings.", 403);
         var cur = RequireRunningGpu(sessionId);
-        var restart = req["restart"]?.GetValue<bool>() ?? false;
+        var restart = ReadOptionalBool(req, "restart") ?? false;
         var res = await WorkerCallAsync(cur, "sync_core", req, restart ? 120 : 30, ct).ConfigureAwait(false);
         res["session_id"] = cur["id"]!.GetValue<string>();
         return res;
@@ -1072,7 +1252,7 @@ public sealed class LocalControllerService : IDisposable
             throw new LocalProblemException("validation_error", "Provide 1 to 20 valid pip package specifications.", 422);
         foreach (var item in pkgs)
         {
-            var spec = item?.GetValue<string>();
+            var spec = ReadElementString(item, "packages entry");
             if (!PluginValidation.IsSafePipSpec(spec))
                 throw new LocalProblemException("validation_error", $"Unsupported or unsafe pip requirement: {spec}", 422);
         }
@@ -1086,13 +1266,13 @@ public sealed class LocalControllerService : IDisposable
     {
         var cur = RequireRunningGpu(sessionId);
         var url = cur["url"]!.GetValue<string>();
-        var path = req["path"]?.GetValue<string>()?.Trim() ?? "/";
+        var path = ReadOptionalString(req, "path")?.Trim() ?? "/";
         if (!path.StartsWith('/') || path.StartsWith("//", StringComparison.Ordinal) ||
             path.StartsWith("/_xicolab", StringComparison.Ordinal) || path.Contains("..", StringComparison.Ordinal) ||
             path.IndexOfAny(['\r', '\n', '\0', '\\']) >= 0 || path.Length > 1000)
             throw new LocalProblemException("validation_error", "Invalid ComfyUI proxy path.", 422);
 
-        var methodStr = (req["method"]?.GetValue<string>() ?? "GET").Trim().ToUpperInvariant();
+        var methodStr = (ReadOptionalString(req, "method") ?? "GET").Trim().ToUpperInvariant();
         if (!AllowedProxyMethods.Contains(methodStr))
             throw new LocalProblemException("validation_error", $"Unsupported HTTP method: {methodStr}", 422);
         var method = methodStr switch
@@ -1114,10 +1294,11 @@ public sealed class LocalControllerService : IDisposable
         try
         {
             using var resp = await _http.SendAsync(msg, HttpCompletionOption.ResponseHeadersRead, callCts.Token).ConfigureAwait(false);
-            var rawBytes = await ReadBoundedStreamAsync(resp.Content, MaxComfyProxyBytes, throwOnOverflow: false, callCts.Token).ConfigureAwait(false);
+            var (rawBytes, truncated) = await ReadBoundedStreamAsync(resp.Content, MaxComfyProxyBytes, throwOnOverflow: false, callCts.Token).ConfigureAwait(false);
             var text = Encoding.UTF8.GetString(rawBytes);
             var ctype = resp.Content.Headers.ContentType?.ToString() ?? "";
-            JsonNode? parsed = ctype.Contains("json", StringComparison.OrdinalIgnoreCase)
+            bool isJson = ctype.Contains("application/json", StringComparison.OrdinalIgnoreCase);
+            JsonNode? parsed = isJson && !truncated
                 ? TryParseJson(text) ?? JsonValue.Create(text.Length > 65536 ? text[..65536] : text)
                 : JsonValue.Create(text.Length > 65536 ? text[..65536] : text);
             return new JsonObject
@@ -1125,10 +1306,11 @@ public sealed class LocalControllerService : IDisposable
                 ["status"] = (int)resp.StatusCode,
                 ["content_type"] = ctype,
                 ["data"] = parsed,
+                ["truncated"] = truncated,
                 ["session_id"] = cur["id"]!.GetValue<string>(),
             };
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException)
         {
             if (ct.IsCancellationRequested) throw;
             throw new LocalProblemException("comfy_unreachable", "Could not reach ComfyUI on the running instance.", 502);
@@ -1204,11 +1386,11 @@ public sealed class LocalControllerService : IDisposable
 
     public async Task<JsonObject> PluginInstallAsync(JsonObject req, CancellationToken ct = default)
     {
-        var url = req["url"]?.GetValue<string>()?.Trim() ?? "";
-        var enabled = req["enabled"]?.GetValue<bool>() ?? true;
-        var autoFolders = req["auto_create_folders"]?.GetValue<bool>() ?? true;
-        var rootId = req["root_folder_id"]?.GetValue<string>();
-        var syncWf = req["sync_workflows"]?.GetValue<bool>() ?? true;
+        var url = ReadOptionalString(req, "url")?.Trim() ?? "";
+        var enabled = ReadOptionalBool(req, "enabled") ?? true;
+        var autoFolders = ReadOptionalBool(req, "auto_create_folders") ?? true;
+        var rootId = ReadOptionalString(req, "root_folder_id");
+        var syncWf = ReadOptionalBool(req, "sync_workflows") ?? true;
 
         var (manifest, provider, manifestUrl, rawBase) = await FetchPluginManifestAsync(url, ct).ConfigureAwait(false);
         var pid = manifest["id"]!.GetValue<string>();
@@ -1364,13 +1546,13 @@ public sealed class LocalControllerService : IDisposable
                 throw new LocalProblemException("plugin_missing", "Plugin was not found.", 404);
             plugins.Remove(pluginId);
             Store.PutNode("plugins.json", plugins);
-        }
 
-        var cfgParent = Path.GetFullPath(Path.Combine(Store.RootDir, "plugin-configs"));
-        var cfgDir = Path.GetFullPath(Path.Combine(cfgParent, pluginId));
-        if (cfgDir.StartsWith(cfgParent + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) && Directory.Exists(cfgDir))
-        {
-            try { Directory.Delete(cfgDir, recursive: true); } catch { /* best-effort cleanup */ }
+            var cfgParent = Path.GetFullPath(Path.Combine(Store.RootDir, "plugin-configs"));
+            var cfgDir = Path.GetFullPath(Path.Combine(cfgParent, pluginId));
+            if (cfgDir.StartsWith(cfgParent + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) && Directory.Exists(cfgDir))
+            {
+                try { Directory.Delete(cfgDir, recursive: true); } catch { /* best-effort cleanup */ }
+            }
         }
 
         bool wfDeleted = false;
@@ -1402,10 +1584,26 @@ public sealed class LocalControllerService : IDisposable
 
         var manifest = (JsonObject)rec["manifest"]!.DeepClone();
         var allModels = (manifest["models"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
-        var wanted = (req["model_ids"] as JsonArray)?.Select(n => n?.GetValue<string>()).Where(s => !string.IsNullOrEmpty(s)).ToHashSet();
+        HashSet<string>? wanted = null;
+        if (req.TryGetPropertyValue("model_ids", out var modelIdsNode) && modelIdsNode is not null)
+        {
+            if (modelIdsNode is not JsonArray modelIdsArr)
+                throw new LocalProblemException("validation_error", "Field 'model_ids' must be an array of strings.", 422);
+            wanted = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var n in modelIdsArr)
+            {
+                var idStr = ReadElementString(n, "model_ids entry");
+                if (!string.IsNullOrEmpty(idStr)) wanted.Add(idStr);
+            }
+        }
+        _ = ReadOptionalBool(req, "auto_create_folders");
+        _ = ReadOptionalString(req, "root_folder_id");
+        _ = ReadOptionalBool(req, "sync_workflows");
+        _ = ReadOptionalBool(req, "auto_launch_cpu");
+        _ = ReadOptionalBool(req, "auto_release_cpu");
         var selected = wanted is null
-            ? allModels.Where(m => m["required"]?.GetValue<bool>() != false).ToList()
-            : allModels.Where(m => wanted.Contains(m["id"]?.GetValue<string>())).ToList();
+            ? allModels.Where(m => TryGetBool(m["required"]) != false).ToList()
+            : allModels.Where(m => TryGetString(m["id"]) is { } mid && wanted.Contains(mid)).ToList();
 
         var jobId = Guid.NewGuid().ToString("N");
         var items = new JsonArray();
@@ -1606,6 +1804,11 @@ public sealed class LocalControllerService : IDisposable
                 {
                     var dl = await SubmitDownloadAsync(model, targetSid, ct).ConfigureAwait(false);
                     var tid = dl["id"]!.GetValue<string>();
+                    var initialFilename = TryGetString(dl["filename"]);
+                    if (!string.IsNullOrWhiteSpace(initialFilename))
+                    {
+                        MutatePluginJob(jobId, j => ((JsonObject)((JsonArray)j["items"]!)[idx]!)["filename"] = initialFilename);
+                    }
                     while (true)
                     {
                         ct.ThrowIfCancellationRequested();
@@ -1613,38 +1816,47 @@ public sealed class LocalControllerService : IDisposable
                         var tState = (sess?["tasks"] as JsonObject)?[tid] as JsonObject;
                         if (tState is not null)
                         {
-                            var bytes = tState["bytes"]?.GetValue<long>() ?? 0L;
+                            var bytes = TryGetLong(tState["bytes"]) ?? 0L;
                             var totalBytes = tState["total_bytes"]?.DeepClone();
-                            var st = tState["state"]?.GetValue<string>();
-                            var errMsg = tState["error"]?.GetValue<string>();
+                            var st = TryGetString(tState["state"]);
+                            var errMsg = TryGetString(tState["error"]);
+                            var resolvedFilename = TryGetString(tState["filename"]);
                             bool done = false;
                             MutatePluginJob(jobId, j =>
                             {
                                 var item = (JsonObject)((JsonArray)j["items"]!)[idx]!;
                                 item["bytes"] = bytes;
                                 item["total_bytes"] = totalBytes;
+                                if (!string.IsNullOrWhiteSpace(resolvedFilename))
+                                    item["filename"] = resolvedFilename;
                                 if (st == "succeeded")
                                 {
                                     item["state"] = "succeeded";
-                                    j["completed_models"] = (j["completed_models"]?.GetValue<int>() ?? 0) + 1;
+                                    j["completed_models"] = (TryGetInt(j["completed_models"]) ?? 0) + 1;
                                     done = true;
                                 }
                                 else if (st == "failed")
                                 {
                                     item["state"] = "failed";
-                                    item["error"] = errMsg;
-                                    j["failed_models"] = (j["failed_models"]?.GetValue<int>() ?? 0) + 1;
+                                    item["error"] = string.IsNullOrWhiteSpace(errMsg) ? "Model download failed." : errMsg;
+                                    j["failed_models"] = (TryGetInt(j["failed_models"]) ?? 0) + 1;
                                     done = true;
                                 }
                             });
                             if (done) break;
                         }
-                        if (sess?["phase"]?.GetValue<string>() != "running")
+                        if (TryGetString(sess?["phase"]) != "running")
                         {
+                            var sessErr = TryGetString(sess?["error"]);
+                            var stopMsg = !string.IsNullOrWhiteSpace(sessErr)
+                                ? $"Download session stopped unexpectedly: {sessErr}"
+                                : "Download session stopped unexpectedly before completing this model.";
                             MutatePluginJob(jobId, j =>
                             {
-                                ((JsonObject)((JsonArray)j["items"]!)[idx]!)["state"] = "failed";
-                                j["failed_models"] = (j["failed_models"]?.GetValue<int>() ?? 0) + 1;
+                                var item = (JsonObject)((JsonArray)j["items"]!)[idx]!;
+                                item["state"] = "failed";
+                                item["error"] = stopMsg;
+                                j["failed_models"] = (TryGetInt(j["failed_models"]) ?? 0) + 1;
                             });
                             break;
                         }
@@ -1658,15 +1870,23 @@ public sealed class LocalControllerService : IDisposable
                         var item = (JsonObject)((JsonArray)j["items"]!)[idx]!;
                         item["state"] = "failed";
                         item["error"] = ex.Message;
-                        j["failed_models"] = (j["failed_models"]?.GetValue<int>() ?? 0) + 1;
+                        j["failed_models"] = (TryGetInt(j["failed_models"]) ?? 0) + 1;
                     });
                 }
             }
             MutatePluginJob(jobId, j =>
             {
-                var failed = j["failed_models"]?.GetValue<int>() ?? 0;
+                var failed = TryGetInt(j["failed_models"]) ?? 0;
                 j["state"] = failed > 0 ? "failed" : "succeeded";
                 j["detail"] = failed > 0 ? "some_models_failed" : "completed";
+                if (failed > 0 && string.IsNullOrWhiteSpace(TryGetString(j["error"])))
+                {
+                    var firstErr = (j["items"] as JsonArray)?
+                        .OfType<JsonObject>()
+                        .Select(it => TryGetString(it["error"]))
+                        .FirstOrDefault(e => !string.IsNullOrWhiteSpace(e));
+                    j["error"] = firstErr ?? $"{failed} model download(s) failed.";
+                }
             });
         }
         catch (OperationCanceledException)
@@ -1794,7 +2014,7 @@ public sealed class LocalControllerService : IDisposable
         {
             throw;
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException)
         {
             if (ct.IsCancellationRequested) throw;
             throw new LocalProblemException("worker_unavailable", "Worker did not acknowledge operation.", 502);
@@ -1820,16 +2040,18 @@ public sealed class LocalControllerService : IDisposable
     private JsonObject PublicSessionJson(JsonObject? data)
     {
         data ??= GetSession(null) ?? new JsonObject();
-        var gpu = data["gpu"]?.GetValue<string>();
+        var gpu = TryGetString(data["gpu"]);
         var isCpu = string.Equals(gpu, "CPU", StringComparison.OrdinalIgnoreCase);
-        var isRunning = data["phase"]?.GetValue<string>() == "running";
-        var url = data["url"]?.GetValue<string>();
+        var isRunning = TryGetString(data["phase"]) == "running";
+        var url = TryGetString(data["url"]);
+        var wbVerified = TryGetBool(data["workbench_verified"]) ?? true;
+        var wbAvailable = isRunning && !isCpu && !string.IsNullOrWhiteSpace(url) && wbVerified;
         var res = new JsonObject
         {
-            ["phase"] = data["phase"]?.GetValue<string>() ?? "idle",
-            ["mode"] = data["mode"]?.GetValue<string>() ?? (isCpu ? "download_only" : "comfyui"),
-            ["workbench_available"] = isRunning && !isCpu && !string.IsNullOrWhiteSpace(url),
-            ["workbench_url"] = isRunning && !isCpu ? url : null,
+            ["phase"] = TryGetString(data["phase"]) ?? "idle",
+            ["mode"] = TryGetString(data["mode"]) ?? (isCpu ? "download_only" : "comfyui"),
+            ["workbench_available"] = wbAvailable,
+            ["workbench_url"] = wbAvailable ? url : null,
         };
         foreach (var k in new[] { "id", "detail", "gpu", "gpu_name", "progress", "retry_attempt", "busy", "queue_running", "queue_pending", "idle_seconds", "idle_minutes", "max_runtime_minutes", "health", "error", "reason", "flush", "release_confirmed", "created_at", "updated_at", "mounts", "tasks", "events" })
             if (data[k] is not null) res[k] = data[k]!.DeepClone();
@@ -1848,8 +2070,8 @@ public sealed class LocalControllerService : IDisposable
 
     private static JsonObject NormalizeDownloadPayload(JsonObject req)
     {
-        var src = req["source"]?.GetValue<string>()?.Trim() ?? "auto";
-        var raw = req["url"]?.GetValue<string>()?.Trim() ?? "";
+        var src = ReadOptionalString(req, "source", "invalid_source")?.Trim() ?? "auto";
+        var raw = ReadOptionalString(req, "url", "invalid_source")?.Trim() ?? "";
 
         if (raw.Length > 0 && raw.All(char.IsDigit) && src is "auto" or "civitai")
         {
@@ -1909,7 +2131,7 @@ public sealed class LocalControllerService : IDisposable
         {
             if (req["version_id"] is not null || req["model_id"] is not null)
                 req["source"] = "civitai";
-            else if (!string.IsNullOrWhiteSpace(req["repo_id"]?.GetValue<string>()) && !string.IsNullOrWhiteSpace(req["repo_file"]?.GetValue<string>()))
+            else if (!string.IsNullOrWhiteSpace(ReadOptionalString(req, "repo_id", "invalid_source")) && !string.IsNullOrWhiteSpace(ReadOptionalString(req, "repo_file", "invalid_source")))
                 req["source"] = "huggingface";
             else
                 throw new LocalProblemException("invalid_source", "Paste a Civitai, Hugging Face, or HTTPS model download link.", 422);
@@ -1930,19 +2152,9 @@ public sealed class LocalControllerService : IDisposable
             using var callCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             callCts.CancelAfter(TimeSpan.FromSeconds(60));
 
-            HttpResponseMessage resp;
             try
             {
-                resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, callCts.Token).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
-            {
-                if (ct.IsCancellationRequested) throw;
-                throw new LocalProblemException("plugin_fetch_failed", "Could not connect to the remote plugin host.", 502);
-            }
-
-            using (resp)
-            {
+                using var resp = await _pluginHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, callCts.Token).ConfigureAwait(false);
                 int status = (int)resp.StatusCode;
                 if (status is 301 or 302 or 303 or 307 or 308)
                 {
@@ -1959,35 +2171,48 @@ public sealed class LocalControllerService : IDisposable
                 if (resp.Content.Headers.ContentLength is long contentLen && contentLen > maxBytes)
                     throw new LocalProblemException("plugin_file_too_large", "Referenced plugin file exceeds the size limit.", 422);
 
-                return await ReadBoundedStreamAsync(resp.Content, maxBytes, throwOnOverflow: true, callCts.Token).ConfigureAwait(false);
+                var (bytes, _) = await ReadBoundedStreamAsync(resp.Content, maxBytes, throwOnOverflow: true, callCts.Token).ConfigureAwait(false);
+                return bytes;
+            }
+            catch (LocalProblemException)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException)
+            {
+                if (FindNestedProblem(ex) is { } nestedProblem) throw nestedProblem;
+                if (ct.IsCancellationRequested) throw;
+                throw new LocalProblemException("plugin_fetch_failed", "Could not connect to the remote plugin host.", 502);
             }
         }
         throw new LocalProblemException("plugin_fetch_failed", "Too many redirects while fetching plugin resource.", 502);
     }
 
-    private static async Task<byte[]> ReadBoundedStreamAsync(HttpContent content, int maxBytes, bool throwOnOverflow, CancellationToken ct)
+    private static async Task<(byte[] Bytes, bool Truncated)> ReadBoundedStreamAsync(HttpContent content, int maxBytes, bool throwOnOverflow, CancellationToken ct)
     {
         using var stream = await content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         using var ms = new MemoryStream();
         var buf = new byte[16384];
         int total = 0;
+        bool truncated = false;
         while (true)
         {
-            int toRead = throwOnOverflow ? buf.Length : Math.Min(buf.Length, maxBytes - total);
-            if (toRead <= 0) break;
+            int toRead = throwOnOverflow ? buf.Length : Math.Min(buf.Length, maxBytes - total + 1);
             int n = await stream.ReadAsync(buf.AsMemory(0, toRead), ct).ConfigureAwait(false);
             if (n == 0) break;
-            total += n;
-            if (total > maxBytes)
+            if (total + n > maxBytes)
             {
                 if (throwOnOverflow)
                     throw new LocalProblemException("plugin_file_too_large", "Referenced plugin file exceeds the size limit.", 422);
-                ms.Write(buf, 0, n - (total - maxBytes));
+                int keep = maxBytes - total;
+                if (keep > 0) ms.Write(buf, 0, keep);
+                truncated = true;
                 break;
             }
             ms.Write(buf, 0, n);
+            total += n;
         }
-        return ms.ToArray();
+        return (ms.ToArray(), truncated);
     }
 
     private async Task<(JsonObject Manifest, string Provider, string ManifestUrl, string RawBase)> FetchPluginManifestAsync(string rawUrl, CancellationToken ct)
@@ -2041,120 +2266,126 @@ public sealed class LocalControllerService : IDisposable
 
     private static void ValidatePluginManifest(JsonObject m)
     {
+        const string ErrCode = "plugin_invalid_manifest";
         if (m["schema_version"] is not JsonValue sv || !sv.TryGetValue<int>(out var schemaVer) || schemaVer != 1)
-            throw new LocalProblemException("plugin_invalid_manifest", "Manifest schema_version must be 1.", 422);
+            throw new LocalProblemException(ErrCode, "Manifest schema_version must be 1.", 422);
 
-        var pid = m["id"]?.GetValue<string>()?.Trim();
+        var pid = ReadOptionalString(m, "id", ErrCode)?.Trim();
         if (!PluginValidation.IsValidPluginId(pid))
-            throw new LocalProblemException("plugin_invalid_manifest", "Invalid plugin id (must match ^[a-z0-9][a-z0-9_-]{1,47}$).", 422);
+            throw new LocalProblemException(ErrCode, "Invalid plugin id (must match ^[a-z0-9][a-z0-9_-]{1,47}$).", 422);
         m["id"] = pid;
 
-        var name = m["name"]?.GetValue<string>()?.Trim();
+        var name = ReadOptionalString(m, "name", ErrCode)?.Trim();
         if (string.IsNullOrEmpty(name) || name.Length > 100)
-            throw new LocalProblemException("plugin_invalid_manifest", "Manifest name must be 1..100 characters.", 422);
+            throw new LocalProblemException(ErrCode, "Manifest name must be 1..100 characters.", 422);
 
-        var version = m["version"]?.GetValue<string>()?.Trim();
+        var version = ReadOptionalString(m, "version", ErrCode)?.Trim();
         if (string.IsNullOrEmpty(version) || version.Length > 40)
-            throw new LocalProblemException("plugin_invalid_manifest", "Manifest version must be 1..40 characters.", 422);
+            throw new LocalProblemException(ErrCode, "Manifest version must be 1..40 characters.", 422);
+
+        _ = ReadOptionalString(m, "description", ErrCode);
+        _ = ReadOptionalString(m, "author", ErrCode);
 
         if (m["homepage"] is not null)
         {
-            var hp = m["homepage"]?.GetValue<string>()?.Trim();
+            var hp = ReadOptionalString(m, "homepage", ErrCode)?.Trim();
             if (!string.IsNullOrEmpty(hp) && !PluginValidation.IsPublicHttpsUrl(hp, out _))
-                throw new LocalProblemException("plugin_invalid_manifest", "Manifest homepage must be a public HTTPS URL.", 422);
+                throw new LocalProblemException(ErrCode, "Manifest homepage must be a public HTTPS URL.", 422);
         }
 
         if (m["runtime"] is not null)
         {
             if (m["runtime"] is not JsonObject rt)
-                throw new LocalProblemException("plugin_invalid_manifest", "Manifest runtime must be an object.", 422);
+                throw new LocalProblemException(ErrCode, "Manifest runtime must be an object.", 422);
             if (rt["recommended_gpu"] is not null)
             {
-                var recGpu = rt["recommended_gpu"]?.GetValue<string>()?.Trim();
+                var recGpu = ReadOptionalString(rt, "recommended_gpu", ErrCode)?.Trim();
                 if (!string.IsNullOrEmpty(recGpu) && !RecommendedGpuSet.Contains(recGpu))
-                    throw new LocalProblemException("plugin_invalid_manifest", $"Invalid recommended_gpu: {recGpu}", 422);
+                    throw new LocalProblemException(ErrCode, $"Invalid recommended_gpu: {recGpu}", 422);
             }
+            _ = ReadOptionalBool(rt, "high_memory", ErrCode);
+            _ = ReadOptionalInt(rt, "min_vram_gb", ErrCode);
             if (rt["comfy_commit"] is not null)
             {
-                var cc = rt["comfy_commit"]?.GetValue<string>()?.Trim();
+                var cc = ReadOptionalString(rt, "comfy_commit", ErrCode)?.Trim();
                 if (!string.IsNullOrEmpty(cc) && !PluginValidation.IsValidCommit(cc))
-                    throw new LocalProblemException("plugin_invalid_manifest", "runtime.comfy_commit must be a 40-char lowercase hex SHA.", 422);
+                    throw new LocalProblemException(ErrCode, "runtime.comfy_commit must be a 40-char lowercase hex SHA.", 422);
             }
             if (rt["extra_pip"] is not null)
             {
                 if (rt["extra_pip"] is not JsonArray ep || ep.Count > 30)
-                    throw new LocalProblemException("plugin_invalid_manifest", "runtime.extra_pip must be an array of at most 30 specs.", 422);
+                    throw new LocalProblemException(ErrCode, "runtime.extra_pip must be an array of at most 30 specs.", 422);
                 foreach (var item in ep)
                 {
-                    var spec = item?.GetValue<string>();
+                    var spec = ReadElementString(item, "runtime.extra_pip entry", ErrCode);
                     if (!PluginValidation.IsSafePipSpec(spec))
-                        throw new LocalProblemException("plugin_invalid_manifest", $"Unsupported or unsafe pip requirement: {spec}", 422);
+                        throw new LocalProblemException(ErrCode, $"Unsupported or unsafe pip requirement: {spec}", 422);
                 }
             }
             if (rt["required_nodes"] is not null)
             {
                 if (rt["required_nodes"] is not JsonArray rn || rn.Count > 120)
-                    throw new LocalProblemException("plugin_invalid_manifest", "runtime.required_nodes exceeds limit.", 422);
+                    throw new LocalProblemException(ErrCode, "runtime.required_nodes exceeds limit.", 422);
                 foreach (var item in rn)
                 {
-                    var s = item?.GetValue<string>()?.Trim();
+                    var s = ReadElementString(item, "runtime.required_nodes entry", ErrCode)?.Trim();
                     if (string.IsNullOrEmpty(s) || s.Length > 120)
-                        throw new LocalProblemException("plugin_invalid_manifest", "Invalid runtime.required_nodes entry.", 422);
+                        throw new LocalProblemException(ErrCode, "Invalid runtime.required_nodes entry.", 422);
                 }
             }
             if (rt["comfy_settings"] is not null)
             {
                 if (rt["comfy_settings"] is not JsonObject cs)
-                    throw new LocalProblemException("plugin_invalid_manifest", "runtime.comfy_settings must be an object.", 422);
+                    throw new LocalProblemException(ErrCode, "runtime.comfy_settings must be an object.", 422);
                 if (Encoding.UTF8.GetByteCount(cs.ToJsonString()) > PluginValidation.MaxPluginSettingsBytes)
-                    throw new LocalProblemException("plugin_invalid_manifest", "runtime.comfy_settings exceeds 64 KB size limit.", 422);
+                    throw new LocalProblemException(ErrCode, "runtime.comfy_settings exceeds 64 KB size limit.", 422);
             }
         }
 
         if (m["workflows"] is not null)
         {
             if (m["workflows"] is not JsonArray wfs || wfs.Count > 40)
-                throw new LocalProblemException("plugin_invalid_manifest", "Manifest workflows must be an array of at most 40 entries.", 422);
+                throw new LocalProblemException(ErrCode, "Manifest workflows must be an array of at most 40 entries.", 422);
             var seenWfNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var wfNode in wfs)
             {
                 if (wfNode is not JsonObject wf)
-                    throw new LocalProblemException("plugin_invalid_manifest", "Workflow entry must be an object.", 422);
-                if (!PluginValidation.IsSafeRelativePath(wf["path"]?.GetValue<string>(), out var safePath, PluginValidation.AllowedWorkflowExts, 300))
-                    throw new LocalProblemException("plugin_invalid_manifest", "Workflow path must be a safe relative .json path.", 422);
-                var fname = wf["filename"]?.GetValue<string>()?.Trim();
+                    throw new LocalProblemException(ErrCode, "Workflow entry must be an object.", 422);
+                if (!PluginValidation.IsSafeRelativePath(ReadOptionalString(wf, "path", ErrCode), out var safePath, PluginValidation.AllowedWorkflowExts, 300))
+                    throw new LocalProblemException(ErrCode, "Workflow path must be a safe relative .json path.", 422);
+                var fname = ReadOptionalString(wf, "filename", ErrCode)?.Trim();
                 if (!string.IsNullOrEmpty(fname))
                 {
                     if (!fname.EndsWith(".json", StringComparison.OrdinalIgnoreCase) || !PluginValidation.IsValidFilename(fname))
-                        throw new LocalProblemException("plugin_invalid_manifest", "Workflow filename must be a safe .json name.", 422);
+                        throw new LocalProblemException(ErrCode, "Workflow filename must be a safe .json name.", 422);
                 }
                 else
                 {
                     fname = safePath.Split('/').Last();
                     if (!PluginValidation.IsValidFilename(fname))
-                        throw new LocalProblemException("plugin_invalid_manifest", "Workflow basename is not a safe filename.", 422);
+                        throw new LocalProblemException(ErrCode, "Workflow basename is not a safe filename.", 422);
                 }
                 if (!seenWfNames.Add(fname))
-                    throw new LocalProblemException("plugin_invalid_manifest", "Duplicate workflow filename in plugin manifest.", 422);
+                    throw new LocalProblemException(ErrCode, "Duplicate workflow filename in plugin manifest.", 422);
             }
         }
 
         if (m["sample_inputs"] is not null)
         {
             if (m["sample_inputs"] is not JsonArray samples || samples.Count > 20)
-                throw new LocalProblemException("plugin_invalid_manifest", "Manifest sample_inputs must be an array of at most 20 entries.", 422);
+                throw new LocalProblemException(ErrCode, "Manifest sample_inputs must be an array of at most 20 entries.", 422);
             foreach (var sampleNode in samples)
             {
                 if (sampleNode is not JsonObject sample)
-                    throw new LocalProblemException("plugin_invalid_manifest", "Sample input entry must be an object.", 422);
-                if (!PluginValidation.IsSafeRelativePath(sample["path"]?.GetValue<string>(), out _, PluginValidation.AllowedInputExts, 300))
-                    throw new LocalProblemException("plugin_invalid_manifest", "Sample input path is invalid or uses a disallowed extension.", 422);
-                var fname = sample["filename"]?.GetValue<string>()?.Trim();
+                    throw new LocalProblemException(ErrCode, "Sample input entry must be an object.", 422);
+                if (!PluginValidation.IsSafeRelativePath(ReadOptionalString(sample, "path", ErrCode), out _, PluginValidation.AllowedInputExts, 300))
+                    throw new LocalProblemException(ErrCode, "Sample input path is invalid or uses a disallowed extension.", 422);
+                var fname = ReadOptionalString(sample, "filename", ErrCode)?.Trim();
                 if (!string.IsNullOrEmpty(fname))
                 {
                     bool extOk = PluginValidation.AllowedInputExts.Any(ext => fname.EndsWith(ext, StringComparison.OrdinalIgnoreCase));
                     if (!extOk || !PluginValidation.IsValidFilename(fname))
-                        throw new LocalProblemException("plugin_invalid_manifest", "Sample input filename is not allowed.", 422);
+                        throw new LocalProblemException(ErrCode, "Sample input filename is not allowed.", 422);
                 }
             }
         }
@@ -2162,75 +2393,76 @@ public sealed class LocalControllerService : IDisposable
         if (m["custom_nodes"] is not null)
         {
             if (m["custom_nodes"] is not JsonArray nodes || nodes.Count > 40)
-                throw new LocalProblemException("plugin_invalid_manifest", "Manifest custom_nodes must be an array of at most 40 entries.", 422);
+                throw new LocalProblemException(ErrCode, "Manifest custom_nodes must be an array of at most 40 entries.", 422);
             var seenNodeNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var nodeItem in nodes)
             {
                 if (nodeItem is not JsonObject n)
-                    throw new LocalProblemException("plugin_invalid_manifest", "Custom node entry must be an object.", 422);
-                var nodeName = n["name"]?.GetValue<string>()?.Trim();
+                    throw new LocalProblemException(ErrCode, "Custom node entry must be an object.", 422);
+                var nodeName = ReadOptionalString(n, "name", ErrCode)?.Trim();
                 if (!PluginValidation.IsValidNodeName(nodeName))
-                    throw new LocalProblemException("plugin_invalid_manifest", $"Invalid custom node name: {nodeName}", 422);
+                    throw new LocalProblemException(ErrCode, $"Invalid custom node name: {nodeName}", 422);
                 if (!seenNodeNames.Add(nodeName!))
-                    throw new LocalProblemException("plugin_invalid_manifest", $"Duplicate custom node name: {nodeName}", 422);
-                var repo = n["repo"]?.GetValue<string>()?.Trim();
+                    throw new LocalProblemException(ErrCode, $"Duplicate custom node name: {nodeName}", 422);
+                var repo = ReadOptionalString(n, "repo", ErrCode)?.Trim();
                 if (!PluginValidation.IsPublicHttpsUrl(repo, out var repoUri, rejectQuery: true) || repoUri is null || repoUri.AbsolutePath.Length <= 1)
-                    throw new LocalProblemException("plugin_invalid_manifest", $"Custom node '{nodeName}' repo must be a clean public HTTPS repository URL.", 422);
+                    throw new LocalProblemException(ErrCode, $"Custom node '{nodeName}' repo must be a clean public HTTPS repository URL.", 422);
                 if (n["commit"] is not null)
                 {
-                    var commit = n["commit"]?.GetValue<string>()?.Trim();
+                    var commit = ReadOptionalString(n, "commit", ErrCode)?.Trim();
                     if (!string.IsNullOrEmpty(commit) && !PluginValidation.IsValidCommit(commit))
-                        throw new LocalProblemException("plugin_invalid_manifest", $"Custom node '{nodeName}' commit must be a 40-char lowercase hex SHA.", 422);
+                        throw new LocalProblemException(ErrCode, $"Custom node '{nodeName}' commit must be a 40-char lowercase hex SHA.", 422);
                 }
                 if (n["ref"] is not null)
                 {
-                    var gitRef = n["ref"]?.GetValue<string>()?.Trim();
+                    var gitRef = ReadOptionalString(n, "ref", ErrCode)?.Trim();
                     if (!string.IsNullOrEmpty(gitRef) && !PluginValidation.IsValidGitRef(gitRef))
-                        throw new LocalProblemException("plugin_invalid_manifest", $"Custom node '{nodeName}' has an invalid Git ref.", 422);
+                        throw new LocalProblemException(ErrCode, $"Custom node '{nodeName}' has an invalid Git ref.", 422);
                 }
+                _ = ReadOptionalBool(n, "install_requirements", ErrCode);
                 if (n["requirements_file"] is not null)
                 {
-                    var reqFile = n["requirements_file"]?.GetValue<string>();
+                    var reqFile = ReadOptionalString(n, "requirements_file", ErrCode);
                     if (!PluginValidation.IsSafeRelativePath(reqFile, out _, PluginValidation.AllowedRequirementsExts, 160))
-                        throw new LocalProblemException("plugin_invalid_manifest", $"Custom node '{nodeName}' requirements_file must be a safe relative .txt path.", 422);
+                        throw new LocalProblemException(ErrCode, $"Custom node '{nodeName}' requirements_file must be a safe relative .txt path.", 422);
                 }
                 if (n["pip"] is not null)
                 {
                     if (n["pip"] is not JsonArray nodePip || nodePip.Count > 30)
-                        throw new LocalProblemException("plugin_invalid_manifest", $"Custom node '{nodeName}' pip list exceeds limit.", 422);
+                        throw new LocalProblemException(ErrCode, $"Custom node '{nodeName}' pip list exceeds limit.", 422);
                     foreach (var p in nodePip)
                     {
-                        var spec = p?.GetValue<string>();
+                        var spec = ReadElementString(p, $"custom_nodes '{nodeName}' pip entry", ErrCode);
                         if (!PluginValidation.IsSafePipSpec(spec))
-                            throw new LocalProblemException("plugin_invalid_manifest", $"Unsupported or unsafe pip requirement in '{nodeName}': {spec}", 422);
+                            throw new LocalProblemException(ErrCode, $"Unsupported or unsafe pip requirement in '{nodeName}': {spec}", 422);
                     }
                 }
                 if (n["config_files"] is not null)
                 {
                     if (n["config_files"] is not JsonArray cfs || cfs.Count > 20)
-                        throw new LocalProblemException("plugin_invalid_manifest", $"Custom node '{nodeName}' config_files exceeds limit.", 422);
+                        throw new LocalProblemException(ErrCode, $"Custom node '{nodeName}' config_files exceeds limit.", 422);
                     foreach (var cfItem in cfs)
                     {
                         if (cfItem is not JsonObject cf)
-                            throw new LocalProblemException("plugin_invalid_manifest", "config_files entry must be an object.", 422);
-                        if (!PluginValidation.IsSafeRelativePath(cf["source"]?.GetValue<string>(), out _, PluginValidation.AllowedConfigExts, 300) ||
-                            !PluginValidation.IsSafeRelativePath(cf["target"]?.GetValue<string>(), out _, PluginValidation.AllowedConfigExts, 200))
-                            throw new LocalProblemException("plugin_invalid_manifest", $"Custom node '{nodeName}' has an invalid or disallowed config_files path/extension.", 422);
+                            throw new LocalProblemException(ErrCode, "config_files entry must be an object.", 422);
+                        if (!PluginValidation.IsSafeRelativePath(ReadOptionalString(cf, "source", ErrCode), out _, PluginValidation.AllowedConfigExts, 300) ||
+                            !PluginValidation.IsSafeRelativePath(ReadOptionalString(cf, "target", ErrCode), out _, PluginValidation.AllowedConfigExts, 200))
+                            throw new LocalProblemException(ErrCode, $"Custom node '{nodeName}' has an invalid or disallowed config_files path/extension.", 422);
                     }
                 }
                 if (n["inline_config"] is not null)
                 {
                     if (n["inline_config"] is not JsonObject ic || ic.Count > 10)
-                        throw new LocalProblemException("plugin_invalid_manifest", $"Custom node '{nodeName}' inline_config exceeds limit.", 422);
+                        throw new LocalProblemException(ErrCode, $"Custom node '{nodeName}' inline_config exceeds limit.", 422);
                     foreach (var kv in ic)
                     {
                         if (!PluginValidation.IsSafeRelativePath(kv.Key, out _, PluginValidation.AllowedConfigExts, 200))
-                            throw new LocalProblemException("plugin_invalid_manifest", $"Custom node '{nodeName}' inline_config target '{kv.Key}' is invalid.", 422);
+                            throw new LocalProblemException(ErrCode, $"Custom node '{nodeName}' inline_config target '{kv.Key}' is invalid.", 422);
                         var encoded = kv.Value is JsonValue jv && jv.TryGetValue<string>(out var str)
                             ? str
                             : (kv.Value?.ToJsonString() ?? "");
                         if (Encoding.UTF8.GetByteCount(encoded) > PluginValidation.MaxConfigBytes)
-                            throw new LocalProblemException("plugin_invalid_manifest", $"Custom node '{nodeName}' inline_config '{kv.Key}' exceeds 256 KB limit.", 422);
+                            throw new LocalProblemException(ErrCode, $"Custom node '{nodeName}' inline_config '{kv.Key}' exceeds 256 KB limit.", 422);
                     }
                 }
             }
@@ -2239,29 +2471,36 @@ public sealed class LocalControllerService : IDisposable
         if (m["models"] is not null)
         {
             if (m["models"] is not JsonArray models || models.Count > 60)
-                throw new LocalProblemException("plugin_invalid_manifest", "Manifest models must be an array of at most 60 entries.", 422);
+                throw new LocalProblemException(ErrCode, "Manifest models must be an array of at most 60 entries.", 422);
             var seenModelIds = new HashSet<string>(StringComparer.Ordinal);
             foreach (var modelItem in models)
             {
                 if (modelItem is not JsonObject mod)
-                    throw new LocalProblemException("plugin_invalid_manifest", "Model entry must be an object.", 422);
-                var mid = mod["id"]?.GetValue<string>()?.Trim();
+                    throw new LocalProblemException(ErrCode, "Model entry must be an object.", 422);
+                var mid = ReadOptionalString(mod, "id", ErrCode)?.Trim();
                 if (!PluginValidation.IsValidModelId(mid))
-                    throw new LocalProblemException("plugin_invalid_manifest", $"Invalid model id: {mid}", 422);
+                    throw new LocalProblemException(ErrCode, $"Invalid model id: {mid}", 422);
                 if (!seenModelIds.Add(mid!))
-                    throw new LocalProblemException("plugin_invalid_manifest", $"Duplicate model id: {mid}", 422);
-                var target = mod["target"]?.GetValue<string>()?.Trim();
+                    throw new LocalProblemException(ErrCode, $"Duplicate model id: {mid}", 422);
+                var target = ReadOptionalString(mod, "target", ErrCode)?.Trim();
                 if (string.IsNullOrEmpty(target) || !AllModelCategorySet.Contains(target))
-                    throw new LocalProblemException("plugin_invalid_manifest", $"Unknown ComfyUI model category: {target}", 422);
+                    throw new LocalProblemException(ErrCode, $"Unknown ComfyUI model category: {target}", 422);
+                _ = ReadOptionalString(mod, "name", ErrCode);
+                _ = ReadOptionalString(mod, "source", ErrCode);
+                _ = ReadOptionalString(mod, "file_format", ErrCode);
+                _ = ReadOptionalString(mod, "repo_id", ErrCode);
+                _ = ReadOptionalString(mod, "repo_file", ErrCode);
+                _ = ReadOptionalBool(mod, "required", ErrCode);
+                _ = ReadOptionalBool(mod, "preload", ErrCode);
                 if (mod["filename"] is not null)
                 {
-                    var fname = mod["filename"]?.GetValue<string>()?.Trim();
+                    var fname = ReadOptionalString(mod, "filename", ErrCode)?.Trim();
                     if (!string.IsNullOrEmpty(fname) && !PluginValidation.IsValidFilename(fname))
-                        throw new LocalProblemException("plugin_invalid_manifest", $"Invalid model filename in '{mid}'.", 422);
+                        throw new LocalProblemException(ErrCode, $"Invalid model filename in '{mid}'.", 422);
                 }
-                var url = mod["url"]?.GetValue<string>()?.Trim();
+                var url = ReadOptionalString(mod, "url", ErrCode)?.Trim();
                 if (!string.IsNullOrEmpty(url) && !url.All(char.IsDigit) && !PluginValidation.IsPublicHttpsUrl(url, out _))
-                    throw new LocalProblemException("plugin_invalid_manifest", $"Model '{mid}' URL must be a public HTTPS URL.", 422);
+                    throw new LocalProblemException(ErrCode, $"Model '{mid}' URL must be a public HTTPS URL.", 422);
             }
         }
     }
@@ -2419,36 +2658,39 @@ public sealed class LocalControllerService : IDisposable
                 }
             }
 
-            // Swap staged configs into cfgDir only after all downloads succeed.
-            if (!hasFiles)
+            // Swap staged configs into cfgDir atomically under _lock only after all downloads succeed.
+            lock (_lock)
             {
-                Directory.Delete(stageDir, recursive: true);
-                if (Directory.Exists(cfgDir)) Directory.Delete(cfgDir, recursive: true);
-                return;
-            }
+                if (!hasFiles)
+                {
+                    Directory.Delete(stageDir, recursive: true);
+                    if (Directory.Exists(cfgDir)) Directory.Delete(cfgDir, recursive: true);
+                    return;
+                }
 
-            var backupDir = Path.Combine(pluginsCfgRoot, $".{pluginId}.bak-{Guid.NewGuid():N}");
-            bool movedOld = false;
-            try
-            {
-                if (Directory.Exists(cfgDir))
+                var backupDir = Path.Combine(pluginsCfgRoot, $".{pluginId}.bak-{Guid.NewGuid():N}");
+                bool movedOld = false;
+                try
                 {
-                    Directory.Move(cfgDir, backupDir);
-                    movedOld = true;
+                    if (Directory.Exists(cfgDir))
+                    {
+                        Directory.Move(cfgDir, backupDir);
+                        movedOld = true;
+                    }
+                    Directory.Move(stageDir, cfgDir);
+                    if (movedOld && Directory.Exists(backupDir))
+                    {
+                        try { Directory.Delete(backupDir, recursive: true); } catch { /* ignore */ }
+                    }
                 }
-                Directory.Move(stageDir, cfgDir);
-                if (movedOld && Directory.Exists(backupDir))
+                catch
                 {
-                    try { Directory.Delete(backupDir, recursive: true); } catch { /* ignore */ }
+                    if (movedOld && !Directory.Exists(cfgDir) && Directory.Exists(backupDir))
+                    {
+                        try { Directory.Move(backupDir, cfgDir); } catch { /* ignore */ }
+                    }
+                    throw;
                 }
-            }
-            catch
-            {
-                if (movedOld && !Directory.Exists(cfgDir) && Directory.Exists(backupDir))
-                {
-                    try { Directory.Move(backupDir, cfgDir); } catch { /* ignore */ }
-                }
-                throw;
             }
         }
         catch
@@ -2489,11 +2731,16 @@ public sealed class LocalControllerService : IDisposable
             RequireInactive();
             var latestMappings = GetMappings();
             var latestFolders = latestMappings["folders"] as JsonObject ?? new JsonObject();
+            var created = new List<string>();
             foreach (var (cat, rel) in toAdd)
+            {
+                if (latestFolders.ContainsKey(cat)) continue;
                 latestFolders[cat] = new JsonObject { ["folder_id"] = rootId, ["relative"] = rel };
+                created.Add(cat);
+            }
             latestMappings["folders"] = latestFolders;
             Store.PutNode("mappings.json", latestMappings);
-            return (latestMappings, missing);
+            return (latestMappings, created);
         }
     }
 
@@ -2601,186 +2848,189 @@ public sealed class LocalControllerService : IDisposable
 
     private JsonObject CompilePluginPlan(JsonObject mappings)
     {
-        var plugins = Store.GetObject("plugins.json").Select(kv => kv.Value as JsonObject)
-            .Where(o => o is not null && o["enabled"]?.GetValue<bool>() == true).Cast<JsonObject>().ToList();
-        var conflicts = DetectPluginConflicts(plugins);
-        if (conflicts.Count > 0)
-            throw new LocalProblemException("plugin_conflict", "Resolve enabled plugin conflicts before launching.", 409);
-
-        var customNodesMap = new Dictionary<string, JsonObject>(StringComparer.OrdinalIgnoreCase);
-        var customNodesOrder = new List<string>();
-        var extraPip = new JsonArray();
-        var seenExtraPip = new HashSet<string>(StringComparer.Ordinal);
-        var reqNodes = new JsonArray();
-        var seenReqNodes = new HashSet<string>(StringComparer.Ordinal);
-        if (mappings["required_nodes"] is JsonArray baseReqNodes)
+        lock (_lock)
         {
-            foreach (var item in baseReqNodes)
-            {
-                var s = item?.GetValue<string>()?.Trim();
-                if (!string.IsNullOrEmpty(s) && seenReqNodes.Add(s)) reqNodes.Add(s);
-            }
-        }
+            var plugins = Store.GetObject("plugins.json").Select(kv => kv.Value as JsonObject)
+                .Where(o => o is not null && o["enabled"]?.GetValue<bool>() == true).Cast<JsonObject>().ToList();
+            var conflicts = DetectPluginConflicts(plugins);
+            if (conflicts.Count > 0)
+                throw new LocalProblemException("plugin_conflict", "Resolve enabled plugin conflicts before launching.", 409);
 
-        var settings = new JsonObject();
-        var preload = new JsonObject();
-        var preloadBuckets = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
-        var mappedFolders = mappings["folders"] as JsonObject;
-        string? comfyCommit = null;
-
-        foreach (var p in plugins)
-        {
-            var pid = p["id"]?.GetValue<string>() ?? "";
-            if (!PluginValidation.IsValidPluginId(pid)) continue;
-            var m = p["manifest"] as JsonObject ?? new JsonObject();
-            var rt = m["runtime"] as JsonObject;
-            if (rt?["comfy_commit"]?.GetValue<string>() is { Length: 40 } cc) comfyCommit = cc;
-            if (rt?["extra_pip"] is JsonArray ep)
+            var customNodesMap = new Dictionary<string, JsonObject>(StringComparer.OrdinalIgnoreCase);
+            var customNodesOrder = new List<string>();
+            var extraPip = new JsonArray();
+            var seenExtraPip = new HashSet<string>(StringComparer.Ordinal);
+            var reqNodes = new JsonArray();
+            var seenReqNodes = new HashSet<string>(StringComparer.Ordinal);
+            if (mappings["required_nodes"] is JsonArray baseReqNodes)
             {
-                foreach (var x in ep)
+                foreach (var item in baseReqNodes)
                 {
-                    var pkg = x?.GetValue<string>()?.Trim();
-                    if (!string.IsNullOrEmpty(pkg) && PluginValidation.IsSafePipSpec(pkg) && seenExtraPip.Add(pkg))
-                        extraPip.Add(pkg);
-                }
-            }
-            if (rt?["required_nodes"] is JsonArray rn)
-            {
-                foreach (var x in rn)
-                {
-                    var nodeClass = x?.GetValue<string>()?.Trim();
-                    if (!string.IsNullOrEmpty(nodeClass) && seenReqNodes.Add(nodeClass))
-                        reqNodes.Add(nodeClass);
-                }
-            }
-            if (rt?["comfy_settings"] is JsonObject cs)
-            {
-                foreach (var kv in cs)
-                {
-                    if (!settings.ContainsKey(kv.Key)) settings[kv.Key] = kv.Value?.DeepClone();
+                    var s = TryGetString(item)?.Trim();
+                    if (!string.IsNullOrEmpty(s) && seenReqNodes.Add(s)) reqNodes.Add(s);
                 }
             }
 
-            var cfgRoot = Path.GetFullPath(Path.Combine(Store.RootDir, "plugin-configs", pid));
-            var cfgRootPrefix = cfgRoot + Path.DirectorySeparatorChar;
+            var settings = new JsonObject();
+            var preload = new JsonObject();
+            var preloadBuckets = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            var mappedFolders = mappings["folders"] as JsonObject;
+            string? comfyCommit = null;
 
-            if (m["custom_nodes"] is JsonArray cn)
+            foreach (var p in plugins)
             {
-                foreach (var n in cn.OfType<JsonObject>())
+                var pid = TryGetString(p["id"]) ?? "";
+                if (!PluginValidation.IsValidPluginId(pid)) continue;
+                var m = p["manifest"] as JsonObject ?? new JsonObject();
+                var rt = m["runtime"] as JsonObject;
+                if (TryGetString(rt?["comfy_commit"]) is { Length: 40 } cc) comfyCommit = cc;
+                if (rt?["extra_pip"] is JsonArray ep)
                 {
-                    var nName = n["name"]?.GetValue<string>()?.Trim() ?? "";
-                    if (!PluginValidation.IsValidNodeName(nName)) continue;
-
-                    if (!customNodesMap.TryGetValue(nName, out var entry))
+                    foreach (var x in ep)
                     {
-                        var pipArr = new JsonArray();
-                        var seenNodePip = new HashSet<string>(StringComparer.Ordinal);
-                        if (n["pip"] is JsonArray np)
+                        var pkg = TryGetString(x)?.Trim();
+                        if (!string.IsNullOrEmpty(pkg) && PluginValidation.IsSafePipSpec(pkg) && seenExtraPip.Add(pkg))
+                            extraPip.Add(pkg);
+                    }
+                }
+                if (rt?["required_nodes"] is JsonArray rn)
+                {
+                    foreach (var x in rn)
+                    {
+                        var nodeClass = TryGetString(x)?.Trim();
+                        if (!string.IsNullOrEmpty(nodeClass) && seenReqNodes.Add(nodeClass))
+                            reqNodes.Add(nodeClass);
+                    }
+                }
+                if (rt?["comfy_settings"] is JsonObject cs)
+                {
+                    foreach (var kv in cs)
+                    {
+                        if (!settings.ContainsKey(kv.Key)) settings[kv.Key] = kv.Value?.DeepClone();
+                    }
+                }
+
+                var cfgRoot = Path.GetFullPath(Path.Combine(Store.RootDir, "plugin-configs", pid));
+                var cfgRootPrefix = cfgRoot + Path.DirectorySeparatorChar;
+
+                if (m["custom_nodes"] is JsonArray cn)
+                {
+                    foreach (var n in cn.OfType<JsonObject>())
+                    {
+                        var nName = TryGetString(n["name"])?.Trim() ?? "";
+                        if (!PluginValidation.IsValidNodeName(nName)) continue;
+
+                        if (!customNodesMap.TryGetValue(nName, out var entry))
                         {
+                            var pipArr = new JsonArray();
+                            var seenNodePip = new HashSet<string>(StringComparer.Ordinal);
+                            if (n["pip"] is JsonArray np)
+                            {
+                                foreach (var pkgNode in np)
+                                {
+                                    var pkg = TryGetString(pkgNode)?.Trim();
+                                    if (!string.IsNullOrEmpty(pkg) && PluginValidation.IsSafePipSpec(pkg) && seenNodePip.Add(pkg))
+                                        pipArr.Add(pkg);
+                                }
+                            }
+                            entry = new JsonObject
+                            {
+                                ["name"] = nName,
+                                ["repo"] = n["repo"]?.DeepClone(),
+                                ["commit"] = n["commit"]?.DeepClone(),
+                                ["ref"] = n["ref"]?.DeepClone(),
+                                ["install_requirements"] = TryGetBool(n["install_requirements"]) ?? true,
+                                ["requirements_file"] = TryGetString(n["requirements_file"]) ?? "requirements.txt",
+                                ["pip"] = pipArr,
+                                ["config_files"] = new JsonArray(),
+                            };
+                            customNodesMap[nName] = entry;
+                            customNodesOrder.Add(nName);
+                        }
+                        else if (n["pip"] is JsonArray np && entry["pip"] is JsonArray existingPip)
+                        {
+                            var seenNodePip = existingPip.Select(x => TryGetString(x) ?? "").ToHashSet(StringComparer.Ordinal);
                             foreach (var pkgNode in np)
                             {
-                                var pkg = pkgNode?.GetValue<string>()?.Trim();
+                                var pkg = TryGetString(pkgNode)?.Trim();
                                 if (!string.IsNullOrEmpty(pkg) && PluginValidation.IsSafePipSpec(pkg) && seenNodePip.Add(pkg))
-                                    pipArr.Add(pkg);
+                                    existingPip.Add(pkg);
                             }
                         }
-                        entry = new JsonObject
-                        {
-                            ["name"] = nName,
-                            ["repo"] = n["repo"]?.DeepClone(),
-                            ["commit"] = n["commit"]?.DeepClone(),
-                            ["ref"] = n["ref"]?.DeepClone(),
-                            ["install_requirements"] = n["install_requirements"]?.GetValue<bool>() ?? true,
-                            ["requirements_file"] = n["requirements_file"]?.GetValue<string>() ?? "requirements.txt",
-                            ["pip"] = pipArr,
-                            ["config_files"] = new JsonArray(),
-                        };
-                        customNodesMap[nName] = entry;
-                        customNodesOrder.Add(nName);
-                    }
-                    else if (n["pip"] is JsonArray np && entry["pip"] is JsonArray existingPip)
-                    {
-                        var seenNodePip = existingPip.Select(x => x?.GetValue<string>() ?? "").ToHashSet(StringComparer.Ordinal);
-                        foreach (var pkgNode in np)
-                        {
-                            var pkg = pkgNode?.GetValue<string>()?.Trim();
-                            if (!string.IsNullOrEmpty(pkg) && PluginValidation.IsSafePipSpec(pkg) && seenNodePip.Add(pkg))
-                                existingPip.Add(pkg);
-                        }
-                    }
 
-                    var cfgList = (JsonArray)entry["config_files"]!;
-                    if (n["config_files"] is JsonArray cfs)
-                    {
-                        foreach (var cf in cfs.OfType<JsonObject>())
+                        var cfgList = (JsonArray)entry["config_files"]!;
+                        if (n["config_files"] is JsonArray cfs)
                         {
-                            if (!PluginValidation.IsSafeRelativePath(cf["target"]?.GetValue<string>(), out var safeTgt, PluginValidation.AllowedConfigExts, 200))
-                                continue;
-                            var cached = Path.GetFullPath(Path.Combine(cfgRoot, nName, safeTgt.Replace('/', Path.DirectorySeparatorChar)));
-                            if (cached.StartsWith(cfgRootPrefix, StringComparison.OrdinalIgnoreCase) && File.Exists(cached))
+                            foreach (var cf in cfs.OfType<JsonObject>())
                             {
+                                if (!PluginValidation.IsSafeRelativePath(TryGetString(cf["target"]), out var safeTgt, PluginValidation.AllowedConfigExts, 200))
+                                    continue;
+                                var cached = Path.GetFullPath(Path.Combine(cfgRoot, nName, safeTgt.Replace('/', Path.DirectorySeparatorChar)));
+                                if (cached.StartsWith(cfgRootPrefix, StringComparison.OrdinalIgnoreCase) && File.Exists(cached))
+                                {
+                                    cfgList.Add(new JsonObject
+                                    {
+                                        ["target"] = safeTgt,
+                                        ["content"] = File.ReadAllText(cached, Encoding.UTF8),
+                                    });
+                                }
+                            }
+                        }
+
+                        if (n["inline_config"] is JsonObject inlineCfg)
+                        {
+                            foreach (var kv in inlineCfg)
+                            {
+                                if (!PluginValidation.IsSafeRelativePath(kv.Key, out var safeTgt, PluginValidation.AllowedConfigExts, 200))
+                                    continue;
+                                string text = kv.Value is JsonValue jv && jv.TryGetValue<string>(out var rawStr)
+                                    ? rawStr
+                                    : (kv.Value?.ToJsonString(IndentedJson) ?? "{}") + "\n";
                                 cfgList.Add(new JsonObject
                                 {
                                     ["target"] = safeTgt,
-                                    ["content"] = File.ReadAllText(cached, Encoding.UTF8),
+                                    ["content"] = text,
                                 });
                             }
                         }
                     }
-
-                    if (n["inline_config"] is JsonObject inlineCfg)
-                    {
-                        foreach (var kv in inlineCfg)
-                        {
-                            if (!PluginValidation.IsSafeRelativePath(kv.Key, out var safeTgt, PluginValidation.AllowedConfigExts, 200))
-                                continue;
-                            string text = kv.Value is JsonValue jv && jv.TryGetValue<string>(out var rawStr)
-                                ? rawStr
-                                : (kv.Value?.ToJsonString(IndentedJson) ?? "{}") + "\n";
-                            cfgList.Add(new JsonObject
-                            {
-                                ["target"] = safeTgt,
-                                ["content"] = text,
-                            });
-                        }
-                    }
                 }
-            }
 
-            if (m["models"] is JsonArray models)
-            {
-                foreach (var mod in models.OfType<JsonObject>())
+                if (m["models"] is JsonArray models)
                 {
-                    if (mod["preload"]?.GetValue<bool>() != true) continue;
-                    var target = mod["target"]?.GetValue<string>()?.Trim() ?? "";
-                    var fname = InferModelFilename(mod);
-                    if (string.IsNullOrEmpty(fname) || string.IsNullOrEmpty(target) || mappedFolders?.ContainsKey(target) != true)
-                        continue;
-                    if (!preloadBuckets.TryGetValue(target, out var bucket))
+                    foreach (var mod in models.OfType<JsonObject>())
                     {
-                        bucket = new HashSet<string>(StringComparer.Ordinal);
-                        preloadBuckets[target] = bucket;
-                        preload[target] = new JsonArray();
+                        if (TryGetBool(mod["preload"]) != true) continue;
+                        var target = TryGetString(mod["target"])?.Trim() ?? "";
+                        var fname = InferModelFilename(mod);
+                        if (string.IsNullOrEmpty(fname) || string.IsNullOrEmpty(target) || mappedFolders?.ContainsKey(target) != true)
+                            continue;
+                        if (!preloadBuckets.TryGetValue(target, out var bucket))
+                        {
+                            bucket = new HashSet<string>(StringComparer.Ordinal);
+                            preloadBuckets[target] = bucket;
+                            preload[target] = new JsonArray();
+                        }
+                        if (bucket.Add(fname))
+                            ((JsonArray)preload[target]!).Add(fname);
                     }
-                    if (bucket.Add(fname))
-                        ((JsonArray)preload[target]!).Add(fname);
                 }
             }
+
+            var nodesArr = new JsonArray();
+            foreach (var key in customNodesOrder)
+                nodesArr.Add(customNodesMap[key]);
+
+            return new JsonObject
+            {
+                ["custom_nodes"] = nodesArr,
+                ["extra_pip"] = extraPip,
+                ["required_nodes"] = reqNodes,
+                ["comfy_commit"] = comfyCommit,
+                ["comfy_settings"] = settings,
+                ["preload_models"] = preload,
+            };
         }
-
-        var nodesArr = new JsonArray();
-        foreach (var key in customNodesOrder)
-            nodesArr.Add(customNodesMap[key]);
-
-        return new JsonObject
-        {
-            ["custom_nodes"] = nodesArr,
-            ["extra_pip"] = extraPip,
-            ["required_nodes"] = reqNodes,
-            ["comfy_commit"] = comfyCommit,
-            ["comfy_settings"] = settings,
-            ["preload_models"] = preload,
-        };
     }
 
     private static List<string> RequiredCategoriesForManifest(JsonObject manifest)
@@ -2812,21 +3062,30 @@ public sealed class LocalControllerService : IDisposable
 
     private static string? InferModelFilename(JsonObject m)
     {
-        var explicitName = m["filename"]?.GetValue<string>()?.Trim();
+        var explicitName = TryGetString(m["filename"])?.Trim();
         if (!string.IsNullOrEmpty(explicitName))
         {
-            var fmt = m["file_format"]?.GetValue<string>()?.Trim();
+            var fmt = TryGetString(m["file_format"])?.Trim();
             if (!string.IsNullOrEmpty(fmt) && !explicitName.Contains('.', StringComparison.Ordinal))
                 return $"{explicitName}.{fmt}";
             return explicitName;
         }
-        var repoFile = m["repo_file"]?.GetValue<string>()?.Trim();
+        JsonObject norm;
+        try
+        {
+            norm = NormalizeDownloadPayload((JsonObject)m.DeepClone());
+        }
+        catch (LocalProblemException)
+        {
+            return null;
+        }
+        var repoFile = TryGetString(norm["repo_file"])?.Trim();
         if (!string.IsNullOrEmpty(repoFile))
         {
             var tail = repoFile.Split('/').LastOrDefault();
             return PluginValidation.IsValidFilename(tail) ? tail : null;
         }
-        var rawUrl = m["url"]?.GetValue<string>()?.Trim();
+        var rawUrl = TryGetString(norm["url"])?.Trim();
         if (!string.IsNullOrEmpty(rawUrl) && Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri))
         {
             var unescaped = Uri.UnescapeDataString(uri.AbsolutePath);
@@ -2949,6 +3208,58 @@ public sealed class LocalControllerService : IDisposable
         }
     }
 
+    private static string? TryGetString(JsonNode? node) =>
+        node is JsonValue jv && jv.TryGetValue<string>(out var v) ? v : null;
+
+    private static bool? TryGetBool(JsonNode? node) =>
+        node is JsonValue jv && jv.TryGetValue<bool>(out var v) ? v : null;
+
+    private static int? TryGetInt(JsonNode? node) =>
+        node is JsonValue jv && jv.TryGetValue<int>(out var v) ? v : null;
+
+    private static long? TryGetLong(JsonNode? node) =>
+        node is JsonValue jv && jv.TryGetValue<long>(out var v) ? v : null;
+
+    private static double? TryGetDouble(JsonNode? node) =>
+        node is JsonValue jv && jv.TryGetValue<double>(out var v) ? v : null;
+
+    private static string? ReadOptionalString(JsonObject obj, string key, string code = "validation_error")
+    {
+        if (!obj.TryGetPropertyValue(key, out var node) || node is null) return null;
+        if (node is JsonValue jv && jv.TryGetValue<string>(out var v)) return v;
+        throw new LocalProblemException(code, $"Field '{key}' must be a string.", 422);
+    }
+
+    private static bool? ReadOptionalBool(JsonObject obj, string key, string code = "validation_error")
+    {
+        if (!obj.TryGetPropertyValue(key, out var node) || node is null) return null;
+        if (node is JsonValue jv && jv.TryGetValue<bool>(out var v)) return v;
+        throw new LocalProblemException(code, $"Field '{key}' must be a boolean.", 422);
+    }
+
+    private static int? ReadOptionalInt(JsonObject obj, string key, string code = "validation_error")
+    {
+        if (!obj.TryGetPropertyValue(key, out var node) || node is null) return null;
+        if (node is JsonValue jv && jv.TryGetValue<int>(out var v)) return v;
+        throw new LocalProblemException(code, $"Field '{key}' must be an integer.", 422);
+    }
+
+    private static string? ReadElementString(JsonNode? node, string fieldDesc, string code = "validation_error")
+    {
+        if (node is null) return null;
+        if (node is JsonValue jv && jv.TryGetValue<string>(out var v)) return v;
+        throw new LocalProblemException(code, $"{fieldDesc} must be a string.", 422);
+    }
+
+    private static LocalProblemException? FindNestedProblem(Exception ex)
+    {
+        for (Exception? cur = ex; cur is not null; cur = cur.InnerException)
+        {
+            if (cur is LocalProblemException lpe) return lpe;
+        }
+        return null;
+    }
+
     private static JsonArray ToJsonArray(IEnumerable<string> items)
     {
         var a = new JsonArray();
@@ -2973,8 +3284,9 @@ public sealed class LocalControllerService : IDisposable
             var sessions = LoadSessions();
             foreach (var kv in sessions)
             {
+                if (_inProgress.ContainsKey(kv.Key)) continue;
                 if (kv.Value is not JsonObject s) continue;
-                var phase = s["phase"]?.GetValue<string>() ?? "idle";
+                var phase = TryGetString(s["phase"]) ?? "idle";
                 if (phase is "stopping" or "release_pending")
                     targets.Add((kv.Key, (JsonObject)s.DeepClone()));
             }
@@ -3004,7 +3316,7 @@ public sealed class LocalControllerService : IDisposable
             foreach (var kv in sessions)
             {
                 if (kv.Value is not JsonObject s) continue;
-                var phase = s["phase"]?.GetValue<string>() ?? "idle";
+                var phase = TryGetString(s["phase"]) ?? "idle";
                 if (ActivePhases.Contains(phase))
                 {
                     hasActive = true;
@@ -3019,8 +3331,9 @@ public sealed class LocalControllerService : IDisposable
         }
 
         try { _shutdown.Cancel(); } catch { /* ignore */ }
+        try { _monitorTask.Wait(TimeSpan.FromSeconds(2)); } catch { /* ignore */ }
 
-        if (hasActive && _inProgress.IsEmpty)
+        if (hasActive)
         {
             try
             {
@@ -3033,6 +3346,7 @@ public sealed class LocalControllerService : IDisposable
 
         Colab.Dispose();
         Google.Dispose();
+        _pluginHttp.Dispose();
         _http.Dispose();
         _shutdown.Dispose();
     }

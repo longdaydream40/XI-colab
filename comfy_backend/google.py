@@ -133,10 +133,11 @@ class Google:
                 502,
             ) from None
 
-    def _code(self, name, code):
-        with self.store.lock:
-            f = self.flow
-            verifier = f.get(f"{name}_verifier") if f else None
+    def _code(self, name, code, verifier=None):
+        if verifier is None:
+            with self.store.lock:
+                f = self.flow
+                verifier = f.get(f"{name}_verifier") if f else None
         if not verifier:
             raise Problem(
                 "oauth_invalid_state", "Authorization expired or did not match this sign-in.", 400
@@ -197,11 +198,19 @@ class Google:
                     raise Problem(
                         "oauth_invalid_state", "Authorization expired or did not match this sign-in.", 400
                     )
-                f["step"] = "failed"
                 if not code:
+                    f["step"] = "failed"
                     return
+                f["step"] = "drive_exchanging"
                 expected_id = f["id"]
-            drive_grant = self._code("drive", code)
+                verifier = f.get("drive_verifier")
+            try:
+                drive_grant = self._code("drive", code, verifier=verifier)
+            except Exception:
+                with self.store.lock:
+                    if self.flow is f and f.get("id") == expected_id:
+                        f["step"] = "failed"
+                raise
             with self.store.lock:
                 if self.flow is not f or self.flow.get("id") != expected_id:
                     raise Problem(
@@ -216,19 +225,34 @@ class Google:
             f = self.flow
             if not f or f["until"] < time.time() or not secrets.compare_digest(f["id"], login_id):
                 raise Problem("oauth_session_missing", "Start a new sign-in.", 404)
-            return {"step": f["step"], "url": f.get("colab_url") if f["step"] == "colab" else None}
+            step = f["step"]
+            if step == "drive_exchanging":
+                step = "drive"
+            elif step == "colab_exchanging":
+                step = "colab"
+            return {"step": step, "url": f.get("colab_url") if step == "colab" else None}
 
     def complete(self, login_id, code):
         with self._oauth_lock:
             with self.store.lock:
-                if self.progress(login_id)["step"] != "colab":
-                    raise Problem("oauth_step", "Complete Drive consent before Colab consent.")
                 f = self.flow
-                f["step"] = "failed"
+                if not f or f["until"] < time.time() or not secrets.compare_digest(f["id"], login_id):
+                    raise Problem("oauth_session_missing", "Start a new sign-in.", 404)
+                if f["step"] != "colab":
+                    raise Problem("oauth_step", "Complete Drive consent before Colab consent.")
+                f["step"] = "colab_exchanging"
+                expected_id = f["id"]
                 drive_grant = f["drive"]
-            colab_grant = self._code("colab", code)
+                verifier = f.get("colab_verifier")
+            try:
+                colab_grant = self._code("colab", code, verifier=verifier)
+            except Exception:
+                with self.store.lock:
+                    if self.flow is f and f.get("id") == expected_id:
+                        f["step"] = "failed"
+                raise
             with self.store.lock:
-                if self.flow is not f:
+                if self.flow is not f or self.flow.get("id") != expected_id:
                     raise Problem("oauth_session_missing", "Start a new sign-in.", 404)
                 grants = {"drive": drive_grant, "colab": colab_grant}
                 self.store.put("grants.json", grants)

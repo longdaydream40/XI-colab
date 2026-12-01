@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 using Xi.XIcolab;
 using Xi.XIcolab.Desktop.Localization;
@@ -326,5 +327,32 @@ AssertTrue(PluginValidation.DefaultRelativeForCategory("ultralytics_bbox") == "m
 AssertTrue(PluginValidation.DefaultRelativeForCategory("ultralytics_segm") == "models/ultralytics/segm", "ultralytics_segm relative path");
 AssertTrue(PluginValidation.DefaultRelativeForCategory("loras") == "models/loras", "Standard model relative path");
 AssertTrue(PluginValidation.DefaultRelativeForCategory("input") == "input", "Data category relative path");
+
+// 10. SSRF IPv6 special ranges, octal/integer/hex IPv4 bypasses, Windows reserved names & trailing dots
+AssertTrue(!PluginValidation.IsPublicIpAddress(IPAddress.Parse("2002:7f00:0001::")), "IPv6 6to4 (2002::/16) rejected");
+AssertTrue(!PluginValidation.IsPublicIpAddress(IPAddress.Parse("2001:0000::1")), "IPv6 Teredo (2001:0000::/32) rejected");
+AssertTrue(!PluginValidation.IsPublicIpAddress(IPAddress.Parse("2001:2::1")), "IPv6 benchmarking (2001:2::/48) rejected");
+AssertTrue(!PluginValidation.IsPublicIpAddress(IPAddress.Parse("2001:10::1")), "IPv6 ORCHID (2001:10::/28) rejected");
+AssertTrue(!PluginValidation.IsPublicIpAddress(IPAddress.Parse("2001:20::1")), "IPv6 ORCHIDv2 (2001:20::/28) rejected");
+AssertTrue(PluginValidation.IsPublicIpAddress(IPAddress.Parse("2606:4700:4700::1111")), "Public global unicast IPv6 accepted");
+
+AssertTrue(!PluginValidation.IsPublicHost("012.0.0.1"), "Octal IPv4 012.0.0.1 rejected");
+AssertTrue(!PluginValidation.IsPublicHost("010.0.0.1"), "Octal IPv4 010.0.0.1 rejected");
+AssertTrue(!PluginValidation.IsPublicHost("08.0.0.1"), "Leading-zero IPv4 08.0.0.1 rejected");
+AssertTrue(!PluginValidation.IsPublicHost("0x7f000001"), "Hex integer IPv4 rejected");
+AssertTrue(!PluginValidation.IsPublicHost("2130706433"), "Decimal integer IPv4 rejected");
+AssertTrue(!PluginValidation.IsPublicHost("127.1"), "Short dotted-numeric IPv4 rejected");
+AssertTrue(!PluginValidation.IsPublicHttpsUrl("https://010.0.0.1/xicolab-plugin.json", out _), "Octal IPv4 HTTPS URL rejected");
+AssertTrue(PluginValidation.IsPublicHost("8.8.8.8") && PluginValidation.IsPublicHost("github.com"), "Canonical public IPv4 and domain accepted");
+
+AssertTrue(!PluginValidation.IsValidPluginId("nul") && !PluginValidation.IsValidPluginId("con") && !PluginValidation.IsValidPluginId("com1"), "Windows reserved plugin IDs rejected");
+AssertTrue(!PluginValidation.IsValidNodeName("NUL") && !PluginValidation.IsValidNodeName("CON.json") && !PluginValidation.IsValidNodeName("com1") && !PluginValidation.IsValidNodeName("LPT9.txt"), "Windows reserved node names rejected");
+AssertTrue(!PluginValidation.IsValidNodeName("foo.") && !PluginValidation.IsValidNodeName("foo "), "Trailing-dot and trailing-space node names rejected");
+AssertTrue(!PluginValidation.IsSafeRelativePath("NUL", out _), "Reserved NUL relative path rejected");
+AssertTrue(!PluginValidation.IsSafeRelativePath("CON.json", out _, PluginValidation.AllowedConfigExts), "Reserved CON.json relative path rejected");
+AssertTrue(!PluginValidation.IsSafeRelativePath("com1", out _), "Reserved com1 relative path rejected");
+AssertTrue(!PluginValidation.IsSafeRelativePath("sub/aux.txt", out _, PluginValidation.AllowedConfigExts), "Reserved sub/aux.txt relative path rejected");
+AssertTrue(!PluginValidation.IsSafeRelativePath("foo.", out _), "Trailing-dot relative path rejected");
+AssertTrue(!PluginValidation.IsSafeRelativePath("a./b.json", out _, PluginValidation.AllowedConfigExts), "Trailing-dot parent segment rejected");
 
 Console.WriteLine("XIcolab Windows desktop model, multi-session, smart download, plugin protocol, dual-mode, i18n and security guard tests PASSED.");

@@ -33,6 +33,7 @@ import app.xicolab.studio.security.SecureTokenStore
 import app.xicolab.studio.security.ServerConfigValidator
 import app.xicolab.studio.ui.i18n.AppLanguage
 import app.xicolab.studio.ui.i18n.pick
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -189,6 +190,7 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
     val ui: StateFlow<ComfyUiState> = _ui.asStateFlow()
 
     private val modeSwitchMutex = Mutex()
+    private var connectJob: Job? = null
     private var pollingJob: Job? = null
     private var clockJob: Job? = null
     private var loginPollJob: Job? = null
@@ -246,6 +248,7 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        connectJob?.cancel()
         pollingJob?.cancel()
         clockJob?.cancel()
         loginPollJob?.cancel()
@@ -323,6 +326,9 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onAppResumed() {
+        if (_ui.value.connectionMode == ConnectionMode.LOCAL_DIRECT) {
+            LocalRuntimeHost.ensureForegroundService(getApplication())
+        }
         if (repository.isConfigured) refreshStateOnce(silent = true)
     }
 
@@ -348,6 +354,7 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
                     showToast(msg("请先停止所有运行中的实例再切换运行模式", "Stop all active instances before switching run mode."), isError = true)
                     return@withLock
                 }
+                connectJob?.cancel()
                 pollingJob?.cancel()
                 loginPollJob?.cancel()
                 withContext(Dispatchers.IO) {
@@ -539,40 +546,51 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
-            val effectiveToken = withContext(Dispatchers.IO) {
-                if (cleanedNew != null) {
-                    tokenStore.saveToken(cleanedNew)
-                    cleanedNew
-                } else {
-                    tokenStore.loadToken()
+            modeSwitchMutex.withLock {
+                connectJob?.cancel()
+                pollingJob?.cancel()
+                val effectiveToken = withContext(Dispatchers.IO) {
+                    if (cleanedNew != null) {
+                        tokenStore.saveToken(cleanedNew)
+                        cleanedNew
+                    } else {
+                        tokenStore.loadToken()
+                    }
                 }
+                if (effectiveToken == null) {
+                    val m = msg("请输入配对令牌", "Please enter your pairing token.")
+                    _ui.update { it.copy(connectionError = m) }
+                    showToast(m, isError = true)
+                    return@withLock
+                }
+                withContext(Dispatchers.IO) {
+                    tokenStore.saveServerUrl(uri.toString())
+                }
+                repository.configure(uri, effectiveToken)
+                _ui.update { it.copy(serverUrlInput = uri.toString(), hasSavedToken = true, connectionError = null) }
+                connectAndSync(showToast = true)
             }
-            if (effectiveToken == null) {
-                val m = msg("请输入配对令牌", "Please enter your pairing token.")
-                _ui.update { it.copy(connectionError = m) }
-                showToast(m, isError = true)
-                return@launch
-            }
-            withContext(Dispatchers.IO) {
-                tokenStore.saveServerUrl(uri.toString())
-            }
-            repository.configure(uri, effectiveToken)
-            _ui.update { it.copy(serverUrlInput = uri.toString(), hasSavedToken = true, connectionError = null) }
-            connectAndSync(showToast = true)
         }
     }
 
     fun clearSavedToken() {
-        pollingJob?.cancel()
-        tokenStore.clearToken()
-        repository.clearConfiguration()
-        _ui.update {
-            it.copy(
-                hasSavedToken = false, isConnected = false, isDisconnected = false,
-                controlRttMs = null, workbench = null, connectionError = null
-            )
+        viewModelScope.launch {
+            modeSwitchMutex.withLock {
+                connectJob?.cancel()
+                pollingJob?.cancel()
+                withContext(Dispatchers.IO) {
+                    tokenStore.clearToken()
+                }
+                repository.clearConfiguration()
+                _ui.update {
+                    it.copy(
+                        hasSavedToken = false, isConnected = false, isDisconnected = false,
+                        controlRttMs = null, workbench = null, connectionError = null
+                    )
+                }
+                showToast(msg("已清除本地配对令牌", "Pairing token cleared."))
+            }
         }
-        showToast(msg("已清除本地配对令牌", "Pairing token cleared."))
     }
 
     fun pingControlServer() {
@@ -600,7 +618,8 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun connectAndSync(showToast: Boolean) {
-        viewModelScope.launch {
+        connectJob?.cancel()
+        connectJob = viewModelScope.launch {
             _ui.update { it.copy(isPinging = true, connectionError = null) }
             try {
                 val rtt = repository.pingLatencyMs()
@@ -624,6 +643,9 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (showToast) showToast(msg("已连接 · ${rtt} ms", "Connected · ${rtt} ms"))
                 startAdaptivePolling()
+            } catch (err: CancellationException) {
+                _ui.update { it.copy(isPinging = false) }
+                throw err
             } catch (err: Throwable) {
                 _ui.update { it.copy(isPinging = false) }
                 handleConnectionFailure(err, notifyToast = showToast)

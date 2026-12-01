@@ -825,26 +825,62 @@ object WorkbenchAuthGuard {
     ): Boolean {
         if (challengeHost.isNullOrBlank() || challengeRealm == null || workbenchUrl == null) return false
         val expectedHost = workbenchUrl.host ?: return false
-        if (!workbenchUrl.scheme.equals("https", ignoreCase = true) || (workbenchUrl.port != -1 && workbenchUrl.port != 443)) {
+        if (!workbenchUrl.scheme.equals("https", ignoreCase = true) ||
+            workbenchUrl.rawUserInfo != null ||
+            (workbenchUrl.port != -1 && workbenchUrl.port != 443)
+        ) {
             return false
         }
         if (!challengeHost.equals(expectedHost, ignoreCase = true) || challengeRealm != REQUIRED_REALM) {
             return false
         }
-        if (currentPageUrl != null) {
+        if (!isPreCommitPageUrl(currentPageUrl)) {
             if (!shouldAllowNavigation(currentPageUrl, workbenchUrl)) return false
         }
         return true
     }
 
     fun shouldAllowNavigation(targetUrl: String?, workbenchUrl: URI?): Boolean {
-        if (targetUrl.isNullOrBlank() || workbenchUrl == null) return false
+        val raw = targetUrl?.trim() ?: return false
+        if (raw.isEmpty() || workbenchUrl == null) return false
         val expectedHost = workbenchUrl.host ?: return false
-        val uri = runCatching { URI.create(targetUrl.trim()) }.getOrNull() ?: return false
-        return uri.scheme.equals("https", ignoreCase = true) &&
-            uri.host != null &&
-            uri.host.equals(expectedHost, ignoreCase = true) &&
-            (uri.port == -1 || uri.port == 443)
+        if (!workbenchUrl.scheme.equals("https", ignoreCase = true) ||
+            workbenchUrl.rawUserInfo != null ||
+            (workbenchUrl.port != -1 && workbenchUrl.port != 443)
+        ) {
+            return false
+        }
+        if (raw.any { it.code < 0x20 || it.code == 0x7F }) return false
+        if (!raw.startsWith("https://", ignoreCase = true)) return false
+        val afterScheme = raw.substring("https://".length)
+        val authEnd = afterScheme.indexOfFirst { it == '/' || it == '?' || it == '#' }
+        val authority = if (authEnd >= 0) afterScheme.substring(0, authEnd) else afterScheme
+        if (authority.isEmpty() ||
+            '@' in authority ||
+            '\\' in authority ||
+            authority.endsWith(":") ||
+            authority.any { it.isWhitespace() }
+        ) {
+            return false
+        }
+        val originUri = runCatching { URI.create("https://$authority") }.getOrNull() ?: return false
+        return originUri.scheme.equals("https", ignoreCase = true) &&
+            originUri.rawUserInfo == null &&
+            originUri.rawPath.isNullOrEmpty() &&
+            originUri.rawQuery == null &&
+            originUri.rawFragment == null &&
+            originUri.host != null &&
+            originUri.host.equals(expectedHost, ignoreCase = true) &&
+            (originUri.port == -1 || originUri.port == 443)
+    }
+
+    private fun isPreCommitPageUrl(url: String?): Boolean {
+        if (url == null) return true
+        val trimmed = url.trim().lowercase(Locale.US)
+        return trimmed.isEmpty() ||
+            trimmed == "about:blank" ||
+            trimmed == "chrome-error://chromewebdata/" ||
+            trimmed == "chrome-error://chromewebdata"
     }
 }
 

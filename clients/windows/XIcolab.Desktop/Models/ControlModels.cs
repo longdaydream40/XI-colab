@@ -1277,11 +1277,41 @@ public static class PluginValidation
     public static readonly IReadOnlyList<string> ForbiddenPipTokens =
         ["--", " -", ";", "&", "|", "`", "$", "\n", "\r", "\\", "://", "@"];
 
-    public static bool IsValidPluginId(string? value) =>
-        !string.IsNullOrWhiteSpace(value) && PluginIdRegex.IsMatch(value.Trim());
+    private static readonly HashSet<string> WindowsReservedNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+    };
 
-    public static bool IsValidNodeName(string? value) =>
-        !string.IsNullOrWhiteSpace(value) && NodeNameRegex.IsMatch(value.Trim());
+    private static bool IsWindowsReservedName(string segment)
+    {
+        var dot = segment.IndexOf('.');
+        var baseName = (dot >= 0 ? segment[..dot] : segment).TrimEnd();
+        return WindowsReservedNames.Contains(baseName);
+    }
+
+    private static bool IsNumericOrHexLabel(string part)
+    {
+        if (part.Length == 0) return false;
+        if (part.StartsWith("0x", StringComparison.Ordinal))
+            return part.Length > 2 && part[2..].All(char.IsAsciiHexDigit);
+        return part.All(char.IsAsciiDigit);
+    }
+
+    public static bool IsValidPluginId(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        var trimmed = value.Trim();
+        return PluginIdRegex.IsMatch(trimmed) && !IsWindowsReservedName(trimmed);
+    }
+
+    public static bool IsValidNodeName(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        if (value != value.Trim() || value.EndsWith('.')) return false;
+        return NodeNameRegex.IsMatch(value) && !IsWindowsReservedName(value);
+    }
 
     public static bool IsValidModelId(string? value) =>
         !string.IsNullOrWhiteSpace(value) && ModelIdRegex.IsMatch(value.Trim());
@@ -1295,8 +1325,12 @@ public static class PluginValidation
         return cleaned.Length > 0 && !cleaned.Contains("..", StringComparison.Ordinal) && RefRegex.IsMatch(cleaned);
     }
 
-    public static bool IsValidFilename(string? value) =>
-        !string.IsNullOrWhiteSpace(value) && FilenameRegex.IsMatch(value.Trim());
+    public static bool IsValidFilename(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        if (value != value.Trim() || value.EndsWith('.')) return false;
+        return FilenameRegex.IsMatch(value) && !IsWindowsReservedName(value);
+    }
 
     public static bool IsSafePipSpec(string? spec)
     {
@@ -1322,7 +1356,11 @@ public static class PluginValidation
         var parts = cleaned.Split('/');
         foreach (var part in parts)
         {
-            if (part.Length == 0 || part is "." or ".." or ".git" || part != part.Trim())
+            if (part.Length == 0 || part is "." or ".." or ".git"
+                || part != part.Trim()
+                || part.EndsWith('.')
+                || char.IsWhiteSpace(part[^1])
+                || IsWindowsReservedName(part))
                 return false;
         }
         if (allowedExts is not null)
@@ -1374,8 +1412,12 @@ public static class PluginValidation
             if ((b[0] & 0xfe) == 0xfc) return false;                     // fc00::/7 ULA
             if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return false;     // fe80::/10 link-local
             if (b[0] == 0xff) return false;                              // ff00::/8 multicast
-            if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0d && b[3] == 0xb8) return false; // 2001:db8::/32
-            if (b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b) return false; // 64:ff9b::/96
+            if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0d && b[3] == 0xb8) return false; // 2001:db8::/32 documentation
+            if (b[0] == 0x20 && b[1] == 0x02) return false;              // 2002::/16 6to4
+            if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00) return false; // 2001:0000::/32 Teredo
+            if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x02 && b[4] == 0x00 && b[5] == 0x00) return false; // 2001:2::/48 benchmarking
+            if (b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x00 && ((b[3] & 0xF0) == 0x10 || (b[3] & 0xF0) == 0x20)) return false; // 2001:10::/28, 2001:20::/28 ORCHID / ORCHIDv2
+            if (b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b) return false; // 64:ff9b::/96 NAT64
             if ((b[0] & 0xe0) != 0x20) return false;                     // restrict to global unicast 2000::/3
             return true;
         }
@@ -1393,9 +1435,27 @@ public static class PluginValidation
             || host.EndsWith(".localhost", StringComparison.Ordinal))
             return false;
         if (!HostCharsRegex.IsMatch(host)) return false;
+
+        if (host.Contains(':'))
+            return IPAddress.TryParse(host, out var v6) && IsPublicIpAddress(v6);
+
+        var labels = host.Split('.');
+        if (labels.Any(l => l.Length == 0)) return false;
+
+        if (labels.All(IsNumericOrHexLabel))
+        {
+            if (labels.Length != 4) return false;
+            foreach (var l in labels)
+            {
+                if (!l.All(char.IsAsciiDigit) || (l.Length > 1 && l[0] == '0') || !byte.TryParse(l, out _))
+                    return false;
+            }
+            return IPAddress.TryParse(host, out var v4) && IsPublicIpAddress(v4);
+        }
+
         if (IPAddress.TryParse(host, out var ip))
             return IsPublicIpAddress(ip);
-        return host.Contains('.');
+        return labels.Length >= 2 && !IsNumericOrHexLabel(labels[^1]);
     }
 
     public static bool IsPublicHttpsUrl(string? rawUrl, out Uri? uri, bool rejectQuery = false)
@@ -1412,6 +1472,19 @@ public static class PluginValidation
         if (!string.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
         if (!parsed.IsDefaultPort || parsed.UserInfo.Length != 0 || parsed.Fragment.Length != 0) return false;
         if (rejectQuery && parsed.Query.Length != 0) return false;
+        var schemeSep = trimmed.IndexOf("://", StringComparison.Ordinal);
+        if (schemeSep >= 0)
+        {
+            var afterScheme = trimmed[(schemeSep + 3)..];
+            var authEnd = afterScheme.IndexOfAny(['/', '?', '#']);
+            var authority = authEnd >= 0 ? afterScheme[..authEnd] : afterScheme;
+            if (!authority.StartsWith('['))
+            {
+                var colon = authority.LastIndexOf(':');
+                var rawHost = colon >= 0 ? authority[..colon] : authority;
+                if (!IsPublicHost(rawHost)) return false;
+            }
+        }
         if (!IsPublicHost(parsed.Host)) return false;
         uri = parsed;
         return true;

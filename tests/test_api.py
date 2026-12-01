@@ -600,6 +600,8 @@ def test_unhandled_exception_is_logged_and_sanitized(setup, monkeypatch, caplog)
         resp = api.get("/v1/mappings")
     assert resp.status_code == 500
     assert resp.json()["code"] == "internal_error"
+    assert resp.headers["cache-control"] == "no-store"
+    assert resp.headers["x-content-type-options"] == "nosniff"
     assert "secret-db-err" not in resp.text
     assert any(rec.name == "xicolab.api" and "Unhandled error" in rec.getMessage() for rec in caplog.records)
 
@@ -709,3 +711,50 @@ def test_loop_only_spawns_archive_flush_when_outbox_non_empty(setup, monkeypatch
     while not flushed and time.time() < deadline:
         time.sleep(0.01)
     assert len(flushed) == 1
+
+
+def test_google_drive_callback_never_exposes_transient_failed_during_exchange(tmp_path, monkeypatch):
+    store = Store(tmp_path / "state")
+    google = Google(store)
+    google.callback_url = "http://127.0.0.1:8765/google/callback"
+    google.clients = {
+        "drive": OAuthClient(client_id="drive-cid", client_secret="drive-sec"),
+        "colab": OAuthClient(client_id="colab-cid", client_secret="colab-sec"),
+    }
+    login_id, _ = google.begin()
+    state = google.flow["state"]
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_code(name, code, verifier=None):
+        assert name == "drive" and code == "auth-code-1" and verifier
+        entered.set()
+        assert release.wait(timeout=3)
+        return {
+            "email": "u@example.test",
+            "scopes": ["openid"],
+            "access": "drive-tok",
+            "refresh": "drive-ref",
+            "expires": time.time() + 3600,
+        }
+
+    monkeypatch.setattr(google, "_code", slow_code)
+    err = []
+
+    def run_cb():
+        try:
+            google.drive_callback(state, "auth-code-1")
+        except Exception as exc:
+            err.append(exc)
+
+    t = threading.Thread(target=run_cb)
+    t.start()
+    assert entered.wait(timeout=2)
+    # Polling progress while token exchange is in flight must stay on "drive", never "failed"
+    assert google.progress(login_id)["step"] == "drive"
+    release.set()
+    t.join(timeout=3)
+    assert not err
+    prog = google.progress(login_id)
+    assert prog["step"] == "colab" and prog["url"]

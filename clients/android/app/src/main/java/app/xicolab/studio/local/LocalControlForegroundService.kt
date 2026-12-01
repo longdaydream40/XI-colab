@@ -26,8 +26,13 @@ object LocalRuntimeHost {
 
     @Synchronized
     fun ensureStarted(context: Context): LocalHttpServer {
-        server?.let { return it }
         val appCtx = context.applicationContext
+        server?.let { existing ->
+            if (!LocalControlForegroundService.isRunning()) {
+                LocalControlForegroundService.start(appCtx)
+            }
+            return existing
+        }
         val store = LocalStateStore(appCtx)
         val google = LocalGoogleAndDrive(store)
         val colab = LocalColabClient(appCtx, google)
@@ -43,6 +48,13 @@ object LocalRuntimeHost {
         server = srv
         LocalControlForegroundService.start(appCtx)
         return srv
+    }
+
+    @Synchronized
+    fun ensureForegroundService(context: Context) {
+        if (server != null && !LocalControlForegroundService.isRunning()) {
+            LocalControlForegroundService.start(context.applicationContext)
+        }
     }
 
     @Synchronized
@@ -65,41 +77,56 @@ object LocalRuntimeHost {
  */
 class LocalControlForegroundService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
+    @Volatile
+    private var destroyed: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
-        activeInstance = this
+        synchronized(this) {
+            destroyed = false
+            activeInstance = this
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val srv = LocalRuntimeHost.currentServer()
         if (srv == null) {
-            releaseWakeLock()
-            stopSelf()
+            promoteToForeground(buildNotification(0, ""))
+            synchronized(this) {
+                if (activeInstance === this) activeInstance = null
+                releaseWakeLock()
+            }
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
             return START_NOT_STICKY
         }
         val activeSessions = LocalRuntimeHost.currentActiveCount()
-        syncWakeLock(activeSessions)
         val notif = buildNotification(activeSessions, srv.baseUrl)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIF_ID, notif)
+        promoteToForeground(notif)
+        synchronized(this) {
+            if (!destroyed) activeInstance = this
         }
+        syncWakeLock(activeSessions)
         return START_NOT_STICKY
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            releaseWakeLock()
-            stopSelf()
+            synchronized(this) {
+                if (activeInstance === this) activeInstance = null
+                releaseWakeLock()
+            }
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
         }
     }
 
+    @Synchronized
     override fun onDestroy() {
+        destroyed = true
         if (activeInstance === this) activeInstance = null
         releaseWakeLock()
         wakeLock = null
@@ -108,14 +135,13 @@ class LocalControlForegroundService : Service() {
 
     @Synchronized
     internal fun syncWakeLock(activeSessions: Int) {
+        if (destroyed) return
         if (activeSessions > 0) {
             val wl = wakeLock ?: (getSystemService(Context.POWER_SERVICE) as PowerManager)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "XIcolab::LocalDirectKeepalive")
                 .apply { setReferenceCounted(false) }
                 .also { wakeLock = it }
-            if (!wl.isHeld) {
-                runCatching { wl.acquire(WAKE_LOCK_TIMEOUT_MS) }
-            }
+            runCatching { wl.acquire(WAKE_LOCK_TIMEOUT_MS) }
         } else {
             releaseWakeLock()
         }
@@ -124,6 +150,14 @@ class LocalControlForegroundService : Service() {
     @Synchronized
     private fun releaseWakeLock() {
         runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
+    }
+
+    private fun promoteToForeground(notif: Notification) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
     }
 
     private fun ensureChannel() {
@@ -140,10 +174,10 @@ class LocalControlForegroundService : Service() {
     private fun buildNotification(activeSessions: Int, url: String): Notification {
         val openIntent = Intent(this, MainActivity::class.java)
         val pi = PendingIntent.getActivity(this, 0, openIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val subtitle = if (activeSessions > 0) {
-            "本地直连运行中 · $activeSessions 台活跃实例（心跳与令牌续签保活中）"
-        } else {
-            "本地直连引擎待命中 · $url"
+        val subtitle = when {
+            activeSessions > 0 -> "本地直连运行中 · $activeSessions 台活跃实例（心跳与令牌续签保活中）"
+            url.isNotEmpty() -> "本地直连引擎待命中 · $url"
+            else -> "本地直连服务正在关闭…"
         }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
@@ -162,6 +196,8 @@ class LocalControlForegroundService : Service() {
         @Volatile
         private var activeInstance: LocalControlForegroundService? = null
 
+        fun isRunning(): Boolean = activeInstance != null
+
         fun start(context: Context) {
             val intent = Intent(context, LocalControlForegroundService::class.java)
             runCatching {
@@ -178,14 +214,15 @@ class LocalControlForegroundService : Service() {
         }
 
         fun updateNotification(context: Context, activeSessions: Int, url: String) {
-            activeInstance?.syncWakeLock(activeSessions)
+            val instance = activeInstance ?: return
+            instance.syncWakeLock(activeSessions)
             val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val openIntent = Intent(context, MainActivity::class.java)
             val pi = PendingIntent.getActivity(context, 0, openIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-            val subtitle = if (activeSessions > 0) {
-                "本地直连运行中 · $activeSessions 台活跃实例（心跳与令牌续签保活中）"
-            } else {
-                "本地直连引擎待命中 · $url"
+            val subtitle = when {
+                activeSessions > 0 -> "本地直连运行中 · $activeSessions 台活跃实例（心跳与令牌续签保活中）"
+                url.isNotEmpty() -> "本地直连引擎待命中 · $url"
+                else -> "本地直连服务正在关闭…"
             }
             val notif = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.mipmap.ic_launcher)

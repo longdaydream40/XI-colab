@@ -35,7 +35,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private CancellationTokenSource? _loginPollCts;
     private CancellationTokenSource? _archivePollCts;
     private LocalHttpServer? _localServer;
-    private XIcolabClient? _client;
+    private volatile XIcolabClient? _client;
     private Window? _hostWindow;
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -1143,7 +1143,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             Snapshot = Snapshot with { Usage = usage };
             ShowToast(L.Pick("余额已刷新", "Balance refreshed."));
         }
-        catch (Exception ex) { ShowToast(FormatError(ex), true); }
+        catch (Exception ex)
+        {
+            if (!ReferenceEquals(_client, client)) return;
+            ShowToast(FormatError(ex), true);
+        }
     }
 
     public bool HasLocalClearedLogs => !string.IsNullOrWhiteSpace(_logsClearedBefore);
@@ -1164,7 +1168,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             }
             ApplyLocalEventFilter();
         }
-        catch (Exception ex) { ShowToast(FormatError(ex), true); }
+        catch (Exception ex)
+        {
+            if (!ReferenceEquals(_client, client)) return;
+            ShowToast(FormatError(ex), true);
+        }
     }
 
     public void ClearLogsLocal()
@@ -1219,7 +1227,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             if (!string.IsNullOrWhiteSpace(_loginDriveUrl)) OpenExternalUrl(_loginDriveUrl);
             StartLoginProgressPolling();
         }
-        catch (Exception ex) { ShowToast(FormatError(ex), true); }
+        catch (Exception ex)
+        {
+            if (!ReferenceEquals(_client, client)) return;
+            ShowToast(FormatError(ex), true);
+        }
     }
 
     public void OpenCurrentLoginBrowserUrl()
@@ -1246,7 +1258,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 ShowToast(L.Pick("Drive 授权完成，请继续第 2 步 Colab 授权", "Drive authorized! Continue with Step 2 (Colab)."));
             }
         }
-        catch (Exception ex) { ShowToast(FormatError(ex), true); }
+        catch (Exception ex)
+        {
+            if (!ReferenceEquals(_client, client)) return;
+            ShowToast(FormatError(ex), true);
+        }
     }
 
     public async Task CompleteGoogleLoginAsync()
@@ -1270,7 +1286,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             ShowToast(L.Pick("Google 双步授权已完成", "Google authorization completed."));
             await RefreshStateAsync(silent: true);
         }
-        catch (Exception ex) { ShowToast(FormatError(ex), true); }
+        catch (Exception ex)
+        {
+            if (!ReferenceEquals(_client, client)) return;
+            ShowToast(FormatError(ex), true);
+        }
     }
 
     public void CancelGoogleLogin()
@@ -1346,7 +1366,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             OnPropertyChanged(nameof(ShowQuickCivitaiKeyPrompt));
             ShowToast(L.Pick("密钥已更新", "Credentials updated."));
         }
-        catch (Exception ex) { ShowToast(FormatError(ex), true); }
+        catch (Exception ex)
+        {
+            if (!ReferenceEquals(_client, client)) return;
+            ShowToast(FormatError(ex), true);
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1385,7 +1409,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             _driveNextPage = JsonRead.NullableString(res, "next_page");
             OnPropertyChanged(nameof(HasMoreDrivePages));
         }
-        catch (Exception ex) { DriveError = FormatError(ex); }
+        catch (Exception ex)
+        {
+            if (!ReferenceEquals(_client, client)) return;
+            DriveError = FormatError(ex);
+        }
     }
 
     public async Task NavigateDriveBreadcrumbAsync(DriveBreadcrumbModel crumb)
@@ -1473,7 +1501,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             Preflight = null;
             ShowToast(L.Pick("目录配置已保存", "Folder mappings saved."));
         }
-        catch (Exception ex) { ShowToast(FormatError(ex), true); }
+        catch (Exception ex)
+        {
+            if (!ReferenceEquals(_client, client)) return;
+            ShowToast(FormatError(ex), true);
+        }
     }
 
     public async Task RunPreflightAsync()
@@ -1490,7 +1522,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 ? L.Pick("网盘目录检查通过！", "Drive check passed!")
                 : L.Pick($"发现 {Preflight.Errors.Count} 处目录问题", $"Found {Preflight.Errors.Count} folder issue(s)."), !Preflight.Ok);
         }
-        catch (Exception ex) { ShowToast(FormatError(ex), true); }
+        catch (Exception ex)
+        {
+            if (!ReferenceEquals(_client, client)) return;
+            ShowToast(FormatError(ex), true);
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -1534,6 +1570,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
         catch (Exception ex)
         {
+            if (!ReferenceEquals(_client, client)) return;
             ShowToast(FormatError(ex), true);
             await RefreshStateAsync(silent: true);
         }
@@ -1552,7 +1589,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             ReplaceSessionInSnapshot(updated);
             ShowToast(L.Pick($"空闲自动关机已更新为 {updated.IdleMinutes} 分钟", $"Idle timeout updated to {updated.IdleMinutes} min."));
         }
-        catch (Exception ex) { ShowToast(FormatError(ex), true); }
+        catch (Exception ex)
+        {
+            if (!ReferenceEquals(_client, client)) return;
+            ShowToast(FormatError(ex), true);
+        }
     }
 
     public async Task StopSessionAsync(string? sessionId = null)
@@ -1576,6 +1617,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
         catch (Exception ex)
         {
+            if (!ReferenceEquals(_client, client)) return;
             ShowToast(FormatError(ex), true);
             await RefreshStateAsync(silent: true);
         }
@@ -1594,7 +1636,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             if (_selectedSessionId == sessionId)
                 SelectedSessionId = remaining.FirstOrDefault()?.Id;
         }
-        catch (Exception ex) { ShowToast(FormatError(ex), true); }
+        catch (Exception ex)
+        {
+            if (!ReferenceEquals(_client, client)) return;
+            ShowToast(FormatError(ex), true);
+        }
     }
 
     private void ReplaceSessionInSnapshot(SessionModel updated)
@@ -1614,7 +1660,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             var creds = await client.WorkbenchAsync(sid);
             if (ReferenceEquals(_client, client)) Workbench = creds;
         }
-        catch (Exception ex) { ShowToast(FormatError(ex), true); }
+        catch (Exception ex)
+        {
+            if (!ReferenceEquals(_client, client)) return;
+            ShowToast(FormatError(ex), true);
+        }
     }
 
     public void OpenWorkbenchInExternalBrowser()
@@ -1708,6 +1758,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         try
         {
             await client.DownloadAsync(payload, targetSid);
+            if (!ReferenceEquals(_client, client)) return;
             DownloadUrlInput = "";
             DownloadFilename = "";
             DownloadFileId = "";
@@ -1717,6 +1768,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
         catch (Exception ex)
         {
+            if (!ReferenceEquals(_client, client)) return;
             ShowToast(FormatError(ex), true);
             await RefreshStateAsync(silent: true);
         }
@@ -1746,7 +1798,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             ShowToast(L.Pick("反馈已提交", "Feedback sent."));
             if (!receipt.IsTerminal) StartArchivePolling();
         }
-        catch (Exception ex) { ShowToast(FormatError(ex), true); }
+        catch (Exception ex)
+        {
+            if (!ReferenceEquals(_client, client)) return;
+            ShowToast(FormatError(ex), true);
+        }
     }
 
     private void StartArchivePolling()
@@ -1776,10 +1832,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 if (token.IsCancellationRequested || client is null) break;
                 foreach (var rec in pending)
                 {
-                    if (token.IsCancellationRequested) break;
+                    if (token.IsCancellationRequested || !ReferenceEquals(_client, client)) break;
                     try
                     {
                         var res = await client.ArchiveAsync(rec.Id, token);
+                        if (token.IsCancellationRequested || !ReferenceEquals(_client, client)) break;
                         var updated = rec with
                         {
                             State = JsonRead.NullableString(res, "state") ?? rec.State,
@@ -1789,6 +1846,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                         {
                             await dispatcher.InvokeAsync(() =>
                             {
+                                if (token.IsCancellationRequested || !ReferenceEquals(_client, client)) return;
                                 var idx = ArchiveReceipts.IndexOf(rec);
                                 if (idx >= 0) ArchiveReceipts[idx] = updated;
                             });
@@ -2024,6 +2082,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
         catch (Exception ex)
         {
+            if (!ReferenceEquals(_client, client)) return;
             PluginPreview = null;
             PluginInspectError = FormatError(ex);
             ShowToast(PluginInspectError, true);
@@ -2067,6 +2126,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                     auto_launch_cpu = PluginAutoCpu,
                     auto_release_cpu = PluginAutoCpu
                 });
+                if (!ReferenceEquals(_client, client)) return;
                 ShowToast(L.Pick("已启动一键下载部署任务", "One-click deploy started."));
             }
             PluginPreview = null;
@@ -2075,6 +2135,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
         catch (Exception ex)
         {
+            if (!ReferenceEquals(_client, client)) return;
             ShowToast(FormatError(ex), true);
         }
     }
@@ -2086,10 +2147,16 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         try
         {
             await client.TogglePluginAsync(pluginId, enabled);
+            if (!ReferenceEquals(_client, client)) return;
             await RefreshStateAsync(silent: true);
+            if (!ReferenceEquals(_client, client)) return;
             ShowToast(enabled ? L.Pick("已启用插件", "Plugin enabled.") : L.Pick("已停用插件", "Plugin disabled."));
         }
-        catch (Exception ex) { ShowToast(FormatError(ex), true); }
+        catch (Exception ex)
+        {
+            if (!ReferenceEquals(_client, client)) return;
+            ShowToast(FormatError(ex), true);
+        }
     }
 
     public async Task UpdatePluginAsync(string pluginId)
@@ -2099,10 +2166,16 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         try
         {
             await client.UpdatePluginAsync(pluginId);
+            if (!ReferenceEquals(_client, client)) return;
             await RefreshStateAsync(silent: true);
+            if (!ReferenceEquals(_client, client)) return;
             ShowToast(L.Pick("已检查并同步插件最新配置", "Plugin updated."));
         }
-        catch (Exception ex) { ShowToast(FormatError(ex), true); }
+        catch (Exception ex)
+        {
+            if (!ReferenceEquals(_client, client)) return;
+            ShowToast(FormatError(ex), true);
+        }
     }
 
     public async Task DeployPluginAsync(InstalledPluginModel plugin)
@@ -2119,10 +2192,16 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
                 auto_launch_cpu = true,
                 auto_release_cpu = true
             });
+            if (!ReferenceEquals(_client, client)) return;
             await RefreshStateAsync(silent: true);
+            if (!ReferenceEquals(_client, client)) return;
             ShowToast(L.Pick($"已开始补齐「{plugin.Name}」的缺失模型与工作流", $"Deploying '{plugin.Name}'..."));
         }
-        catch (Exception ex) { ShowToast(FormatError(ex), true); }
+        catch (Exception ex)
+        {
+            if (!ReferenceEquals(_client, client)) return;
+            ShowToast(FormatError(ex), true);
+        }
     }
 
     public async Task UninstallPluginAsync(string pluginId)
@@ -2132,10 +2211,16 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         try
         {
             await client.UninstallPluginAsync(pluginId, deleteWorkflows: false);
+            if (!ReferenceEquals(_client, client)) return;
             await RefreshStateAsync(silent: true);
+            if (!ReferenceEquals(_client, client)) return;
             ShowToast(L.Pick("已卸载插件（网盘大模型已保留）", "Plugin uninstalled (Drive models kept)."));
         }
-        catch (Exception ex) { ShowToast(FormatError(ex), true); }
+        catch (Exception ex)
+        {
+            if (!ReferenceEquals(_client, client)) return;
+            ShowToast(FormatError(ex), true);
+        }
     }
 
     public async Task CancelPluginJobAsync()
@@ -2146,10 +2231,16 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         try
         {
             await client.CancelPluginJobAsync(jobId);
+            if (!ReferenceEquals(_client, client)) return;
             await RefreshStateAsync(silent: true);
+            if (!ReferenceEquals(_client, client)) return;
             ShowToast(L.Pick("已请求取消部署任务", "Cancellation requested."));
         }
-        catch (Exception ex) { ShowToast(FormatError(ex), true); }
+        catch (Exception ex)
+        {
+            if (!ReferenceEquals(_client, client)) return;
+            ShowToast(FormatError(ex), true);
+        }
     }
 
     private void NotifyLoginProps()

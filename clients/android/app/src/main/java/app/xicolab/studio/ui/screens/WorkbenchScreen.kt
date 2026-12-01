@@ -56,6 +56,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -183,7 +184,25 @@ fun WorkbenchScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean)
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        IconButton(onClick = { webViewRef?.reload() ?: vm.loadWorkbench() }, modifier = Modifier.size(34.dp)) {
+                        IconButton(
+                            onClick = {
+                                val wv = webViewRef
+                                if (wv != null && workbench != null) {
+                                    val curUrl = wv.url
+                                    if (curUrl.isNullOrBlank() ||
+                                        curUrl.equals("about:blank", ignoreCase = true) ||
+                                        curUrl.startsWith("chrome-error://", ignoreCase = true)
+                                    ) {
+                                        wv.loadUrl(workbench.url.toString())
+                                    } else {
+                                        wv.reload()
+                                    }
+                                } else {
+                                    vm.loadWorkbench()
+                                }
+                            },
+                            modifier = Modifier.size(34.dp)
+                        ) {
                             Icon(Icons.Rounded.Refresh, contentDescription = t("刷新", "Reload"), tint = pal.textSecondary, modifier = Modifier.size(18.dp))
                         }
                         if (workbench != null) {
@@ -241,11 +260,16 @@ fun WorkbenchScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean)
                     }
                 }
                 else -> {
-                    ComfySecureWebView(
-                        workbench = workbench,
-                        onProgress = { pageProgress = it },
-                        onWebViewReady = { webViewRef = it }
-                    )
+                    key(workbench.url.toString()) {
+                        ComfySecureWebView(
+                            workbench = workbench,
+                            onProgress = { pageProgress = it },
+                            onWebViewReady = { webViewRef = it },
+                            onWebViewDisposed = { disposed ->
+                                if (webViewRef === disposed) webViewRef = null
+                            }
+                        )
+                    }
                     if (pageProgress < 100) {
                         Box(modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)) {
                             GlassBadge(
@@ -287,11 +311,13 @@ fun WorkbenchScreen(ui: ComfyUiState, vm: ComfyViewModel, isWideLayout: Boolean)
 private fun ComfySecureWebView(
     workbench: WorkbenchSessionInfo,
     onProgress: (Int) -> Unit,
-    onWebViewReady: (WebView) -> Unit
+    onWebViewReady: (WebView) -> Unit,
+    onWebViewDisposed: (WebView) -> Unit
 ) {
     val activeUrl = workbench.url.toString()
     val latestWorkbench by rememberUpdatedState(workbench)
     val latestOnProgress by rememberUpdatedState(onProgress)
+    val latestOnDisposed by rememberUpdatedState(onWebViewDisposed)
     var lastLoadedUrl by remember { mutableStateOf<String?>(null) }
     var holder by remember { mutableStateOf<WebView?>(null) }
     var pendingFiles by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
@@ -307,7 +333,11 @@ private fun ComfySecureWebView(
         onDispose {
             pendingFiles?.onReceiveValue(null)
             pendingFiles = null
-            holder?.apply { stopLoading(); destroy() }
+            holder?.let { wv ->
+                wv.stopLoading()
+                wv.destroy()
+                latestOnDisposed(wv)
+            }
             holder = null
         }
     }
@@ -331,9 +361,7 @@ private fun ComfySecureWebView(
                 webChromeClient = object : WebChromeClient() {
                     override fun onProgressChanged(view: WebView?, newProgress: Int) = latestOnProgress(newProgress)
                     override fun onShowFileChooser(webView: WebView, callback: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
-                        val page = webView.url?.let(Uri::parse)
-                        val active = Uri.parse(lastLoadedUrl.orEmpty())
-                        if (page?.scheme != "https" || page.host != active.host || (page.port != -1 && page.port != 443) || pendingFiles != null) {
+                        if (!WorkbenchAuthGuard.shouldAllowNavigation(webView.url, latestWorkbench.url) || pendingFiles != null) {
                             return false
                         }
                         pendingFiles = callback

@@ -55,14 +55,25 @@ class Store:
     def _rotate_events(self, file: Path):
         with file.open("r", encoding="utf-8", errors="replace") as src:
             tail = list(deque(src, maxlen=EVENTS_RETAIN_LINES))
+        max_bytes = max(1, EVENTS_MAX_BYTES // 2)
+        kept = []
+        total = 0
+        for line in reversed(tail):
+            raw_line = line if line.endswith("\n") else line + "\n"
+            line_bytes = len(raw_line.encode("utf-8"))
+            if kept and total + line_bytes > max_bytes:
+                break
+            kept.append(raw_line)
+            total += line_bytes
+        kept.reverse()
         tmp = None
         try:
             with tempfile.NamedTemporaryFile(
                 mode="w", encoding="utf-8", dir=self.path, delete=False
             ) as dst:
                 tmp = Path(dst.name)
-                for line in tail:
-                    dst.write(line if line.endswith("\n") else line + "\n")
+                for line in kept:
+                    dst.write(line)
                 dst.flush()
                 os.fsync(dst.fileno())
             os.replace(tmp, file)
@@ -86,22 +97,26 @@ class Store:
         if limit <= 0:
             return []
         with self.lock:
-            out = deque(maxlen=limit)
             try:
                 with (self.path / "events.jsonl").open(encoding="utf-8", errors="replace") as f:
-                    for line in f:
-                        text = line.strip()
-                        if not text:
-                            continue
-                        try:
-                            row = json.loads(text)
-                        except json.JSONDecodeError:
-                            continue
-                        if isinstance(row, dict):
-                            out.append(row)
+                    lines = f.readlines()
             except FileNotFoundError:
                 return []
-            return list(out)
+            out = []
+            for line in reversed(lines):
+                text = line.strip()
+                if not text:
+                    continue
+                try:
+                    row = json.loads(text)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(row, dict):
+                    out.append(row)
+                    if len(out) >= limit:
+                        break
+            out.reverse()
+            return out
 
     def mappings(self):
         return schema.Mappings.model_validate(self.get("mappings.json", {"folders": {}}))

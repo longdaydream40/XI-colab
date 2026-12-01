@@ -12,14 +12,22 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Locale
 
+internal fun JSONObject.optStr(key: String, default: String = ""): String =
+    if (isNull(key)) default else optString(key, default)
+
+internal fun JSONArray.optStr(index: Int, default: String = ""): String =
+    if (isNull(index)) default else optString(index, default)
+
 data class LocalOAuthCreds(val clientId: String, val clientSecret: String)
 
 data class LocalHttpResponse(
     val status: Int,
     val body: ByteArray,
     val contentType: String = "",
-    val headers: Map<String, String> = emptyMap()
+    val headers: Map<String, String> = emptyMap(),
+    val truncated: Boolean = false
 ) {
+    val location: String? get() = headers["location"]
     fun text(): String = String(body, StandardCharsets.UTF_8)
 }
 
@@ -47,8 +55,8 @@ class LocalGoogleAndDrive(private val store: LocalStateStore) {
 
     fun loadDriveOAuthClient(): LocalOAuthCreds? {
         val obj = store.getObject("drive-oauth.json")
-        val cid = obj.optString("client_id", "").trim()
-        val sec = obj.optString("client_secret", "").trim()
+        val cid = obj.optStr("client_id", "").trim()
+        val sec = obj.optStr("client_secret", "").trim()
         return if (cid.isNotEmpty() && sec.isNotEmpty()) LocalOAuthCreds(cid, sec) else null
     }
 
@@ -59,8 +67,8 @@ class LocalGoogleAndDrive(private val store: LocalStateStore) {
             throw LocalProblemException("invalid_oauth_json", "Invalid JSON syntax for Google Drive OAuth config.", 422)
         }
         val section = root.optJSONObject("installed") ?: root.optJSONObject("web") ?: root
-        val cid = section.optString("client_id", "").trim()
-        val sec = section.optString("client_secret", "").trim()
+        val cid = section.optStr("client_id", "").trim()
+        val sec = section.optStr("client_secret", "").trim()
         saveDriveOAuthManual(cid, sec)
         return LocalOAuthCreds(cid, sec)
     }
@@ -81,8 +89,8 @@ class LocalGoogleAndDrive(private val store: LocalStateStore) {
 
     fun statusJson(): JSONObject {
         val grants = store.getObject("grants.json")
-        val d = grants.optJSONObject("drive")?.optString("email", "")?.takeIf { it.isNotEmpty() }
-        val c = grants.optJSONObject("colab")?.optString("email", "")?.takeIf { it.isNotEmpty() }
+        val d = grants.optJSONObject("drive")?.optStr("email", "")?.takeIf { it.isNotEmpty() }
+        val c = grants.optJSONObject("colab")?.optStr("email", "")?.takeIf { it.isNotEmpty() }
         return JSONObject()
             .put("drive", d ?: JSONObject.NULL)
             .put("colab", c ?: JSONObject.NULL)
@@ -159,44 +167,58 @@ class LocalGoogleAndDrive(private val store: LocalStateStore) {
         synchronized(tokenLock) {
             store.putObject("grants.json", grants)
         }
-        synchronized(flowLock) { flow = null }
+        synchronized(flowLock) {
+            if (flow === active) flow = null
+        }
         return statusJson()
     }
 
-    fun getAccessToken(service: String): Pair<String, Int> = synchronized(tokenLock) {
-        val grants = store.getObject("grants.json")
-        val grant = grants.optJSONObject(service)
-            ?: throw LocalProblemException("google_sign_in_required", "Complete $service authorization.", 401)
-        val client = if (service == "drive") {
-            loadDriveOAuthClient() ?: throw LocalProblemException("oauth_not_configured", "Drive OAuth client missing.", 401)
-        } else {
-            COLAB_CLIENT
-        }
-        val now = nowEpoch()
-        val expires = grant.optLong("expires", 0L)
-        if (expires < now + 180L) {
-            val refresh = grant.optString("refresh", "")
-            val payload = exchangeToken(
-                service,
-                client,
-                mapOf("grant_type" to "refresh_token", "refresh_token" to refresh)
-            )
-            val access = payload.optString("access_token", "")
-            val expiresIn = payload.optInt("expires_in", 0)
-            if (access.isEmpty() || expiresIn < 1) {
-                throw LocalProblemException("google_unavailable", "Google token service returned invalid data.", 502)
+    fun getAccessToken(service: String): Pair<String, Int> {
+        val cachedGrant = store.getObject("grants.json").optJSONObject(service)
+        if (cachedGrant != null) {
+            val nowFast = nowEpoch()
+            val expiresFast = cachedGrant.optLong("expires", 0L)
+            val cachedAccess = cachedGrant.optStr("access", "")
+            if (expiresFast >= nowFast + 180L && cachedAccess.isNotEmpty()) {
+                return cachedAccess to (expiresFast - nowFast).toInt().coerceAtLeast(1)
             }
-            val latestGrants = store.getObject("grants.json")
-            val latestGrant = latestGrants.optJSONObject(service) ?: grant
-            val refreshedAt = nowEpoch()
-            latestGrant.put("access", access)
-            latestGrant.put("expires", refreshedAt + expiresIn)
-            payload.optString("refresh_token", "").takeIf { it.isNotEmpty() }?.let { latestGrant.put("refresh", it) }
-            latestGrants.put(service, latestGrant)
-            store.putObject("grants.json", latestGrants)
-            return@synchronized access to expiresIn
         }
-        return@synchronized grant.optString("access", "") to (expires - now).toInt().coerceAtLeast(1)
+        return synchronized(tokenLock) {
+            val grants = store.getObject("grants.json")
+            val grant = grants.optJSONObject(service)
+                ?: throw LocalProblemException("google_sign_in_required", "Complete $service authorization.", 401)
+            val client = if (service == "drive") {
+                loadDriveOAuthClient() ?: throw LocalProblemException("oauth_not_configured", "Drive OAuth client missing.", 401)
+            } else {
+                COLAB_CLIENT
+            }
+            val now = nowEpoch()
+            val expires = grant.optLong("expires", 0L)
+            val currentAccess = grant.optStr("access", "")
+            if (expires < now + 180L || currentAccess.isEmpty()) {
+                val refresh = grant.optStr("refresh", "")
+                val payload = exchangeToken(
+                    service,
+                    client,
+                    mapOf("grant_type" to "refresh_token", "refresh_token" to refresh)
+                )
+                val access = payload.optStr("access_token", "")
+                val expiresIn = payload.optInt("expires_in", 0)
+                if (access.isEmpty() || expiresIn < 1) {
+                    throw LocalProblemException("google_unavailable", "Google token service returned invalid data.", 502)
+                }
+                val latestGrants = store.getObject("grants.json")
+                val latestGrant = latestGrants.optJSONObject(service) ?: grant
+                val refreshedAt = nowEpoch()
+                latestGrant.put("access", access)
+                latestGrant.put("expires", refreshedAt + expiresIn)
+                payload.optStr("refresh_token", "").takeIf { it.isNotEmpty() }?.let { latestGrant.put("refresh", it) }
+                latestGrants.put(service, latestGrant)
+                store.putObject("grants.json", latestGrants)
+                return@synchronized access to expiresIn
+            }
+            return@synchronized currentAccess to (expires - now).toInt().coerceAtLeast(1)
+        }
     }
 
     private fun exchangeCode(
@@ -216,10 +238,10 @@ class LocalGoogleAndDrive(private val store: LocalStateStore) {
                 "code_verifier" to verifier
             )
         )
-        val access = payload.optString("access_token", "")
-        val refresh = payload.optString("refresh_token", "")
+        val access = payload.optStr("access_token", "")
+        val refresh = payload.optStr("refresh_token", "")
         val expiresIn = payload.optInt("expires_in", 0)
-        val granted = parseScopes(payload.optString("scope", ""))
+        val granted = parseScopes(payload.optStr("scope", ""))
         val minimum = if (name == "drive") {
             DRIVE_SCOPES_SET - "openid"
         } else {
@@ -234,7 +256,7 @@ class LocalGoogleAndDrive(private val store: LocalStateStore) {
             throw LocalProblemException("google_identity_unavailable", "Could not verify Google account identity.", 502)
         }
         val emailVerified = userObj.optBoolean("email_verified", false)
-        val email = userObj.optString("email", "").trim()
+        val email = userObj.optStr("email", "").trim()
         if (!emailVerified || email.isEmpty()) {
             throw LocalProblemException("google_identity_unavailable", "Google account email is missing or unverified.", 502)
         }
@@ -266,12 +288,12 @@ class LocalGoogleAndDrive(private val store: LocalStateStore) {
         val payload = runCatching { JSONObject(body) }.getOrElse {
             throw LocalProblemException("google_unavailable", "Google token service returned invalid data.", 502)
         }
-        val access = payload.optString("access_token", "")
+        val access = payload.optStr("access_token", "")
         val expiresIn = payload.optInt("expires_in", 0)
         if (access.isEmpty() || expiresIn < 1) {
             throw LocalProblemException("google_unavailable", "Google token service returned invalid data.", 502)
         }
-        val granted = parseScopes(payload.optString("scope", ""))
+        val granted = parseScopes(payload.optStr("scope", ""))
         if (name == "drive" && !isDriveScopeIsolated(granted)) {
             throw LocalProblemException("drive_scope_not_isolated", "The Drive grant contains unrelated scopes.", 403)
         }
@@ -320,15 +342,15 @@ class LocalGoogleAndDrive(private val store: LocalStateStore) {
                 val f = files.optJSONObject(i) ?: continue
                 items.put(
                     JSONObject()
-                        .put("id", f.optString("id", ""))
-                        .put("name", f.optString("name", ""))
+                        .put("id", f.optStr("id", ""))
+                        .put("name", f.optStr("name", ""))
                         .put("writable", f.optJSONObject("capabilities")?.optBoolean("canAddChildren", false) ?: false)
                 )
             }
         }
         return JSONObject()
             .put("items", items)
-            .put("next_page", res.optString("nextPageToken", "").ifEmpty { JSONObject.NULL })
+            .put("next_page", res.optStr("nextPageToken", "").ifEmpty { JSONObject.NULL })
     }
 
     fun resolveFolder(folderId: String, relative: String?, requireWrite: Boolean): JSONObject {
@@ -344,7 +366,7 @@ class LocalGoogleAndDrive(private val store: LocalStateStore) {
         validateFolder(item, requireWrite)
         return JSONObject()
             .put("id", item.getString("id"))
-            .put("name", item.optString("name", ""))
+            .put("name", item.optStr("name", ""))
             .put("writable", item.optJSONObject("capabilities")?.optBoolean("canAddChildren", false) ?: false)
     }
 
@@ -376,7 +398,7 @@ class LocalGoogleAndDrive(private val store: LocalStateStore) {
         }
         return JSONObject()
             .put("id", item.getString("id"))
-            .put("name", item.optString("name", ""))
+            .put("name", item.optStr("name", ""))
             .put("writable", item.optJSONObject("capabilities")?.optBoolean("canAddChildren", false) ?: false)
     }
 
@@ -400,10 +422,10 @@ class LocalGoogleAndDrive(private val store: LocalStateStore) {
             val arr = res.optJSONArray("files")
             if (arr != null) {
                 for (i in 0 until arr.length()) {
-                    arr.optJSONObject(i)?.optString("name", "")?.takeIf { it.isNotEmpty() }?.let { names.add(it) }
+                    arr.optJSONObject(i)?.optStr("name", "")?.takeIf { it.isNotEmpty() }?.let { names.add(it) }
                 }
             }
-            page = res.optString("nextPageToken", "").ifEmpty { null }
+            page = res.optStr("nextPageToken", "").ifEmpty { null }
             if (page == null) return names
         }
         return names
@@ -439,14 +461,14 @@ class LocalGoogleAndDrive(private val store: LocalStateStore) {
     }
 
     fun archiveEvent(folderId: String, row: JSONObject) {
-        val stamp = row.optString("at", LocalStateStore.utcStamp())
+        val stamp = row.optStr("at", LocalStateStore.utcStamp())
         val date = stamp.take(10).ifEmpty { "unknown-date" }
         val hour = if (stamp.length >= 13) stamp.substring(11, 13) else "00"
-        val sessionSeg = row.optString("session_id", "").ifBlank { "general" }
+        val sessionSeg = row.optStr("session_id", "").ifBlank { "general" }
         val targetDir = ensureFolderPath(folderId, "$date/$hour/$sessionSeg")
         val targetId = targetDir.getString("id")
-        val eventName = row.optString("event", "feedback")
-        val archiveId = row.optString("archive_id", LocalStateStore.randomUrlSafe(12))
+        val eventName = row.optStr("event", "feedback")
+        val archiveId = row.optStr("archive_id", LocalStateStore.randomUrlSafe(12))
         val filename = "$eventName-$archiveId.json"
         if (matchChild(targetId, filename, isFolder = false) != null) return
         uploadFile(targetId, filename, row.toString().toByteArray(StandardCharsets.UTF_8), "application/json")
@@ -473,8 +495,8 @@ class LocalGoogleAndDrive(private val store: LocalStateStore) {
         while (it.hasNext()) {
             val key = it.next()
             val bind = folders.optJSONObject(key) ?: continue
-            val fid = bind.optString("folder_id", "")
-            val rel = bind.optString("relative", "")
+            val fid = bind.optStr("folder_id", "")
+            val rel = bind.optStr("relative", "")
             try {
                 resolved.put(key, resolveFolder(fid, rel, key in WRITE_CATEGORIES))
             } catch (ex: LocalProblemException) {
@@ -514,7 +536,7 @@ class LocalGoogleAndDrive(private val store: LocalStateStore) {
     }
 
     private fun validateFolder(item: JSONObject, requireWrite: Boolean) {
-        if (item.optBoolean("trashed", false) || item.optString("mimeType", "") != FOLDER_MIME) {
+        if (item.optBoolean("trashed", false) || item.optStr("mimeType", "") != FOLDER_MIME) {
             throw LocalProblemException("drive_not_folder", "Selected Google Drive item is not an active folder.", 422)
         }
         val canAdd = item.optJSONObject("capabilities")?.optBoolean("canAddChildren", false) ?: false
@@ -613,7 +635,11 @@ class LocalGoogleAndDrive(private val store: LocalStateStore) {
             return if ('?' in url) "$url&$qs" else "$url?$qs"
         }
 
-        internal fun readBounded(stream: InputStream, maxBytes: Int): ByteArray {
+        internal fun readBoundedWithTruncation(
+            stream: InputStream,
+            maxBytes: Int,
+            truncateOnLimit: Boolean = false
+        ): Pair<ByteArray, Boolean> {
             stream.use { input ->
                 val out = ByteArrayOutputStream()
                 val buf = ByteArray(8192)
@@ -621,15 +647,23 @@ class LocalGoogleAndDrive(private val store: LocalStateStore) {
                 while (true) {
                     val n = input.read(buf)
                     if (n < 0) break
-                    total += n
-                    if (total > maxBytes) {
+                    if (n > maxBytes - total) {
+                        if (truncateOnLimit) {
+                            val keep = (maxBytes - total).coerceAtLeast(0)
+                            if (keep > 0) out.write(buf, 0, keep)
+                            return out.toByteArray() to true
+                        }
                         throw LocalProblemException("response_too_large", "Remote response exceeded size limit.", 422)
                     }
                     out.write(buf, 0, n)
+                    total += n
                 }
-                return out.toByteArray()
+                return out.toByteArray() to false
             }
         }
+
+        internal fun readBounded(stream: InputStream, maxBytes: Int): ByteArray =
+            readBoundedWithTruncation(stream, maxBytes, truncateOnLimit = false).first
 
         fun httpCallRaw(
             method: String,
@@ -637,7 +671,8 @@ class LocalGoogleAndDrive(private val store: LocalStateStore) {
             headers: Map<String, String> = emptyMap(),
             body: ByteArray? = null,
             readTimeoutMs: Int = 35_000,
-            maxBytes: Int = DEFAULT_MAX_HTTP_BYTES
+            maxBytes: Int = DEFAULT_MAX_HTTP_BYTES,
+            truncateOnLimit: Boolean = false
         ): LocalHttpResponse {
             val conn = URL(urlStr).openConnection() as HttpURLConnection
             try {
@@ -658,14 +693,18 @@ class LocalGoogleAndDrive(private val store: LocalStateStore) {
                 }
                 val code = conn.responseCode
                 val stream = if (code in 200..399) conn.inputStream else conn.errorStream
-                val bytes = if (stream != null) readBounded(stream, maxBytes) else ByteArray(0)
+                val (bytes, truncated) = if (stream != null) {
+                    readBoundedWithTruncation(stream, maxBytes, truncateOnLimit)
+                } else {
+                    ByteArray(0) to false
+                }
                 val respHeaders = mutableMapOf<String, String>()
                 conn.headerFields?.forEach { (k, vals) ->
                     if (k != null && !vals.isNullOrEmpty()) {
                         respHeaders[k.lowercase(Locale.US)] = vals.first()
                     }
                 }
-                return LocalHttpResponse(code, bytes, respHeaders["content-type"].orEmpty(), respHeaders)
+                return LocalHttpResponse(code, bytes, respHeaders["content-type"].orEmpty(), respHeaders, truncated)
             } finally {
                 conn.disconnect()
             }

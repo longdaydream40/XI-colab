@@ -98,7 +98,7 @@ class LocalColabClient(
         try {
             val getRes = colabRequest("GET", path, readTimeoutMs = 30_000)
             parseAssignment(getRes)?.let { return it }
-            val xsrf = getRes.optString("token", "")
+            val xsrf = getRes.optStr("token", "")
             if (xsrf.isEmpty()) throw LocalProblemException("colab_allocation_http", "Missing XSRF token from Colab assign endpoint.", 502)
             val postRes = colabRequest("POST", path, mapOf("X-Goog-Colab-Token" to xsrf), readTimeoutMs = 210_000)
             return parseAssignment(postRes)
@@ -119,7 +119,7 @@ class LocalColabClient(
         if (lookup(endpoint) == null) return
         val path = "/tun/m/unassign/${encPathSegment(endpoint)}"
         val getRes = colabRequest("GET", path, readTimeoutMs = 20_000)
-        val xsrf = getRes.optString("token", "")
+        val xsrf = getRes.optStr("token", "")
         colabRequest("POST", path, mapOf("X-Goog-Colab-Token" to xsrf), readTimeoutMs = 25_000)
         repeat(8) {
             if (lookup(endpoint) == null) return
@@ -157,8 +157,8 @@ class LocalColabClient(
         val data = JSONObject(body)
         val contentObj = data.optJSONObject("content")
         if (contentObj != null) return contentObj
-        var raw = data.optString("content", "")
-        if (data.optString("format", "").equals("base64", ignoreCase = true)) {
+        var raw = data.optStr("content", "")
+        if (data.optStr("format", "").equals("base64", ignoreCase = true)) {
             raw = String(Base64.decode(raw, Base64.DEFAULT), StandardCharsets.UTF_8)
         }
         return JSONObject(raw)
@@ -247,7 +247,7 @@ class LocalColabClient(
         if (gStatus == 200 && gBody.trim().startsWith("[")) {
             val arr = JSONArray(gBody)
             if (arr.length() > 0) {
-                arr.optJSONObject(0)?.optString("id", "")?.takeIf { it.isNotEmpty() }?.let { return it }
+                arr.optJSONObject(0)?.optStr("id", "")?.takeIf { it.isNotEmpty() }?.let { return it }
             }
         }
         val (pStatus, pBody) = LocalGoogleAndDrive.httpCall(
@@ -258,7 +258,7 @@ class LocalColabClient(
             readTimeoutMs = 15_000
         )
         if (pStatus == 200 || pStatus == 201) {
-            return JSONObject(pBody).optString("id", "").takeIf { it.isNotEmpty() }
+            return JSONObject(pBody).optStr("id", "").takeIf { it.isNotEmpty() }
         }
         return null
     }
@@ -282,8 +282,8 @@ class LocalColabClient(
             runCatching { raw.close() }
             throw ex
         }
-        socket.soTimeout = 30_000
         socket.use { sock ->
+            sock.soTimeout = 30_000
             sock.sslParameters = sock.sslParameters.apply {
                 endpointIdentificationAlgorithm = "HTTPS"
             }
@@ -352,7 +352,7 @@ class LocalColabClient(
                 if (opcode == 0x1) {
                     val txt = String(payload, StandardCharsets.UTF_8)
                     if (msgId in txt && "\"execute_reply\"" in txt) {
-                        val status = runCatching { JSONObject(txt).optJSONObject("content")?.optString("status") }.getOrNull()
+                        val status = runCatching { JSONObject(txt).optJSONObject("content")?.optStr("status") }.getOrNull()
                         runCatching { writeWsFrame(out, 0x8, ByteArray(0)) }
                         return !status.equals("error", ignoreCase = true)
                     }
@@ -388,10 +388,10 @@ class LocalColabClient(
             URLEncoder.encode(v, "UTF-8").replace("+", "%20")
 
         internal fun parseAssignmentObject(obj: JSONObject): LocalColabAssignment? {
-            val ep = obj.optString("endpoint", "")
+            val ep = obj.optStr("endpoint", "")
             val proxy = obj.optJSONObject("runtimeProxyInfo") ?: return null
-            val url = proxy.optString("url", "").trimEnd('/')
-            val tok = proxy.optString("token", "")
+            val url = proxy.optStr("url", "").trimEnd('/')
+            val tok = proxy.optStr("token", "")
             if (ep.isEmpty() || url.isEmpty() || tok.isEmpty()) return null
             val uri = runCatching { URI.create(url) }.getOrElse {
                 throw LocalProblemException("colab_proxy", "Unexpected Colab runtime proxy endpoint.", 502)
@@ -422,17 +422,25 @@ class LocalColabClient(
             val statusLine = lines[0]
             if (!(statusLine.startsWith("HTTP/1.1 101 ") || statusLine == "HTTP/1.1 101")) return false
             var actualAccept: String? = null
+            var upgradeOk = false
+            var connectionOk = false
             for (i in 1 until lines.size) {
                 val sep = lines[i].indexOf(':')
                 if (sep > 0) {
                     val key = lines[i].substring(0, sep).trim().lowercase(Locale.US)
-                    if (key == "sec-websocket-accept") {
-                        actualAccept = lines[i].substring(sep + 1).trim()
-                        break
+                    val value = lines[i].substring(sep + 1).trim()
+                    when (key) {
+                        "sec-websocket-accept" -> actualAccept = value
+                        "upgrade" -> if (value.split(',').any { it.trim().equals("websocket", ignoreCase = true) }) {
+                            upgradeOk = true
+                        }
+                        "connection" -> if (value.split(',').any { it.trim().equals("upgrade", ignoreCase = true) }) {
+                            connectionOk = true
+                        }
                     }
                 }
             }
-            if (actualAccept.isNullOrEmpty()) return false
+            if (!upgradeOk || !connectionOk || actualAccept.isNullOrEmpty()) return false
             return LocalGoogleAndDrive.constantTimeEquals(actualAccept, computeWsAccept(wsKey))
         }
 
@@ -452,6 +460,9 @@ class LocalColabClient(
                     else -> 0
                 }
                 if (state == 4) break
+            }
+            if (state != 4) {
+                throw IOException("Incomplete or oversized HTTP response header during WebSocket handshake.")
             }
             return String(out.toByteArray(), StandardCharsets.US_ASCII)
         }
@@ -497,6 +508,7 @@ class LocalColabClient(
             val opcode = hdr[0].toInt() and 0x0F
             val masked = (hdr[1].toInt() and 0x80) != 0
             var len = (hdr[1].toInt() and 0x7F).toLong()
+            if (opcode >= 0x8 && len > 125L) return null
             if (len == 126L) {
                 val ext = readExact(input, 2) ?: return null
                 len = (((ext[0].toInt() and 0xFF) shl 8) or (ext[1].toInt() and 0xFF)).toLong()

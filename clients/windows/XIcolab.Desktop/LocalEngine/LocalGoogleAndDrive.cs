@@ -49,7 +49,7 @@ public sealed class LocalGoogleAndDrive : IDisposable
 
     private static readonly HashSet<string> DriveScopeSet = new(DriveScopes, StringComparer.Ordinal);
     private static readonly HashSet<string> ColabScopeSet = new(ColabScopes, StringComparer.Ordinal);
-    private static readonly HashSet<string> WriteCategories = new(StringComparer.Ordinal) { "logs", "output", "workflows", "input" };
+    private static readonly HashSet<string> WriteCategories = new(StringComparer.Ordinal) { "logs", "output", "input" };
 
     private readonly LocalStateStore _store;
     private readonly HttpClient _http = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
@@ -58,6 +58,7 @@ public sealed class LocalGoogleAndDrive : IDisposable
     };
     private readonly SemaphoreSlim _tokenLock = new(1, 1);
     private readonly object _flowLock = new();
+    private volatile bool _disposed;
     private LoginFlow? _flow;
     public string CallbackUrl { get; set; } = "http://127.0.0.1:8765/google/callback";
 
@@ -198,6 +199,7 @@ public sealed class LocalGoogleAndDrive : IDisposable
 
     public async Task<JsonObject> CompleteLoginAsync(string loginId, string code, CancellationToken ct = default)
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         LoginFlow flow;
         lock (_flowLock)
         {
@@ -216,16 +218,46 @@ public sealed class LocalGoogleAndDrive : IDisposable
             ["drive"] = flow.DriveGrant!.DeepClone(),
             ["colab"] = colabGrant,
         };
-        _store.PutNode("grants.json", grants);
-        lock (_flowLock) { _flow = null; }
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        await _tokenLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _store.PutNode("grants.json", grants);
+        }
+        finally
+        {
+            _tokenLock.Release();
+        }
+        lock (_flowLock)
+        {
+            if (ReferenceEquals(_flow, flow)) _flow = null;
+        }
         return StatusJson();
     }
 
     public async Task<(string AccessToken, int ExpiresIn)> GetAccessTokenAsync(string service, CancellationToken ct = default)
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        // Fast path: return a non-expiring cached token without blocking on the lock
+        // so refreshing one service does not stall the other.
+        if (service != "drive" || HasDriveOAuthClient)
+        {
+            var cachedGrants = _store.GetObject("grants.json");
+            if (cachedGrants[service] is JsonObject cachedGrant)
+            {
+                var cachedExpires = cachedGrant["expires"] is JsonValue cev && cev.TryGetValue<double>(out var ce) ? ce : 0;
+                var cachedAccess = cachedGrant["access"] is JsonValue cav && cav.TryGetValue<string>(out var ca) ? ca : null;
+                if (!string.IsNullOrWhiteSpace(cachedAccess) && cachedExpires >= NowEpoch() + 180)
+                    return (cachedAccess, Math.Max(1, (int)(cachedExpires - NowEpoch())));
+            }
+        }
+
         await _tokenLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             var grants = _store.GetObject("grants.json");
             var grant = grants[service] as JsonObject
                 ?? throw new LocalProblemException("google_sign_in_required", $"Complete {service} authorization.", 401);
@@ -233,10 +265,11 @@ public sealed class LocalGoogleAndDrive : IDisposable
                 ? (LoadDriveOAuthClient() ?? throw new LocalProblemException("oauth_not_configured", "Drive OAuth client missing.", 401))
                 : ColabOAuthClient;
 
-            var expires = grant["expires"]?.GetValue<double>() ?? 0;
-            if (expires < NowEpoch() + 180)
+            var expires = grant["expires"] is JsonValue expVal && expVal.TryGetValue<double>(out var expD) ? expD : 0;
+            var existingAccess = grant["access"] is JsonValue accVal && accVal.TryGetValue<string>(out var accS) ? accS : "";
+            if (expires < NowEpoch() + 180 || string.IsNullOrWhiteSpace(existingAccess))
             {
-                var refresh = grant["refresh"]?.GetValue<string>() ?? "";
+                var refresh = grant["refresh"] is JsonValue refVal && refVal.TryGetValue<string>(out var refS) ? refS : "";
                 var payload = await ExchangeTokenAsync(service, client, new Dictionary<string, string>
                 {
                     ["grant_type"] = "refresh_token",
@@ -244,23 +277,23 @@ public sealed class LocalGoogleAndDrive : IDisposable
                 }, ct).ConfigureAwait(false);
                 var access = payload["access_token"]?.GetValue<string>() ?? "";
                 var expiresIn = payload["expires_in"]?.GetValue<int>() ?? 3600;
-                var nextRefresh = payload["refresh_token"]?.GetValue<string>();
+                var nextRefresh = payload["refresh_token"] is JsonValue nrVal && nrVal.TryGetValue<string>(out var nrS) ? nrS : null;
 
-                // Re-read grants.json right before write so concurrent edits to the other service are preserved.
+                // Re-read grants.json right before write and verify the refresh token still matches
+                // to prevent overwriting a newer account after a concurrent re-login.
                 var latestGrants = _store.GetObject("grants.json");
                 var latestGrant = latestGrants[service] as JsonObject;
-                if (latestGrant is null)
+                var latestRefresh = latestGrant?["refresh"] is JsonValue lrVal && lrVal.TryGetValue<string>(out var lrS) ? lrS : null;
+                if (latestGrant is not null && string.Equals(latestRefresh, refresh, StringComparison.Ordinal))
                 {
-                    latestGrant = (JsonObject)grant.DeepClone();
-                    latestGrants[service] = latestGrant;
+                    latestGrant["access"] = access;
+                    latestGrant["expires"] = NowEpoch() + expiresIn;
+                    if (!string.IsNullOrWhiteSpace(nextRefresh)) latestGrant["refresh"] = nextRefresh;
+                    _store.PutNode("grants.json", latestGrants);
                 }
-                latestGrant["access"] = access;
-                latestGrant["expires"] = NowEpoch() + expiresIn;
-                if (!string.IsNullOrWhiteSpace(nextRefresh)) latestGrant["refresh"] = nextRefresh;
-                _store.PutNode("grants.json", latestGrants);
                 return (access, expiresIn);
             }
-            return (grant["access"]?.GetValue<string>() ?? "", Math.Max(1, (int)(expires - NowEpoch())));
+            return (existingAccess, Math.Max(1, (int)(expires - NowEpoch())));
         }
         finally
         {
@@ -335,9 +368,19 @@ public sealed class LocalGoogleAndDrive : IDisposable
         form["client_id"] = client.ClientId;
         form["client_secret"] = client.ClientSecret;
         using var content = new FormUrlEncodedContent(form);
-        using var resp = await _http.PostAsync(TokenUrl, content, ct).ConfigureAwait(false);
-        var text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        if (!resp.IsSuccessStatusCode)
+        string text;
+        bool isSuccess;
+        try
+        {
+            using var resp = await _http.PostAsync(TokenUrl, content, ct).ConfigureAwait(false);
+            text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            isSuccess = resp.IsSuccessStatusCode;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException || (ex is TaskCanceledException && !ct.IsCancellationRequested))
+        {
+            throw new LocalProblemException("google_unavailable", "Could not reach Google OAuth token service.", 502);
+        }
+        if (!isSuccess)
             throw new LocalProblemException("google_grant_rejected", $"Google rejected the {name} grant; authorize again.", 401);
         JsonObject payload;
         try
@@ -678,7 +721,9 @@ public sealed class LocalGoogleAndDrive : IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
         _http.Dispose();
-        _tokenLock.Dispose();
+        // Do not dispose _tokenLock: SemaphoreSlim holds no OS wait handle unless AvailableWaitHandle
+        // is accessed, and leaving it alive prevents ObjectDisposedException in in-flight finally blocks.
     }
 }

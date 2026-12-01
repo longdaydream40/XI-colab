@@ -5,6 +5,7 @@ import app.xicolab.studio.local.LocalControllerEngine
 import app.xicolab.studio.local.LocalGoogleAndDrive
 import app.xicolab.studio.local.LocalHttpServer
 import app.xicolab.studio.local.LocalProblemException
+import app.xicolab.studio.local.optStr
 import app.xicolab.studio.model.Capabilities
 import app.xicolab.studio.model.ControlEventItem
 import app.xicolab.studio.model.ControlSnapshot
@@ -34,6 +35,7 @@ import org.junit.Assert.fail
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.net.InetAddress
 import java.net.URI
 import java.nio.charset.StandardCharsets
 
@@ -284,7 +286,15 @@ class ControlModelsTest {
         assertEquals("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", LocalColabClient.computeWsAccept("dGhlIHNhbXBsZSBub25jZQ=="))
         val validResp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
         assertTrue(LocalColabClient.verifyWebSocketHandshake(validResp, "dGhlIHNhbXBsZSBub25jZQ=="))
-        val badAccept = "HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Accept: wrong==\r\n\r\n"
+        val multiConnResp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: WebSocket\r\nConnection: keep-alive, upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+        assertTrue(LocalColabClient.verifyWebSocketHandshake(multiConnResp, "dGhlIHNhbXBsZSBub25jZQ=="))
+        val missingUpgrade = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+        assertFalse(LocalColabClient.verifyWebSocketHandshake(missingUpgrade, "dGhlIHNhbXBsZSBub25jZQ=="))
+        val wrongUpgrade = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: h2c\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+        assertFalse(LocalColabClient.verifyWebSocketHandshake(wrongUpgrade, "dGhlIHNhbXBsZSBub25jZQ=="))
+        val missingConnection = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+        assertFalse(LocalColabClient.verifyWebSocketHandshake(missingConnection, "dGhlIHNhbXBsZSBub25jZQ=="))
+        val badAccept = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: wrong==\r\n\r\n"
         assertFalse(LocalColabClient.verifyWebSocketHandshake(badAccept, "dGhlIHNhbXBsZSBub25jZQ=="))
         assertFalse(LocalColabClient.verifyWebSocketHandshake("HTTP/1.1 200 OK\r\n\r\n", "dGhlIHNhbXBsZSBub25jZQ=="))
 
@@ -300,6 +310,15 @@ class ControlModelsTest {
         assertEquals(0x1, frame!!.first)
         assertEquals("Hello!", String(frame.second, StandardCharsets.UTF_8))
         assertTrue(pongOut.size() > 0) // Pong was written in response to interleaved Ping
+
+        // RFC 6455 §5.5: control frames MUST have payload length <= 125
+        val oversizedPing = ByteArrayOutputStream().apply {
+            write(0x89)
+            write(126)
+            write(0); write(126)
+            write(ByteArray(126))
+        }.toByteArray()
+        assertNull(LocalColabClient.readWsFrame(ByteArrayInputStream(oversizedPing)))
 
         // parseAssignmentObject rejects userInfo, query, fragment, and untrusted hosts
         val validObj = JSONObject("""{"endpoint":"m-s-1","runtimeProxyInfo":{"url":"https://8080-abc-123.us-east1.prod.r.colab.dev","token":"tok"}}""")
@@ -377,7 +396,7 @@ class ControlModelsTest {
             assertEquals(422, ex.status)
         }
 
-        // SSRF private/local hosts rejected
+        // SSRF private/local, octal IPv4, and non-global IPv6 hosts rejected
         for (ssrfUrl in listOf(
             "https://127.0.0.1/org/repo",
             "https://169.254.169.254/latest/meta-data",
@@ -385,7 +404,15 @@ class ControlModelsTest {
             "https://service.internal/org/repo",
             "https://10.0.0.5/org/repo",
             "https://192.168.1.1/org/repo",
-            "https://[::1]/org/repo"
+            "https://012.0.0.1/org/repo",
+            "https://0177.0.0.1/org/repo",
+            "https://10.00.0.1/org/repo",
+            "https://[::1]/org/repo",
+            "https://[2002:a00:1::1]/org/repo",
+            "https://[2001:0::1]/org/repo",
+            "https://[2001:2::1]/org/repo",
+            "https://[2001:10::1]/org/repo",
+            "https://[2001:20::1]/org/repo"
         )) {
             try {
                 LocalControllerEngine.validatePublicHttpsUrl(ssrfUrl)
@@ -394,6 +421,12 @@ class ControlModelsTest {
                 assertEquals("invalid_plugin_url", ex.code)
             }
         }
+        assertFalse(LocalControllerEngine.isPublicInetAddress(InetAddress.getByName("2002:a00:1::1")))
+        assertFalse(LocalControllerEngine.isPublicInetAddress(InetAddress.getByName("2001:0::1")))
+        assertFalse(LocalControllerEngine.isPublicInetAddress(InetAddress.getByName("2001:2::1")))
+        assertFalse(LocalControllerEngine.isPublicInetAddress(InetAddress.getByName("2001:10::1")))
+        assertFalse(LocalControllerEngine.isPublicInetAddress(InetAddress.getByName("2001:2f::1")))
+        assertTrue(LocalControllerEngine.isPublicInetAddress(InetAddress.getByName("2001:4860:4860::8888")))
 
         // civitai.red and HF percent-decoding (preserving literal '+')
         val civRed = LocalControllerEngine.normalizeDownloadPayload(JSONObject().put("source", "auto").put("url", "https://civitai.red/models/42?modelVersionId=99"))
@@ -420,6 +453,37 @@ class ControlModelsTest {
         } catch (ex: LocalProblemException) {
             assertEquals("response_too_large", ex.code)
         }
+        val (truncBytes, wasTruncated) = LocalGoogleAndDrive.readBoundedWithTruncation(
+            ByteArrayInputStream("0123456789abcdef".toByteArray(StandardCharsets.UTF_8)),
+            10,
+            truncateOnLimit = true
+        )
+        assertTrue(wasTruncated)
+        assertEquals("0123456789", String(truncBytes, StandardCharsets.UTF_8))
+        val (exactBytes, exactTruncated) = LocalGoogleAndDrive.readBoundedWithTruncation(
+            ByteArrayInputStream("0123456789".toByteArray(StandardCharsets.UTF_8)),
+            10,
+            truncateOnLimit = true
+        )
+        assertFalse(exactTruncated)
+        assertEquals("0123456789", String(exactBytes, StandardCharsets.UTF_8))
+
+        // optStr never returns "null" for JSONObject.NULL on AOSP
+        val obj = JSONObject()
+            .put("nullField", JSONObject.NULL)
+            .put("strField", "value")
+            .put("emptyField", "")
+        assertEquals("", obj.optStr("nullField"))
+        assertEquals("fallback", obj.optStr("nullField", "fallback"))
+        assertEquals("fallback", obj.optStr("missingField", "fallback"))
+        assertEquals("value", obj.optStr("strField", "fallback"))
+        assertEquals("", obj.optStr("emptyField", "fallback"))
+
+        val arr = JSONArray().put(JSONObject.NULL).put("item")
+        assertEquals("", arr.optStr(0))
+        assertEquals("fallback", arr.optStr(0, "fallback"))
+        assertEquals("item", arr.optStr(1, "fallback"))
+        assertEquals("fallback", arr.optStr(5, "fallback"))
     }
 
     @Test
@@ -431,6 +495,24 @@ class ControlModelsTest {
         val req = LocalHttpServer.readRequest(ByteArrayInputStream(chunkedRaw.toByteArray(StandardCharsets.UTF_8)))
         assertNotNull(req)
         assertEquals("""{"text":"hi!"}""", req!!.body)
+
+        // Reject non-pure chunked Transfer-Encoding (e.g. gzip, chunked) with 400
+        val gzipChunked = "POST /v1/feedback HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n"
+        try {
+            LocalHttpServer.readRequest(ByteArrayInputStream(gzipChunked.toByteArray(StandardCharsets.US_ASCII)))
+            fail("Expected 400 for gzip, chunked")
+        } catch (ex: LocalProblemException) {
+            assertEquals(400, ex.status)
+        }
+
+        // Reject Long-overflowing chunk size with 413
+        val overflowChunk = "POST /v1/feedback HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n7fffffffffffffff\r\n"
+        try {
+            LocalHttpServer.readRequest(ByteArrayInputStream(overflowChunk.toByteArray(StandardCharsets.US_ASCII)))
+            fail("Expected 413 for overflowing chunk size")
+        } catch (ex: LocalProblemException) {
+            assertEquals(413, ex.status)
+        }
 
         // Header overflow >= 32 KB -> 431
         val hugeHeader = "GET /v1/ping HTTP/1.1\r\nX-Pad: " + "a".repeat(33_000) + "\r\n\r\n"

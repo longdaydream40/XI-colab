@@ -3,7 +3,9 @@ package app.xicolab.studio.local
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.io.File
+import java.io.IOException
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -69,7 +71,7 @@ class LocalControllerEngine(
             val activeIds = mutableListOf<String>()
             while (it.hasNext()) {
                 val sid = it.next()
-                val phase = sessions.optJSONObject(sid)?.optString("phase", "idle") ?: "idle"
+                val phase = sessions.optJSONObject(sid)?.optStr("phase", "idle") ?: "idle"
                 if (phase in ACTIVE_PHASES) activeIds.add(sid)
             }
             for (sid in activeIds) {
@@ -114,8 +116,8 @@ class LocalControllerEngine(
             .put(
                 "secrets_configured",
                 JSONObject()
-                    .put("civitai_key", secrets.optString("civitai_key", "").isNotEmpty())
-                    .put("huggingface_token", secrets.optString("huggingface_token", "").isNotEmpty())
+                    .put("civitai_key", secrets.optStr("civitai_key", "").isNotEmpty())
+                    .put("huggingface_token", secrets.optStr("huggingface_token", "").isNotEmpty())
             )
             .put("mappings", getMappings())
             .put("plugins", pState.getJSONArray("items"))
@@ -163,13 +165,13 @@ class LocalControllerEngine(
         val cur = store.getObject("download-secrets.json")
         for (k in listOf("civitai_key", "huggingface_token")) {
             if (!body.has(k)) continue
-            val v = if (body.isNull(k)) "" else body.optString(k, "").trim()
+            val v = if (body.isNull(k)) "" else body.optStr(k, "").trim()
             if (v.isEmpty()) cur.remove(k) else cur.put(k, v)
         }
         store.putObject("download-secrets.json", cur)
         return JSONObject()
-            .put("civitai_key", cur.optString("civitai_key", "").isNotEmpty())
-            .put("huggingface_token", cur.optString("huggingface_token", "").isNotEmpty())
+            .put("civitai_key", cur.optStr("civitai_key", "").isNotEmpty())
+            .put("huggingface_token", cur.optStr("huggingface_token", "").isNotEmpty())
     }
 
     fun preflight(): JSONObject {
@@ -184,7 +186,7 @@ class LocalControllerEngine(
         val it = sessions.keys()
         while (it.hasNext()) {
             val sid = it.next()
-            val phase = sessions.optJSONObject(sid)?.optString("phase", "idle") ?: "idle"
+            val phase = sessions.optJSONObject(sid)?.optStr("phase", "idle") ?: "idle"
             if (phase in ACTIVE_PHASES || inProgress.containsKey(sid)) {
                 throw LocalProblemException("session_active", "Stop active instances before changing this setting.", 409)
             }
@@ -196,7 +198,7 @@ class LocalControllerEngine(
         var count = 0
         val it = sessions.keys()
         while (it.hasNext()) {
-            val phase = sessions.optJSONObject(it.next())?.optString("phase", "idle") ?: "idle"
+            val phase = sessions.optJSONObject(it.next())?.optStr("phase", "idle") ?: "idle"
             if (phase in ACTIVE_PHASES) count++
         }
         return count
@@ -211,7 +213,7 @@ class LocalControllerEngine(
         if (mappings.optJSONObject("folders")?.has("logs") != true) {
             throw LocalProblemException("mappings_incomplete", "Configure a writable logs Drive folder first.", 422)
         }
-        val gpu = req.optString("gpu", "L4").trim().uppercase()
+        val gpu = req.optStr("gpu", "L4").trim().uppercase()
         if (gpu !in ALL_GPUS) throw LocalProblemException("validation_error", "Unsupported GPU: $gpu", 422)
         val highMem = req.optBoolean("high_memory", false)
         val idleMin = req.optInt("idle_minutes", 30).coerceIn(5, 120)
@@ -229,6 +231,7 @@ class LocalControllerEngine(
             JSONObject()
                 .put("id", sid)
                 .put("alloc_id", sid)
+                .put("alloc_ids", JSONArray().put(sid))
                 .put("phase", "queued")
                 .put("detail", "preflight_recheck")
                 .put("mode", if (gpu == "CPU") "download_only" else "comfyui")
@@ -272,6 +275,15 @@ class LocalControllerEngine(
         return !shuttingDown.get()
     }
 
+    private fun recordAllocIdLocked(session: JSONObject, allocId: String) {
+        if (allocId.isEmpty()) return
+        val arr = session.optJSONArray("alloc_ids") ?: JSONArray().also { session.put("alloc_ids", it) }
+        for (i in 0 until arr.length()) {
+            if (arr.optStr(i) == allocId) return
+        }
+        arr.put(allocId)
+    }
+
     private fun allocateWithRetry(sid: String, gpu: String, highMem: Boolean, initialAllocId: String): LocalColabAssignment {
         val delays = intArrayOf(5, 10, 16)
         var allocId = initialAllocId
@@ -283,14 +295,23 @@ class LocalControllerEngine(
                     throw ex
                 }
                 // Check if Colab actually created the assignment despite a transient 503/timeout/connection error.
-                val existing = runCatching {
-                    colab.reconcile(allocId, gpu, highMem)?.let { ep -> colab.lookup(ep) }
-                }.getOrNull()
+                var reconcileConfirmedAbsent = false
+                val existing = try {
+                    val ep = colab.reconcile(allocId, gpu, highMem)
+                    if (ep == null) {
+                        reconcileConfirmedAbsent = true
+                        null
+                    } else {
+                        colab.lookup(ep)
+                    }
+                } catch (_: Exception) {
+                    null
+                }
                 if (existing != null) return existing
 
                 val shouldContinue = synchronized(lock) {
                     val latest = getSession(sid)
-                    if (latest == null || latest.optString("phase") != "allocating" || shuttingDown.get()) {
+                    if (latest == null || latest.optStr("phase") != "allocating" || shuttingDown.get()) {
                         false
                     } else {
                         updateSession(sid, "allocating") {
@@ -307,12 +328,18 @@ class LocalControllerEngine(
 
                 val nextAllocId = synchronized(lock) {
                     val latest = getSession(sid)
-                    if (latest == null || latest.optString("phase") != "allocating" || shuttingDown.get()) {
+                    if (latest == null || latest.optStr("phase") != "allocating" || shuttingDown.get()) {
                         null
-                    } else {
+                    } else if (reconcileConfirmedAbsent) {
                         val rotated = UUID.randomUUID().toString()
-                        updateSession(sid, null) { it.put("alloc_id", rotated) }
+                        updateSession(sid, null) {
+                            it.put("alloc_id", rotated)
+                            recordAllocIdLocked(it, rotated)
+                        }
                         rotated
+                    } else {
+                        // Reconcile threw or could not verify absence: reuse the same allocId idempotently.
+                        allocId
                     }
                 } ?: throw ex
                 allocId = nextAllocId
@@ -344,16 +371,17 @@ class LocalControllerEngine(
 
             val allocId = synchronized(lock) {
                 val latest = getSession(sid)
-                if (latest == null || latest.optString("phase") != "queued" || shuttingDown.get()) {
+                if (latest == null || latest.optStr("phase") != "queued" || shuttingDown.get()) {
                     null
                 } else {
-                    val aid = latest.optString("alloc_id", "").ifEmpty { sid }
+                    val aid = latest.optStr("alloc_id", "").ifEmpty { sid }
                     updateSession(sid, "allocating") {
                         it.put("detail", "requesting_selected_gpu")
                         it.put("progress", 4)
                         it.put("allocation_attempted", true)
                         it.put("allocation_at", LocalGoogleAndDrive.nowEpoch())
                         it.put("alloc_id", aid)
+                        recordAllocIdLocked(it, aid)
                     }
                     aid
                 }
@@ -363,7 +391,7 @@ class LocalControllerEngine(
 
             val proceededToBoot = synchronized(lock) {
                 val latest = getSession(sid)
-                if (latest == null || latest.optString("phase") != "allocating" || shuttingDown.get()) {
+                if (latest == null || latest.optStr("phase") != "allocating" || shuttingDown.get()) {
                     if (latest != null) {
                         updateSession(sid, "release_pending") {
                             it.put("endpoint", assigned.endpoint)
@@ -441,7 +469,7 @@ class LocalControllerEngine(
             val it = sessions.keys()
             while (it.hasNext()) {
                 val sid = it.next()
-                val phase = sessions.optJSONObject(sid)?.optString("phase", "idle") ?: "idle"
+                val phase = sessions.optJSONObject(sid)?.optStr("phase", "idle") ?: "idle"
                 if (phase in ACTIVE_PHASES) activeIds.add(sid)
             }
             for (sid in activeIds) tickOne(sid)
@@ -453,7 +481,7 @@ class LocalControllerEngine(
     private fun tickOne(sid: String) {
         if (inProgress.containsKey(sid)) return
         val cur = getSession(sid) ?: return
-        val phase = cur.optString("phase", "idle")
+        val phase = cur.optStr("phase", "idle")
         if (phase == "stopping" || phase == "release_pending") {
             releaseOne(sid, cur)
             return
@@ -463,14 +491,21 @@ class LocalControllerEngine(
         if (phase == "booting") {
             val bootedAt = cur.optLong("booted_at", cur.optLong("at", now))
             if (now - bootedAt > 900L) {
-                colab.stopKeepalive(sid)
-                updateSession(sid, "release_pending") {
-                    it.put("detail", "startup_timeout")
-                    it.put("reason", "startup_failed")
-                    if (it.optString("error", "").isEmpty()) {
-                        it.put("error", "The runtime did not become ready before the startup deadline.")
+                var timedOut = false
+                synchronized(lock) {
+                    val latest = getSession(sid)
+                    if (latest != null && latest.optStr("phase") == "booting") {
+                        updateSession(sid, "release_pending") {
+                            it.put("detail", "startup_timeout")
+                            it.put("reason", "startup_failed")
+                            if (it.optStr("error", "").isEmpty()) {
+                                it.put("error", "The runtime did not become ready before the startup deadline.")
+                            }
+                        }
+                        timedOut = true
                     }
                 }
+                if (timedOut) colab.stopKeepalive(sid)
                 return
             }
         }
@@ -480,7 +515,7 @@ class LocalControllerEngine(
             stopSession(sid, "runtime_limit")
             return
         }
-        val ep = cur.optString("endpoint", "")
+        val ep = cur.optStr("endpoint", "")
         if (ep.isEmpty()) return
         try {
             val assignment = colab.lookup(ep)
@@ -488,14 +523,23 @@ class LocalControllerEngine(
                 colab.stopKeepalive(sid)
                 workerSeen.remove(sid)
                 nextDriveRefresh.remove(sid)
-                updateSession(sid, if (phase == "booting") "failed" else "stopped") {
-                    it.put("detail", "colab_assignment_ended")
-                    it.put("release_confirmed", true)
-                    it.put("url", JSONObject.NULL)
-                    it.put("password", JSONObject.NULL)
-                    it.put("worker_key", JSONObject.NULL)
+                var ended = false
+                synchronized(lock) {
+                    val latest = getSession(sid)
+                    val latestPhase = latest?.optStr("phase", "idle")
+                    if (latest != null && latestPhase in ACTIVE_PHASES) {
+                        updateSession(sid, if (latestPhase == "booting") "failed" else "stopped") {
+                            it.put("detail", "colab_assignment_ended")
+                            it.put("release_confirmed", true)
+                            it.put("workbench_available", false)
+                            it.put("url", JSONObject.NULL)
+                            it.put("password", JSONObject.NULL)
+                            it.put("worker_key", JSONObject.NULL)
+                        }
+                        ended = true
+                    }
                 }
-                notifyActiveChanged()
+                if (ended) notifyActiveChanged()
                 return
             }
             colab.touchKeepalive(sid, assignment)
@@ -504,6 +548,7 @@ class LocalControllerEngine(
                 val payload = JSONObject().put("access_token", acc).put("expires_at", now + life)
                 colab.uploadFile(assignment, "xicolab-${sid.replace("-", "")}-drive.json", payload.toString().toByteArray(StandardCharsets.UTF_8))
                 nextDriveRefresh[sid] = now + (life - 180).coerceAtLeast(30)
+                notifyActiveChanged()
             }
             val status = colab.remoteJson(assignment, "xicolab-${sid.replace("-", "")}-status.json")
                 ?: throw IllegalStateException("worker has not reported status")
@@ -511,42 +556,66 @@ class LocalControllerEngine(
                 throw IllegalStateException("stale worker status")
             }
             workerSeen[sid] = now
-            val wState = status.optString("state", "booting")
-            val incomingUrl = status.optString("url", "")
+            val wState = status.optStr("state", "booting")
+            val incomingUrl = status.optStr("url", "")
             val publish = wState == "running" && WORKBENCH_RX.matches(incomingUrl)
             val verified = publish && (
-                (phase == "running" && cur.optString("url", "") == incomingUrl) ||
-                    isWorkbenchReachable(incomingUrl, cur.optString("password", ""))
+                (phase == "running" && cur.optStr("url", "") == incomingUrl) ||
+                    isWorkbenchReachable(incomingUrl, cur.optStr("password", ""))
                 )
             if (wState == "failed") {
-                colab.stopKeepalive(sid)
-                updateSession(sid, "release_pending") {
-                    it.put("detail", "worker_failed")
-                    it.put("reason", "startup_failed")
-                    it.put("error", status.optString("error", "Worker failed.").take(340))
+                var failed = false
+                synchronized(lock) {
+                    val latest = getSession(sid)
+                    if (latest != null && latest.optStr("phase") in setOf("booting", "running")) {
+                        updateSession(sid, "release_pending") {
+                            it.put("detail", "worker_failed")
+                            it.put("reason", "startup_failed")
+                            it.put("workbench_available", false)
+                            it.put("error", status.optStr("error", "Worker failed.").take(340))
+                        }
+                        failed = true
+                    }
                 }
+                if (failed) colab.stopKeepalive(sid)
                 return
             }
             val nextPhase = when {
                 verified -> "running"
                 wState == "draining" || wState == "drained" -> "stopping"
+                phase == "running" -> "running"
                 else -> "booting"
             }
-            updateSession(sid, nextPhase) { s ->
-                s.put("detail", if (verified) status.optString("detail", "ready") else if (publish) "waiting_public_tunnel" else status.optString("detail", "booting"))
-                s.put("progress", if (verified) 100 else if (publish) 94 else status.optInt("progress", 10))
-                for (k in listOf("busy", "queue_running", "queue_pending", "idle_seconds", "health", "flush", "gpu_name", "mode", "mounts", "tasks", "events")) {
-                    if (status.has(k) && !status.isNull(k)) s.put(k, status.get(k))
-                }
-                if (verified) { s.put("url", incomingUrl); s.put("error", JSONObject.NULL) }
-                if (nextPhase == "stopping") {
-                    s.put("stop_deadline", now + 75L)
-                    s.put("drain_sent", true)
-                    if (status.optString("health") == "failed") {
-                        s.put("error", status.optString("error", "Worker health failed.").take(340))
+            var stoppedByWorker = false
+            synchronized(lock) {
+                val latest = getSession(sid)
+                if (latest == null || latest.optStr("phase") !in setOf("booting", "running")) return
+                updateSession(sid, nextPhase) { s ->
+                    s.put("detail", if (verified) status.optStr("detail", "ready") else if (publish) "waiting_public_tunnel" else status.optStr("detail", "booting"))
+                    s.put("progress", if (verified) 100 else if (publish) 94 else status.optInt("progress", 10))
+                    for (k in listOf("busy", "queue_running", "queue_pending", "idle_seconds", "health", "flush", "gpu_name", "mode", "mounts", "tasks", "events")) {
+                        if (status.has(k) && !status.isNull(k)) s.put(k, status.get(k))
                     }
-                    s.put("reason", status.optString("stop_reason", "worker_draining"))
+                    if (verified) {
+                        s.put("url", incomingUrl)
+                        s.put("workbench_available", true)
+                        s.put("error", JSONObject.NULL)
+                    } else {
+                        s.put("workbench_available", false)
+                    }
+                    if (nextPhase == "stopping") {
+                        s.put("stop_deadline", now + 75L)
+                        s.put("drain_sent", true)
+                        if (status.optStr("health") == "failed") {
+                            s.put("error", status.optStr("error", "Worker health failed.").take(340))
+                        }
+                        s.put("reason", status.optStr("stop_reason", "worker_draining"))
+                    }
                 }
+                stoppedByWorker = nextPhase == "stopping"
+            }
+            if (stoppedByWorker) {
+                colab.stopKeepalive(sid)
             }
         } catch (_: Exception) {
             if (phase == "running") {
@@ -560,34 +629,73 @@ class LocalControllerEngine(
 
     private fun releaseOne(sid: String, cur: JSONObject) {
         colab.stopKeepalive(sid)
+        val now = LocalGoogleAndDrive.nowEpoch()
+        val curPhase = cur.optStr("phase", "release_pending")
+        val stopDeadline = cur.optLong("stop_deadline", 0L)
         try {
-            val now = LocalGoogleAndDrive.nowEpoch()
-            var ep = cur.optString("endpoint", "")
+            var ep = cur.optStr("endpoint", "")
+            val reconciledEndpoints = LinkedHashSet<String>()
+            if (ep.isNotEmpty()) reconciledEndpoints.add(ep)
+
+            val candidateIds = LinkedHashSet<String>()
+            cur.optJSONArray("alloc_ids")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val id = arr.optStr(i).trim()
+                    if (id.isNotEmpty()) candidateIds.add(id)
+                }
+            }
+            cur.optStr("alloc_id", "").trim().takeIf { it.isNotEmpty() }?.let { candidateIds.add(it) }
+            candidateIds.add(sid)
+
+            val gpu = cur.optStr("gpu", "L4")
+            val highMem = cur.optBoolean("high_memory", false)
+
             if (ep.isEmpty() && cur.optBoolean("allocation_attempted", false)) {
-                val allocId = cur.optString("alloc_id", "").ifEmpty { sid }
-                ep = colab.reconcile(allocId, cur.optString("gpu", "L4"), cur.optBoolean("high_memory", false)).orEmpty()
-                if (ep.isEmpty() && now - cur.optLong("allocation_at", now) < 180L) {
+                for (aid in candidateIds) {
+                    val found = colab.reconcile(aid, gpu, highMem)
+                    if (!found.isNullOrEmpty()) {
+                        reconciledEndpoints.add(found)
+                        if (ep.isEmpty()) ep = found
+                    }
+                }
+                if (reconciledEndpoints.isEmpty() && now - cur.optLong("allocation_at", now) < 180L) {
                     return
                 }
             }
-            if (ep.isNotEmpty() && cur.optString("phase") == "stopping" && now < cur.optLong("stop_deadline", 0L)) {
+            if (ep.isNotEmpty() && curPhase == "stopping" && now < stopDeadline) {
                 val a = colab.lookup(ep)
                 if (a != null) {
-                    if (!cur.optBoolean("drain_sent", false) && cur.optString("url", "").isNotEmpty()) {
-                        runCatching { workerCall(cur, "drain", JSONObject(), 10_000) }
-                        updateSession(sid, null) { it.put("drain_sent", true) }
+                    if (!cur.optBoolean("drain_sent", false) && cur.optStr("url", "").isNotEmpty()) {
+                        val drainOk = runCatching {
+                            workerCall(cur, "drain", JSONObject(), 10_000)
+                            true
+                        }.getOrDefault(false)
+                        if (drainOk) {
+                            updateSession(sid, null) { it.put("drain_sent", true) }
+                        }
                     }
                     val w = colab.remoteJson(a, "xicolab-${sid.replace("-", "")}-status.json")
-                    if (w?.optString("state") != "drained") return
+                    if (w?.optStr("state") != "drained") return
                     updateSession(sid, null) { it.put("flush", w.opt("flush") ?: JSONObject.NULL) }
                 }
             }
-            if (ep.isNotEmpty()) colab.release(ep)
-            val reason = cur.optString("reason", "")
+            if (cur.optBoolean("allocation_attempted", false) && candidateIds.size > 1 && cur.optStr("endpoint", "").isNotEmpty()) {
+                val primaryAllocId = cur.optStr("alloc_id", "")
+                for (aid in candidateIds) {
+                    if (aid == primaryAllocId) continue
+                    val found = colab.reconcile(aid, gpu, highMem)
+                    if (!found.isNullOrEmpty()) reconciledEndpoints.add(found)
+                }
+            }
+            for (targetEp in reconciledEndpoints) {
+                colab.release(targetEp)
+            }
+            val reason = cur.optStr("reason", "")
             val finalPhase = if (reason == "startup_failed" || reason == "worker_health_lost") "failed" else "stopped"
             updateSession(sid, finalPhase) {
                 it.put("detail", "release_confirmed")
                 it.put("release_confirmed", true)
+                it.put("workbench_available", false)
                 it.put("url", JSONObject.NULL)
                 it.put("password", JSONObject.NULL)
                 it.put("worker_key", JSONObject.NULL)
@@ -596,6 +704,9 @@ class LocalControllerEngine(
             nextDriveRefresh.remove(sid)
             notifyActiveChanged()
         } catch (_: Exception) {
+            if (curPhase == "stopping" && LocalGoogleAndDrive.nowEpoch() < stopDeadline) {
+                return
+            }
             updateSession(sid, "release_pending") { it.put("detail", "release_unconfirmed") }
         }
     }
@@ -604,12 +715,12 @@ class LocalControllerEngine(
         val target = getSession(sessionId) ?: return publicSessionJson(null)
         val sid = target.getString("id")
         colab.stopKeepalive(sid)
-        val phase = target.optString("phase", "idle")
+        val phase = target.optStr("phase", "idle")
         if (phase in ACTIVE_PHASES && phase != "stopping" && phase != "release_pending") {
             updateSession(sid, "stopping") {
                 it.put("detail", "stop_requested")
                 it.put("reason", reason)
-                it.put("stop_deadline", LocalGoogleAndDrive.nowEpoch() + if (it.optString("url", "").isNotEmpty()) 80L else 0L)
+                it.put("stop_deadline", LocalGoogleAndDrive.nowEpoch() + if (it.optStr("url", "").isNotEmpty()) 80L else 0L)
             }
         }
         return publicSessionJson(getSession(sid))
@@ -619,7 +730,7 @@ class LocalControllerEngine(
         synchronized(lock) {
             val sessions = loadSessions()
             val t = sessions.optJSONObject(sessionId) ?: throw LocalProblemException("session_missing", "Session not found.", 404)
-            if (t.optString("phase") in ACTIVE_PHASES || inProgress.containsKey(sessionId)) {
+            if (t.optStr("phase") in ACTIVE_PHASES || inProgress.containsKey(sessionId)) {
                 throw LocalProblemException("session_active", "Stop an active instance before dismissing it.", 409)
             }
             sessions.remove(sessionId)
@@ -638,6 +749,9 @@ class LocalControllerEngine(
 
     fun workbench(sessionId: String?): JSONObject {
         val cur = requireRunningGpu(sessionId)
+        if (!cur.optBoolean("workbench_available", true)) {
+            throw LocalProblemException("worker_not_running", "Workbench tunnel is still verifying.", 409)
+        }
         return JSONObject()
             .put("url", cur.getString("url"))
             .put("username", "xicolab")
@@ -645,18 +759,18 @@ class LocalControllerEngine(
     }
 
     fun submitDownload(req: JSONObject, sessionId: String?): JSONObject {
-        val sid = sessionId ?: req.optString("session_id", "").ifEmpty { null }
+        val sid = sessionId ?: req.optStr("session_id", "").ifEmpty { null }
         val cur = requireRunning(sid, preferCpu = sid == null)
-        val target = req.optString("target", "")
+        val target = req.optStr("target", "")
         val folders = cur.optJSONObject("folders")
         if (folders?.optJSONObject(target)?.optBoolean("writable", false) != true) {
             throw LocalProblemException("download_mapping_required", "Select a writable Drive folder for this model category.", 422)
         }
         val data = normalizeDownloadPayload(JSONObject(req.toString()))
         val secrets = store.getObject("download-secrets.json")
-        when (data.optString("source")) {
-            "civitai" -> data.put("credential", secrets.optString("civitai_key", "").ifEmpty { JSONObject.NULL })
-            "huggingface" -> data.put("credential", secrets.optString("huggingface_token", "").ifEmpty { JSONObject.NULL })
+        when (data.optStr("source")) {
+            "civitai" -> data.put("credential", secrets.optStr("civitai_key", "").ifEmpty { JSONObject.NULL })
+            "huggingface" -> data.put("credential", secrets.optStr("huggingface_token", "").ifEmpty { JSONObject.NULL })
         }
         data.put("id", UUID.randomUUID().toString().replace("-", ""))
         val res = workerCall(cur, "download", data, 15_000)
@@ -705,13 +819,13 @@ class LocalControllerEngine(
 
     fun comfyProxy(req: JSONObject, sessionId: String?): JSONObject {
         val cur = requireRunningGpu(sessionId)
-        val path = req.optString("path", "/").trim()
+        val path = req.optStr("path", "/").trim()
         if (!path.startsWith("/") || path.startsWith("//") || path.startsWith("/_xicolab") || ".." in path ||
             path.any { it == '\r' || it == '\n' || it == '\u0000' || it == '\\' }
         ) {
             throw LocalProblemException("validation_error", "Invalid ComfyUI proxy path.", 422)
         }
-        val method = req.optString("method", "GET").trim().uppercase(Locale.US)
+        val method = req.optStr("method", "GET").trim().uppercase(Locale.US)
         if (method !in ALLOWED_PROXY_METHODS) {
             throw LocalProblemException("validation_error", "Unsupported ComfyUI proxy method: $method", 422)
         }
@@ -721,25 +835,29 @@ class LocalControllerEngine(
             headers["Content-Type"] = "application/json"
             req.get("body").toString().toByteArray(StandardCharsets.UTF_8)
         } else null
-        val resp = LocalGoogleAndDrive.httpCallRaw(
-            method,
-            cur.getString("url") + path,
-            headers,
-            bodyBytes,
-            readTimeoutMs = 45_000,
-            maxBytes = 262_144
-        )
+        val resp = try {
+            LocalGoogleAndDrive.httpCallRaw(
+                method,
+                cur.getString("url") + path,
+                headers,
+                bodyBytes,
+                readTimeoutMs = 45_000,
+                maxBytes = COMFY_PROXY_MAX_BYTES,
+                truncateOnLimit = true
+            )
+        } catch (ex: IOException) {
+            throw LocalProblemException("comfy_unreachable", "ComfyUI endpoint is unreachable: ${ex.message ?: "I/O error"}", 502)
+        }
         val text = resp.text()
-        val parsed: Any = if ("application/json" in resp.contentType.lowercase(Locale.US)) {
-            runCatching { JSONObject(text) }.getOrElse {
-                runCatching { JSONArray(text) }.getOrElse { text.take(65536) }
-            }
+        val parsed: Any = if (!resp.truncated && "application/json" in resp.contentType.lowercase(Locale.US)) {
+            runCatching { JSONTokener(text).nextValue() ?: JSONObject.NULL }.getOrElse { text.take(65536) }
         } else {
             text.take(65536)
         }
         return JSONObject()
             .put("status", resp.status)
             .put("content_type", resp.contentType)
+            .put("truncated", resp.truncated)
             .put("data", parsed)
             .put("session_id", cur.getString("id"))
     }
@@ -747,18 +865,18 @@ class LocalControllerEngine(
     // --- Feedback & Drive Archiving ---
 
     fun submitFeedback(req: JSONObject, localToken: String): JSONObject {
-        var text = req.optString("text", "").trim()
+        var text = req.optStr("text", "").trim()
         if (text.isEmpty() || text.length > 8000) {
             throw LocalProblemException("validation_error", "Feedback text must be between 1 and 8000 characters.", 422)
         }
-        val category = req.optString("category", "general").trim().ifEmpty { "general" }
+        val category = req.optStr("category", "general").trim().ifEmpty { "general" }
         if (!FEEDBACK_SLUG_RE.matches(category)) {
             throw LocalProblemException("validation_error", "Invalid feedback category.", 422)
         }
         val mappings = getMappings()
         val logsBind = mappings.optJSONObject("folders")?.optJSONObject("logs")
             ?: throw LocalProblemException("archive_folder_missing", "Set a Drive logs mapping to archive feedback.", 422)
-        val logsFolder = google.resolveFolder(logsBind.getString("folder_id"), logsBind.optString("relative", ""), true)
+        val logsFolder = google.resolveFolder(logsBind.getString("folder_id"), logsBind.optStr("relative", ""), true)
         val folderId = logsFolder.getString("id")
 
         // Redact every local secret before persisting or archiving to Drive.
@@ -766,24 +884,24 @@ class LocalControllerEngine(
         if (localToken.isNotEmpty()) secretsToRedact.add(localToken)
         val dlSecrets = store.getObject("download-secrets.json")
         for (k in listOf("civitai_key", "huggingface_token")) {
-            dlSecrets.optString(k, "").takeIf { it.isNotEmpty() }?.let { secretsToRedact.add(it) }
+            dlSecrets.optStr(k, "").takeIf { it.isNotEmpty() }?.let { secretsToRedact.add(it) }
         }
         val grants = store.getObject("grants.json")
         val git = grants.keys()
         while (git.hasNext()) {
             val g = grants.optJSONObject(git.next()) ?: continue
             for (k in listOf("access", "refresh")) {
-                g.optString(k, "").takeIf { it.isNotEmpty() }?.let { secretsToRedact.add(it) }
+                g.optStr(k, "").takeIf { it.isNotEmpty() }?.let { secretsToRedact.add(it) }
             }
         }
         val driveOAuth = store.getObject("drive-oauth.json")
-        driveOAuth.optString("client_secret", "").takeIf { it.isNotEmpty() }?.let { secretsToRedact.add(it) }
+        driveOAuth.optStr("client_secret", "").takeIf { it.isNotEmpty() }?.let { secretsToRedact.add(it) }
         val sessions = loadSessions()
         val sit = sessions.keys()
         while (sit.hasNext()) {
             val s = sessions.optJSONObject(sit.next()) ?: continue
             for (k in listOf("password", "worker_key")) {
-                s.optString(k, "").takeIf { it.isNotEmpty() }?.let { secretsToRedact.add(it) }
+                s.optStr(k, "").takeIf { it.isNotEmpty() }?.let { secretsToRedact.add(it) }
             }
         }
         for (secret in secretsToRedact) {
@@ -797,14 +915,14 @@ class LocalControllerEngine(
         val row = JSONObject()
             .put("at", LocalStateStore.utcStamp())
             .put("archive_id", archiveId)
-            .put("session_id", current?.optString("id", "")?.ifEmpty { null } ?: JSONObject.NULL)
+            .put("session_id", current?.optStr("id", "")?.ifEmpty { null } ?: JSONObject.NULL)
             .put("event", "feedback")
             .put("category", category)
             .put("text", text)
             .put("session", publicSess)
 
-        store.appendEvent(current?.optString("id", "")?.ifEmpty { null }, "feedback", JSONObject().put("category", category).put("archive_id", archiveId))
-        val driveEmail = google.statusJson().optString("drive", "")
+        store.appendEvent(current?.optStr("id", "")?.ifEmpty { null }, "feedback", JSONObject().put("category", category).put("archive_id", archiveId))
+        val driveEmail = google.statusJson().optStr("drive", "")
         synchronized(archiveLock) {
             val outbox = store.getObject("outbox.json")
             outbox.put(
@@ -827,7 +945,7 @@ class LocalControllerEngine(
                 return JSONObject()
                     .put("id", archiveId)
                     .put("state", "saved_to_drive")
-                    .put("saved_at", archived.optString(archiveId, LocalStateStore.utcStamp()))
+                    .put("saved_at", archived.optStr(archiveId, LocalStateStore.utcStamp()))
             }
             val outbox = store.getObject("outbox.json")
             if (outbox.has(archiveId)) {
@@ -843,7 +961,7 @@ class LocalControllerEngine(
     private fun flushArchives() {
         if (!archiveBusy.compareAndSet(false, true)) return
         try {
-            val account = google.statusJson().optString("drive", "")
+            val account = google.statusJson().optStr("drive", "")
             if (account.isEmpty()) return
             val eligible = mutableListOf<Pair<String, JSONObject>>()
             synchronized(archiveLock) {
@@ -852,19 +970,22 @@ class LocalControllerEngine(
                 while (it.hasNext() && eligible.size < 4) {
                     val key = it.next()
                     val item = outbox.optJSONObject(key) ?: continue
-                    if (item.optString("drive_email", "") == account) {
+                    if (item.optStr("drive_email", "") == account) {
                         eligible.add(key to JSONObject(item.toString()))
                     }
                 }
             }
             for ((key, item) in eligible) {
-                val folder = item.optString("folder", "")
-                val row = item.optJSONObject("row") ?: continue
-                if (folder.isEmpty()) continue
-                val uploaded = runCatching {
-                    google.archiveEvent(folder, row)
-                    true
-                }.getOrDefault(false)
+                val folder = item.optStr("folder", "")
+                val row = item.optJSONObject("row")
+                val uploaded = if (folder.isNotEmpty() && row != null) {
+                    runCatching {
+                        google.archiveEvent(folder, row)
+                        true
+                    }.getOrDefault(false)
+                } else {
+                    false
+                }
                 if (uploaded) {
                     synchronized(archiveLock) {
                         val archived = store.getObject("archived.json")
@@ -884,6 +1005,22 @@ class LocalControllerEngine(
                         outbox.remove(key)
                         store.putObject("outbox.json", outbox)
                     }
+                } else {
+                    // Rotate failed entry to the back of outbox.json so broken entries cannot head-of-line block newer ones.
+                    synchronized(archiveLock) {
+                        val outbox = store.getObject("outbox.json")
+                        val existing = outbox.opt(key)
+                        if (existing != null) {
+                            val rotated = JSONObject()
+                            val kit = outbox.keys()
+                            while (kit.hasNext()) {
+                                val k = kit.next()
+                                if (k != key) rotated.put(k, outbox.get(k))
+                            }
+                            rotated.put(key, existing)
+                            store.putObject("outbox.json", rotated)
+                        }
+                    }
                 }
             }
         } finally {
@@ -895,7 +1032,7 @@ class LocalControllerEngine(
 
     private fun latestPluginJobSnapshot(): JSONObject? = synchronized(pluginJobLock) {
         if (pluginJobs.isEmpty()) return@synchronized null
-        val active = pluginJobs.values.filter { it.optString("state") in ACTIVE_PLUGIN_JOB_STATES }
+        val active = pluginJobs.values.filter { it.optStr("state") in ACTIVE_PLUGIN_JOB_STATES }
         val pool = active.ifEmpty { pluginJobs.values.toList() }
         val latest = pool.maxByOrNull { it.optLong("at", 0L) } ?: return@synchronized null
         JSONObject(latest.toString())
@@ -907,7 +1044,7 @@ class LocalControllerEngine(
         val it = plugins.keys()
         while (it.hasNext()) plugins.optJSONObject(it.next())?.let { records.add(it) }
         val items = JSONArray()
-        records.sortedWith(compareBy<JSONObject> { if (it.optBoolean("enabled", true)) 0 else 1 }.thenBy { it.optString("id") })
+        records.sortedWith(compareBy<JSONObject> { if (it.optBoolean("enabled", true)) 0 else 1 }.thenBy { it.optStr("id") })
             .forEach { items.put(pluginPublicJson(it)) }
         val activeJob = latestPluginJobSnapshot()
         return JSONObject()
@@ -939,7 +1076,7 @@ class LocalControllerEngine(
             for (i in 0 until mArr.length()) {
                 val m = mArr.optJSONObject(i) ?: continue
                 val copy = JSONObject(m.toString())
-                val mid = m.optString("id", "")
+                val mid = m.optStr("id", "")
                 copy.put("resolved_filename", inferModelFilename(m) ?: JSONObject.NULL)
                 existingModels[mid]?.let { copy.put("exists_on_drive", it) }
                 modelsPreview.put(copy)
@@ -962,10 +1099,10 @@ class LocalControllerEngine(
     }
 
     fun pluginInstall(req: JSONObject): JSONObject {
-        val url = req.optString("url", "").trim()
+        val url = req.optStr("url", "").trim()
         val enabled = req.optBoolean("enabled", true)
         val autoFolders = req.optBoolean("auto_create_folders", true)
-        val rootId = if (req.isNull("root_folder_id")) null else req.optString("root_folder_id", "").ifEmpty { null }
+        val rootId = if (req.isNull("root_folder_id")) null else req.optStr("root_folder_id", "").ifEmpty { null }
         val syncWf = req.optBoolean("sync_workflows", true)
 
         val (manifest, provider, manifestUrl, rawBase) = fetchPluginManifest(url)
@@ -983,21 +1120,24 @@ class LocalControllerEngine(
             syncPluginAssets(manifest, rawBase, mappings)
         } else JSONObject().put("workflows_synced", 0).put("inputs_synced", 0)
 
-        val plugins = store.getObject("plugins.json")
         val now = LocalStateStore.utcStamp()
-        val record = JSONObject()
-            .put("id", pid)
-            .put("enabled", enabled)
-            .put("source_url", url)
-            .put("manifest_url", manifestUrl)
-            .put("raw_base", rawBase)
-            .put("provider", provider)
-            .put("installed_at", plugins.optJSONObject(pid)?.optString("installed_at", now) ?: now)
-            .put("updated_at", now)
-            .put("warnings", collectManifestWarnings(manifest))
-            .put("manifest", manifest)
-        plugins.put(pid, record)
-        store.putObject("plugins.json", plugins)
+        val record = synchronized(lock) {
+            val plugins = store.getObject("plugins.json")
+            val rec = JSONObject()
+                .put("id", pid)
+                .put("enabled", enabled)
+                .put("source_url", url)
+                .put("manifest_url", manifestUrl)
+                .put("raw_base", rawBase)
+                .put("provider", provider)
+                .put("installed_at", plugins.optJSONObject(pid)?.optStr("installed_at", now) ?: now)
+                .put("updated_at", now)
+                .put("warnings", collectManifestWarnings(manifest))
+                .put("manifest", manifest)
+            plugins.put(pid, rec)
+            store.putObject("plugins.json", plugins)
+            rec
+        }
         store.appendEvent(null, "plugin_installed", JSONObject().put("plugin_id", pid))
         return JSONObject()
             .put("plugin", pluginPublicJson(record))
@@ -1008,10 +1148,13 @@ class LocalControllerEngine(
     }
 
     fun pluginToggle(pluginId: String, enabled: Boolean): JSONObject {
-        val plugins = store.getObject("plugins.json")
-        val rec = plugins.optJSONObject(pluginId) ?: throw LocalProblemException("plugin_missing", "Plugin not found.", 404)
-        rec.put("enabled", enabled).put("updated_at", LocalStateStore.utcStamp())
-        store.putObject("plugins.json", plugins)
+        val rec = synchronized(lock) {
+            val plugins = store.getObject("plugins.json")
+            val r = plugins.optJSONObject(pluginId) ?: throw LocalProblemException("plugin_missing", "Plugin not found.", 404)
+            r.put("enabled", enabled).put("updated_at", LocalStateStore.utcStamp())
+            store.putObject("plugins.json", plugins)
+            JSONObject(r.toString())
+        }
         return JSONObject().put("plugin", pluginPublicJson(rec)).put("conflicts", pluginsListJson().getJSONArray("conflicts"))
     }
 
@@ -1023,7 +1166,7 @@ class LocalControllerEngine(
                 ex,
                 ex.getString("source_url"),
                 ex.optBoolean("enabled", true),
-                ex.optJSONObject("manifest")?.optString("version", "")?.ifEmpty { null }
+                ex.optJSONObject("manifest")?.optStr("version", "")?.ifEmpty { null }
             )
         }
         val (manifest, provider, manifestUrl, rawBase) = fetchPluginManifest(sourceUrl)
@@ -1050,7 +1193,7 @@ class LocalControllerEngine(
             .put("manifest_url", manifestUrl)
             .put("raw_base", rawBase)
             .put("provider", provider)
-            .put("installed_at", existing.optString("installed_at", now))
+            .put("installed_at", existing.optStr("installed_at", now))
             .put("updated_at", now)
             .put("warnings", warnings)
             .put("manifest", manifest)
@@ -1059,7 +1202,7 @@ class LocalControllerEngine(
             plugins.put(pluginId, record)
             store.putObject("plugins.json", plugins)
         }
-        store.appendEvent(null, "plugin_updated", JSONObject().put("plugin_id", pluginId).put("version", manifest.optString("version", "")))
+        store.appendEvent(null, "plugin_updated", JSONObject().put("plugin_id", pluginId).put("version", manifest.optStr("version", "")))
         return JSONObject()
             .put("plugin", pluginPublicJson(record))
             .put("previous_version", prevVersion ?: JSONObject.NULL)
@@ -1077,14 +1220,14 @@ class LocalControllerEngine(
             if (!plugins.has(pluginId)) throw LocalProblemException("plugin_missing", "Plugin not found.", 404)
             plugins.remove(pluginId)
             store.putObject("plugins.json", plugins)
-        }
-        val configsBase = File(store.rootDir, "plugin-configs")
-        val cfgDir = File(configsBase, pluginId)
-        runCatching {
-            if (configsBase.exists() && cfgDir.exists() &&
-                cfgDir.canonicalPath.startsWith(configsBase.canonicalPath + File.separator)
-            ) {
-                cfgDir.deleteRecursively()
+            val configsBase = File(store.rootDir, "plugin-configs")
+            val cfgDir = File(configsBase, pluginId)
+            runCatching {
+                if (configsBase.exists() && cfgDir.exists() &&
+                    cfgDir.canonicalPath.startsWith(configsBase.canonicalPath + File.separator)
+                ) {
+                    cfgDir.deleteRecursively()
+                }
             }
         }
         var wfDel = false
@@ -1092,7 +1235,7 @@ class LocalControllerEngine(
             val wfBind = getMappings().optJSONObject("folders")?.optJSONObject("workflows")
             if (wfBind != null) {
                 runCatching {
-                    val wfDir = google.resolveFolder(wfBind.getString("folder_id"), wfBind.optString("relative", ""), true)
+                    val wfDir = google.resolveFolder(wfBind.getString("folder_id"), wfBind.optStr("relative", ""), true)
                     wfDel = google.trashChildFolder(wfDir.getString("id"), pluginId)
                 }
             }
@@ -1115,13 +1258,13 @@ class LocalControllerEngine(
             if (arr != null) for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { add(it) }
         }
         val wanted = req.optJSONArray("model_ids")?.let { arr ->
-            (0 until arr.length()).mapNotNull { arr.optString(it, "").ifEmpty { null } }.toSet()
+            (0 until arr.length()).mapNotNull { arr.optStr(it, "").ifEmpty { null } }.toSet()
         }
         val selected = if (wanted == null) {
             allModels.filter { it.optBoolean("required", true) }
         } else {
-            val matched = allModels.filter { it.optString("id") in wanted }
-            val unknown = wanted - matched.map { it.optString("id") }.toSet()
+            val matched = allModels.filter { it.optStr("id") in wanted }
+            val unknown = wanted - matched.map { it.optStr("id") }.toSet()
             if (unknown.isNotEmpty()) {
                 throw LocalProblemException("plugin_model_missing", "Unknown model ID(s): ${unknown.sorted().joinToString(", ")}", 422)
             }
@@ -1132,9 +1275,9 @@ class LocalControllerEngine(
         selected.forEach { m ->
             items.put(
                 JSONObject()
-                    .put("id", m.optString("id", ""))
-                    .put("name", m.optString("name", "").ifEmpty { inferModelFilename(m) ?: m.optString("id", "") })
-                    .put("target", m.optString("target", ""))
+                    .put("id", m.optStr("id", ""))
+                    .put("name", m.optStr("name", "").ifEmpty { inferModelFilename(m) ?: m.optStr("id", "") })
+                    .put("target", m.optStr("target", ""))
                     .put("filename", inferModelFilename(m) ?: JSONObject.NULL)
                     .put("state", "pending")
                     .put("bytes", 0L)
@@ -1145,7 +1288,7 @@ class LocalControllerEngine(
         val job = JSONObject()
             .put("id", jobId)
             .put("plugin_id", pluginId)
-            .put("plugin_name", manifest.optString("name", pluginId))
+            .put("plugin_name", manifest.optStr("name", pluginId))
             .put("state", "queued")
             .put("workflows_synced", 0)
             .put("inputs_synced", 0)
@@ -1158,7 +1301,7 @@ class LocalControllerEngine(
             .put("at", LocalGoogleAndDrive.nowEpoch())
         val cancelFlag = AtomicBoolean(false)
         val snapshot = synchronized(pluginJobLock) {
-            if (pluginJobs.values.any { it.optString("state") in ACTIVE_PLUGIN_JOB_STATES }) {
+            if (pluginJobs.values.any { it.optStr("state") in ACTIVE_PLUGIN_JOB_STATES }) {
                 throw LocalProblemException("plugin_deploy_busy", "Another plugin deploy job is already running.", 409)
             }
             while (pluginJobs.size >= MAX_PLUGIN_JOB_HISTORY) {
@@ -1182,7 +1325,7 @@ class LocalControllerEngine(
     fun cancelPluginJob(jobId: String): JSONObject = synchronized(pluginJobLock) {
         val job = pluginJobs[jobId] ?: throw LocalProblemException("plugin_job_missing", "Plugin deploy job not found.", 404)
         pluginCancelled[jobId]?.set(true)
-        if (job.optString("state") in ACTIVE_PLUGIN_JOB_STATES) {
+        if (job.optStr("state") in ACTIVE_PLUGIN_JOB_STATES) {
             job.put("detail", "cancelling")
         }
         JSONObject(job.toString())
@@ -1208,7 +1351,7 @@ class LocalControllerEngine(
         try {
             updatePluginJob(jobId) { it.put("state", "syncing_assets") }
             val autoFolders = req.optBoolean("auto_create_folders", true)
-            val rootId = if (req.isNull("root_folder_id")) null else req.optString("root_folder_id", "").ifEmpty { null }
+            val rootId = if (req.isNull("root_folder_id")) null else req.optStr("root_folder_id", "").ifEmpty { null }
             val (mappings, created) = ensurePluginFolders(manifest, autoFolders, rootId)
             updatePluginJob(jobId) { it.put("created_folders", JSONArray(created)) }
             if (req.optBoolean("sync_workflows", true)) {
@@ -1228,7 +1371,7 @@ class LocalControllerEngine(
             updatePluginJob(jobId) { job ->
                 val items = job.getJSONArray("items")
                 models.forEachIndexed { idx, m ->
-                    if (existing[m.optString("id")] == true) {
+                    if (existing[m.optStr("id")] == true) {
                         items.getJSONObject(idx).put("state", "skipped_exists")
                         job.put("skipped_models", job.optInt("skipped_models") + 1)
                     } else {
@@ -1241,7 +1384,7 @@ class LocalControllerEngine(
                 return
             }
 
-            var targetSid = findRunningSessionForTargets(pending.map { it.second.optString("target") }.toSet())
+            var targetSid = findRunningSessionForTargets(pending.map { it.second.optStr("target") }.toSet())
             if (targetSid == null) {
                 if (!req.optBoolean("auto_launch_cpu", true)) {
                     throw LocalProblemException("worker_not_running", "No running instance with required writable folders is available.", 409)
@@ -1258,13 +1401,13 @@ class LocalControllerEngine(
                         return
                     }
                     val s = getSession(autoCpuSid)
-                    val p = s?.optString("phase")
-                    if (p == "running" && WORKBENCH_RX.matches(s.optString("url", ""))) {
+                    val p = s?.optStr("phase")
+                    if (p == "running" && WORKBENCH_RX.matches(s.optStr("url", ""))) {
                         ready = true
                         break
                     }
                     if (p in setOf("failed", "stopped", "stopping", "release_pending")) {
-                        throw LocalProblemException("cpu_launch_failed", s?.optString("error", "CPU instance failed.") ?: "CPU instance failed.", 502)
+                        throw LocalProblemException("cpu_launch_failed", s?.optStr("error", "CPU instance failed.") ?: "CPU instance failed.", 502)
                     }
                     if (!sleepInterruptible(1500L)) {
                         updatePluginJob(jobId) { it.put("state", "cancelled") }
@@ -1295,7 +1438,7 @@ class LocalControllerEngine(
                         val tState = sess?.optJSONObject("tasks")?.optJSONObject(tid)
                         var done = false
                         if (tState != null) {
-                            val st = tState.optString("state")
+                            val st = tState.optStr("state")
                             updatePluginJob(jobId) { job ->
                                 val item = job.getJSONArray("items").getJSONObject(idx)
                                 item.put("bytes", tState.optLong("bytes", 0L))
@@ -1305,14 +1448,14 @@ class LocalControllerEngine(
                                     job.put("completed_models", job.optInt("completed_models") + 1)
                                     done = true
                                 } else if (st == "failed") {
-                                    item.put("state", "failed").put("error", tState.optString("error"))
+                                    item.put("state", "failed").put("error", tState.optStr("error"))
                                     job.put("failed_models", job.optInt("failed_models") + 1)
                                     done = true
                                 }
                             }
                             if (done) break
                         }
-                        if (sess?.optString("phase") != "running") {
+                        if (sess?.optStr("phase") != "running") {
                             updatePluginJob(jobId) { job ->
                                 job.getJSONArray("items").getJSONObject(idx)
                                     .put("state", "failed")
@@ -1356,7 +1499,7 @@ class LocalControllerEngine(
             val activeIds = mutableListOf<String>()
             while (it.hasNext()) {
                 val sid = it.next()
-                val phase = sessions.optJSONObject(sid)?.optString("phase", "idle") ?: "idle"
+                val phase = sessions.optJSONObject(sid)?.optStr("phase", "idle") ?: "idle"
                 if (phase in ACTIVE_PHASES) activeIds.add(sid)
             }
             for (sid in activeIds) {
@@ -1370,6 +1513,7 @@ class LocalControllerEngine(
             activeIds.isNotEmpty()
         }
         monitor.shutdownNow()
+        runCatching { monitor.awaitTermination(3, TimeUnit.SECONDS) }
         if (hasActive && inProgress.isEmpty()) {
             val cleanup = Thread({ runCatching { tick() } }, "xicolab-shutdown-release").apply { isDaemon = true }
             cleanup.start()
@@ -1391,7 +1535,7 @@ class LocalControllerEngine(
         while (it.hasNext()) {
             val sid = it.next()
             val s = sessions.optJSONObject(sid) ?: continue
-            if (s.optString("phase", "idle") in ACTIVE_PHASES) active.add(sid to s)
+            if (s.optStr("phase", "idle") in ACTIVE_PHASES) active.add(sid to s)
             else ended.add(sid to s)
         }
         val keptEnded = ended.sortedByDescending { it.second.optLong("at", 0L) }.take(MAX_HISTORY_SESSIONS)
@@ -1408,7 +1552,7 @@ class LocalControllerEngine(
         val it = sessions.keys()
         while (it.hasNext()) sessions.optJSONObject(it.next())?.let { list.add(it) }
         return list.sortedWith(
-            compareByDescending<JSONObject> { if (it.optString("phase") in ACTIVE_PHASES) 1 else 0 }
+            compareByDescending<JSONObject> { if (it.optStr("phase") in ACTIVE_PHASES) 1 else 0 }
                 .thenByDescending { it.optLong("at", 0L) }
         ).firstOrNull()
     }
@@ -1433,15 +1577,15 @@ class LocalControllerEngine(
             val it = sessions.keys()
             while (it.hasNext()) {
                 val s = sessions.optJSONObject(it.next()) ?: continue
-                if (s.optString("phase") == "running" && WORKBENCH_RX.matches(s.optString("url", ""))) all.add(s)
+                if (s.optStr("phase") == "running" && WORKBENCH_RX.matches(s.optStr("url", ""))) all.add(s)
             }
             all.sortedWith(
                 compareByDescending<JSONObject> {
-                    if (preferCpu) (if (it.optString("gpu") == "CPU") 1 else 0) else (if (it.optString("gpu") != "CPU") 1 else 0)
+                    if (preferCpu) (if (it.optStr("gpu") == "CPU") 1 else 0) else (if (it.optStr("gpu") != "CPU") 1 else 0)
                 }.thenByDescending { it.optLong("at", 0L) }
             ).firstOrNull()
         }
-        if (cur == null || cur.optString("phase") != "running" || !WORKBENCH_RX.matches(cur.optString("url", ""))) {
+        if (cur == null || cur.optStr("phase") != "running" || !WORKBENCH_RX.matches(cur.optStr("url", ""))) {
             throw LocalProblemException("worker_not_running", "No running runtime is available.", 409)
         }
         return cur
@@ -1449,7 +1593,7 @@ class LocalControllerEngine(
 
     private fun requireRunningGpu(sessionId: String?): JSONObject {
         val cur = requireRunning(sessionId, preferCpu = false)
-        if (cur.optString("gpu") == "CPU") throw LocalProblemException("cpu_mode_no_canvas", "CPU download mode does not run ComfyUI.", 409)
+        if (cur.optStr("gpu") == "CPU") throw LocalProblemException("cpu_mode_no_canvas", "CPU download mode does not run ComfyUI.", 409)
         return cur
     }
 
@@ -1459,10 +1603,10 @@ class LocalControllerEngine(
         val it = sessions.keys()
         while (it.hasNext()) {
             val s = sessions.optJSONObject(it.next()) ?: continue
-            if (s.optString("phase") == "running" && WORKBENCH_RX.matches(s.optString("url", ""))) list.add(s)
+            if (s.optStr("phase") == "running" && WORKBENCH_RX.matches(s.optStr("url", ""))) list.add(s)
         }
         val ordered = list.sortedWith(
-            compareByDescending<JSONObject> { if (it.optString("gpu") == "CPU") 1 else 0 }
+            compareByDescending<JSONObject> { if (it.optStr("gpu") == "CPU") 1 else 0 }
                 .thenByDescending { it.optLong("at", 0L) }
         )
         for (s in ordered) {
@@ -1473,7 +1617,7 @@ class LocalControllerEngine(
     }
 
     private fun workerCall(cur: JSONObject, cmd: String, data: JSONObject, readTimeoutMs: Int): JSONObject {
-        val url = cur.optString("url", "")
+        val url = cur.optStr("url", "")
         if (!WORKBENCH_RX.matches(url)) throw LocalProblemException("invalid_workbench", "Worker URL not verified.", 502)
         val (status, text) = LocalGoogleAndDrive.httpCall(
             "POST",
@@ -1483,11 +1627,11 @@ class LocalControllerEngine(
             readTimeoutMs
         )
         val obj = runCatching { JSONObject(text) }.getOrElse { JSONObject() }
-        if (status == 409) throw LocalProblemException("worker_busy", obj.optString("error", "Worker is busy."), 409)
+        if (status == 409) throw LocalProblemException("worker_busy", obj.optStr("error", "Worker is busy."), 409)
         if (status == 403 || status == 422) {
-            throw LocalProblemException(if (status == 403) "dev_mode_disabled" else "invalid_worker_request", obj.optString("error", "Rejected."), status)
+            throw LocalProblemException(if (status == 403) "dev_mode_disabled" else "invalid_worker_request", obj.optStr("error", "Rejected."), status)
         }
-        if (status != 200 && status != 202) throw LocalProblemException("worker_unavailable", obj.optString("error", "Worker unavailable."), 502)
+        if (status != 200 && status != 202) throw LocalProblemException("worker_unavailable", obj.optStr("error", "Worker unavailable."), 502)
         return obj
     }
 
@@ -1501,15 +1645,16 @@ class LocalControllerEngine(
 
     private fun publicSessionJson(raw: JSONObject?): JSONObject {
         val data = raw ?: getSession(null) ?: JSONObject()
-        val gpu = data.optString("gpu", "")
+        val gpu = data.optStr("gpu", "")
         val isCpu = gpu.equals("CPU", ignoreCase = true)
-        val isRunning = data.optString("phase") == "running"
-        val url = data.optString("url", "").ifEmpty { null }
+        val isRunning = data.optStr("phase") == "running"
+        val url = data.optStr("url", "").ifEmpty { null }
+        val wbReady = isRunning && !isCpu && url != null && data.optBoolean("workbench_available", true)
         val res = JSONObject()
-            .put("phase", data.optString("phase", "idle"))
-            .put("mode", data.optString("mode", if (isCpu) "download_only" else "comfyui"))
-            .put("workbench_available", isRunning && !isCpu && url != null)
-            .put("workbench_url", if (isRunning && !isCpu && url != null) url else JSONObject.NULL)
+            .put("phase", data.optStr("phase", "idle"))
+            .put("mode", data.optStr("mode", if (isCpu) "download_only" else "comfyui"))
+            .put("workbench_available", wbReady)
+            .put("workbench_url", if (wbReady) url else JSONObject.NULL)
         for (k in listOf("id", "detail", "gpu", "gpu_name", "progress", "retry_attempt", "busy", "queue_running", "queue_pending", "idle_seconds", "idle_minutes", "max_runtime_minutes", "health", "error", "reason", "flush", "release_confirmed", "created_at", "updated_at", "mounts", "tasks", "events")) {
             if (data.has(k) && !data.isNull(k)) res.put(k, data.get(k))
         }
@@ -1523,32 +1668,49 @@ class LocalControllerEngine(
         while (it.hasNext()) sessions.optJSONObject(it.next())?.let { list.add(it) }
         val arr = JSONArray()
         list.sortedWith(
-            compareByDescending<JSONObject> { if (it.optString("phase") in ACTIVE_PHASES) 1 else 0 }
+            compareByDescending<JSONObject> { if (it.optStr("phase") in ACTIVE_PHASES) 1 else 0 }
                 .thenByDescending { it.optLong("at", 0L) }
         ).forEach { arr.put(publicSessionJson(it)) }
         return arr
     }
 
     private fun fetchPluginBytes(url: String, maxBytes: Int): ByteArray {
-        val uri = validatePublicHttpsUrl(url)
-        val host = uri.host ?: throw LocalProblemException("invalid_plugin_url", "Plugin URLs must use a public HTTPS host.", 422)
-        val lookupHost = host.removePrefix("[").removeSuffix("]")
-        val resolved = runCatching { InetAddress.getAllByName(lookupHost) }.getOrNull()
-        if (resolved.isNullOrEmpty() || resolved.any { !isPublicInetAddress(it) }) {
-            throw LocalProblemException("invalid_plugin_url", "Plugin URL host did not resolve exclusively to public addresses.", 422)
-        }
-        val resp = try {
-            LocalGoogleAndDrive.httpCallRaw("GET", url, readTimeoutMs = 20_000, maxBytes = maxBytes)
-        } catch (ex: LocalProblemException) {
-            if (ex.code == "response_too_large") {
-                throw LocalProblemException("plugin_file_too_large", "Referenced plugin file exceeds the size limit.", 422)
+        var currentUrl = url
+        for (hop in 0..MAX_PLUGIN_REDIRECTS) {
+            val uri = validatePublicHttpsUrl(currentUrl)
+            val host = uri.host ?: throw LocalProblemException("invalid_plugin_url", "Plugin URLs must use a public HTTPS host.", 422)
+            val lookupHost = host.removePrefix("[").removeSuffix("]")
+            val resolved = runCatching { InetAddress.getAllByName(lookupHost) }.getOrNull()
+            if (resolved.isNullOrEmpty() || resolved.any { !isPublicInetAddress(it) }) {
+                throw LocalProblemException("invalid_plugin_url", "Plugin URL host did not resolve exclusively to public addresses.", 422)
             }
-            throw ex
+            val resp = try {
+                LocalGoogleAndDrive.httpCallRaw("GET", currentUrl, readTimeoutMs = 20_000, maxBytes = maxBytes)
+            } catch (ex: LocalProblemException) {
+                if (ex.code == "response_too_large") {
+                    throw LocalProblemException("plugin_file_too_large", "Referenced plugin file exceeds the size limit.", 422)
+                }
+                throw ex
+            }
+            if (resp.status in REDIRECT_STATUSES) {
+                if (hop >= MAX_PLUGIN_REDIRECTS) {
+                    throw LocalProblemException("plugin_fetch_failed", "Too many redirects while fetching plugin file.", 502)
+                }
+                val location = resp.location?.trim().orEmpty()
+                if (location.isEmpty()) {
+                    throw LocalProblemException("plugin_fetch_failed", "Remote plugin host returned HTTP ${resp.status} without a Location header.", 502)
+                }
+                currentUrl = runCatching { uri.resolve(location).toString() }.getOrElse {
+                    throw LocalProblemException("invalid_plugin_url", "Remote plugin host returned an invalid redirect Location.", 422)
+                }
+                continue
+            }
+            if (resp.status != 200) {
+                throw LocalProblemException("plugin_fetch_failed", "Remote plugin host returned HTTP ${resp.status}.", 502)
+            }
+            return resp.body
         }
-        if (resp.status != 200) {
-            throw LocalProblemException("plugin_fetch_failed", "Remote plugin host returned HTTP ${resp.status}.", 502)
-        }
-        return resp.body
+        throw LocalProblemException("plugin_fetch_failed", "Too many redirects while fetching plugin file.", 502)
     }
 
     private data class FetchedManifest(val manifest: JSONObject, val provider: String, val manifestUrl: String, val rawBase: String)
@@ -1689,15 +1851,15 @@ class LocalControllerEngine(
             if (nodes != null) {
                 for (i in 0 until nodes.length()) {
                     val n = nodes.optJSONObject(i) ?: continue
-                    val nName = n.optString("name", "").trim()
+                    val nName = n.optStr("name", "").trim()
                     if (!NODE_NAME_RE.matches(nName)) {
                         throw LocalProblemException("plugin_invalid_config", "Invalid custom node name '$nName'.", 422)
                     }
                     val cfs = n.optJSONArray("config_files") ?: continue
                     for (j in 0 until cfs.length()) {
                         val cf = cfs.optJSONObject(j) ?: continue
-                        val src = validateRelPath(cf.optString("source", ""), ALLOWED_CONFIG_EXTS)
-                        val tgt = validateRelPath(cf.optString("target", ""), ALLOWED_CONFIG_EXTS, 200)
+                        val src = validateRelPath(cf.optStr("source", ""), ALLOWED_CONFIG_EXTS)
+                        val tgt = validateRelPath(cf.optStr("target", ""), ALLOWED_CONFIG_EXTS, 200)
                         val assetUrl = resolvePluginAssetUrl(rawBase, src)
                         val bytes = fetchPluginBytes(assetUrl, MAX_CONFIG_BYTES)
                         val txt = decodeStrictUtf8(bytes, "Node config '$src' must be UTF-8 text.", "plugin_invalid_config")
@@ -1713,18 +1875,24 @@ class LocalControllerEngine(
             }
             if (!hasAny) {
                 stageDir.deleteRecursively()
-                if (finalDir.exists()) finalDir.deleteRecursively()
+                synchronized(lock) {
+                    if (finalDir.exists()) finalDir.deleteRecursively()
+                }
                 return
             }
             val backupDir = File(configsBase, ".bak-$pluginId-${UUID.randomUUID().toString().replace("-", "")}")
-            val hadExisting = finalDir.exists()
-            val backedUp = hadExisting && finalDir.renameTo(backupDir)
-            if (hadExisting && !backedUp) {
-                finalDir.deleteRecursively()
-            }
-            if (!stageDir.renameTo(finalDir)) {
-                if (backedUp && backupDir.exists()) backupDir.renameTo(finalDir)
-                throw LocalProblemException("plugin_invalid_config", "Failed to atomically commit plugin node configs.", 500)
+            synchronized(lock) {
+                val hadExisting = finalDir.exists()
+                val backedUp = hadExisting && finalDir.renameTo(backupDir)
+                if (hadExisting && !backedUp) {
+                    finalDir.deleteRecursively()
+                }
+                if (!stageDir.renameTo(finalDir)) {
+                    if (backedUp && backupDir.exists() && !backupDir.renameTo(finalDir)) {
+                        backupDir.deleteRecursively()
+                    }
+                    throw LocalProblemException("plugin_invalid_config", "Failed to atomically commit plugin node configs.", 500)
+                }
             }
             if (backupDir.exists()) backupDir.deleteRecursively()
         } catch (ex: Throwable) {
@@ -1755,12 +1923,16 @@ class LocalControllerEngine(
             requireInactive()
             val latest = getMappings()
             val latestFolders = latest.optJSONObject("folders") ?: JSONObject()
+            val added = mutableListOf<String>()
             for ((cat, rel) in prepared) {
-                latestFolders.put(cat, JSONObject().put("folder_id", root).put("relative", rel))
+                if (!latestFolders.has(cat)) {
+                    latestFolders.put(cat, JSONObject().put("folder_id", root).put("relative", rel))
+                    added.add(cat)
+                }
             }
             latest.put("folders", latestFolders)
             store.putObject("mappings.json", latest)
-            return latest to missing
+            return latest to added
         }
     }
 
@@ -1772,17 +1944,17 @@ class LocalControllerEngine(
         val wfs = manifest.optJSONArray("workflows")
         val wfBind = folders?.optJSONObject("workflows")
         if (wfs != null && wfs.length() > 0 && wfBind != null) {
-            val wfRoot = google.resolveFolder(wfBind.getString("folder_id"), wfBind.optString("relative", ""), true)
+            val wfRoot = google.resolveFolder(wfBind.getString("folder_id"), wfBind.optStr("relative", ""), true)
             val subDir = google.ensureFolderPath(wfRoot.getString("id"), pid)
             for (i in 0 until wfs.length()) {
                 val wf = wfs.optJSONObject(i) ?: continue
-                val rel = validateRelPath(wf.optString("path", ""), setOf(".json"))
+                val rel = validateRelPath(wf.optStr("path", ""), setOf(".json"))
                 val raw = fetchPluginBytes(resolvePluginAssetUrl(rawBase, rel), MAX_WORKFLOW_BYTES)
                 val txt = decodeStrictUtf8(raw, "Workflow '$rel' is not valid UTF-8 JSON.", "plugin_invalid_workflow")
                 if (runCatching { JSONObject(txt) }.isFailure) {
                     throw LocalProblemException("plugin_invalid_workflow", "Workflow '$rel' is not a valid ComfyUI JSON object.", 422)
                 }
-                val fname = wf.optString("filename", "").trim().ifEmpty { rel.substringAfterLast('/') }
+                val fname = wf.optStr("filename", "").trim().ifEmpty { rel.substringAfterLast('/') }
                 if (!FILENAME_RE.matches(fname) || !fname.lowercase(Locale.US).endsWith(".json")) {
                     throw LocalProblemException("plugin_invalid_workflow", "Invalid workflow filename '$fname'.", 422)
                 }
@@ -1793,13 +1965,13 @@ class LocalControllerEngine(
         val samples = manifest.optJSONArray("sample_inputs")
         val inBind = folders?.optJSONObject("input")
         if (samples != null && samples.length() > 0 && inBind != null) {
-            val inRoot = google.resolveFolder(inBind.getString("folder_id"), inBind.optString("relative", ""), true)
+            val inRoot = google.resolveFolder(inBind.getString("folder_id"), inBind.optStr("relative", ""), true)
             val subDir = google.ensureFolderPath(inRoot.getString("id"), pid)
             for (i in 0 until samples.length()) {
                 val sample = samples.optJSONObject(i) ?: continue
-                val rel = validateRelPath(sample.optString("path", ""), ALLOWED_INPUT_EXTS)
+                val rel = validateRelPath(sample.optStr("path", ""), ALLOWED_INPUT_EXTS)
                 val raw = fetchPluginBytes(resolvePluginAssetUrl(rawBase, rel), MAX_SAMPLE_INPUT_BYTES)
-                val fname = sample.optString("filename", "").trim().ifEmpty { rel.substringAfterLast('/') }
+                val fname = sample.optStr("filename", "").trim().ifEmpty { rel.substringAfterLast('/') }
                 if (!FILENAME_RE.matches(fname) || ALLOWED_INPUT_EXTS.none { fname.lowercase(Locale.US).endsWith(it) }) {
                     throw LocalProblemException("plugin_invalid_manifest", "Invalid sample input filename '$fname'.", 422)
                 }
@@ -1818,13 +1990,13 @@ class LocalControllerEngine(
         val cache = mutableMapOf<String, Set<String>>()
         for (i in 0 until arr.length()) {
             val m = arr.optJSONObject(i) ?: continue
-            val mid = m.optString("id", "")
-            val tgt = m.optString("target", "")
+            val mid = m.optStr("id", "")
+            val tgt = m.optStr("target", "")
             val fname = inferModelFilename(m) ?: continue
             val bind = folders.optJSONObject(tgt) ?: continue
             val set = cache.getOrPut(tgt) {
                 runCatching {
-                    val dir = google.resolveFolder(bind.getString("folder_id"), bind.optString("relative", ""), false)
+                    val dir = google.resolveFolder(bind.getString("folder_id"), bind.optStr("relative", ""), false)
                     google.listFileNames(dir.getString("id"))
                 }.getOrDefault(emptySet())
             }
@@ -1849,7 +2021,7 @@ class LocalControllerEngine(
         val extraPipList = LinkedHashSet<String>()
         val reqNodesList = LinkedHashSet<String>()
         mappings.optJSONArray("required_nodes")?.let { a ->
-            for (i in 0 until a.length()) a.optString(i, "").trim().takeIf { it.isNotEmpty() }?.let { reqNodesList.add(it) }
+            for (i in 0 until a.length()) a.optStr(i, "").trim().takeIf { it.isNotEmpty() }?.let { reqNodesList.add(it) }
         }
         val settings = JSONObject()
         val preloadModels = LinkedHashMap<String, LinkedHashSet<String>>()
@@ -1863,16 +2035,16 @@ class LocalControllerEngine(
             if (!PLUGIN_ID_RE.matches(pid)) continue
             val m = p.optJSONObject("manifest") ?: continue
             val rt = m.optJSONObject("runtime")
-            rt?.optString("comfy_commit", "")?.takeIf { COMMIT_RE.matches(it) }?.let { comfyCommit = it }
+            rt?.optStr("comfy_commit", "")?.takeIf { COMMIT_RE.matches(it) }?.let { comfyCommit = it }
             rt?.optJSONArray("extra_pip")?.let { a ->
                 for (i in 0 until a.length()) {
-                    val spec = a.optString(i, "").trim()
+                    val spec = a.optStr(i, "").trim()
                     if (isSafePipSpec(spec)) extraPipList.add(spec)
                 }
             }
             rt?.optJSONArray("required_nodes")?.let { a ->
                 for (i in 0 until a.length()) {
-                    val rn = a.optString(i, "").trim()
+                    val rn = a.optStr(i, "").trim()
                     if (rn.isNotEmpty()) reqNodesList.add(rn)
                 }
             }
@@ -1883,16 +2055,16 @@ class LocalControllerEngine(
             m.optJSONArray("custom_nodes")?.let { cn ->
                 for (i in 0 until cn.length()) {
                     val rawNode = cn.optJSONObject(i) ?: continue
-                    val nName = rawNode.optString("name", "").trim()
+                    val nName = rawNode.optStr("name", "").trim()
                     if (!NODE_NAME_RE.matches(nName)) continue
                     val key = nName.lowercase(Locale.US)
                     val entry = customNodesMap[key] ?: JSONObject()
                         .put("name", nName)
-                        .put("repo", rawNode.optString("repo", "").trim())
-                        .put("commit", if (rawNode.isNull("commit")) JSONObject.NULL else rawNode.optString("commit", "").ifEmpty { JSONObject.NULL })
-                        .put("ref", if (rawNode.isNull("ref")) JSONObject.NULL else rawNode.optString("ref", "").ifEmpty { JSONObject.NULL })
+                        .put("repo", rawNode.optStr("repo", "").trim())
+                        .put("commit", if (rawNode.isNull("commit")) JSONObject.NULL else rawNode.optStr("commit", "").ifEmpty { JSONObject.NULL })
+                        .put("ref", if (rawNode.isNull("ref")) JSONObject.NULL else rawNode.optStr("ref", "").ifEmpty { JSONObject.NULL })
                         .put("install_requirements", rawNode.optBoolean("install_requirements", true))
-                        .put("requirements_file", rawNode.optString("requirements_file", "requirements.txt").ifEmpty { "requirements.txt" })
+                        .put("requirements_file", rawNode.optStr("requirements_file", "requirements.txt").ifEmpty { "requirements.txt" })
                         .put("pip", JSONArray())
                         .put("config_files", JSONArray())
                         .also { customNodesMap[key] = it }
@@ -1900,10 +2072,10 @@ class LocalControllerEngine(
                     // Deduplicate per-node pip specs
                     val existingPip = entry.getJSONArray("pip")
                     val existingPipSet = HashSet<String>()
-                    for (k in 0 until existingPip.length()) existingPipSet.add(existingPip.optString(k))
+                    for (k in 0 until existingPip.length()) existingPipSet.add(existingPip.optStr(k))
                     rawNode.optJSONArray("pip")?.let { pArr ->
                         for (k in 0 until pArr.length()) {
-                            val spec = pArr.optString(k, "").trim()
+                            val spec = pArr.optStr(k, "").trim()
                             if (isSafePipSpec(spec) && existingPipSet.add(spec)) existingPip.put(spec)
                         }
                     }
@@ -1912,7 +2084,7 @@ class LocalControllerEngine(
                     rawNode.optJSONArray("config_files")?.let { cfs ->
                         for (j in 0 until cfs.length()) {
                             val tgt = runCatching {
-                                validateRelPath(cfs.getJSONObject(j).optString("target", ""), ALLOWED_CONFIG_EXTS, 200)
+                                validateRelPath(cfs.getJSONObject(j).optStr("target", ""), ALLOWED_CONFIG_EXTS, 200)
                             }.getOrNull() ?: continue
                             val f = File(configsBase, "$pid/$nName/$tgt")
                             if (baseCanonical != null && f.isFile &&
@@ -1945,7 +2117,7 @@ class LocalControllerEngine(
                 for (i in 0 until mArr.length()) {
                     val md = mArr.optJSONObject(i) ?: continue
                     if (!md.optBoolean("preload", false)) continue
-                    val target = md.optString("target", "")
+                    val target = md.optStr("target", "")
                     val fname = inferModelFilename(md)
                     if (!fname.isNullOrEmpty() && mappedFolders.has(target)) {
                         preloadModels.getOrPut(target) { LinkedHashSet() }.add(fname)
@@ -1972,7 +2144,7 @@ class LocalControllerEngine(
         if ((manifest.optJSONArray("sample_inputs")?.length() ?: 0) > 0) cats.add("input")
         manifest.optJSONArray("models")?.let { arr ->
             for (i in 0 until arr.length()) {
-                arr.optJSONObject(i)?.optString("target", "")?.takeIf { it.isNotEmpty() }?.let { cats.add(it) }
+                arr.optJSONObject(i)?.optStr("target", "")?.takeIf { it.isNotEmpty() }?.let { cats.add(it) }
             }
         }
         return cats.toList()
@@ -1984,8 +2156,8 @@ class LocalControllerEngine(
         while (it.hasNext()) {
             val k = it.next()
             val b = folders.optJSONObject(k) ?: continue
-            val fid = b.optString("folder_id", "")
-            val rel = b.optString("relative", "")
+            val fid = b.optStr("folder_id", "")
+            val rel = b.optStr("relative", "")
             if (fid.isNotEmpty() && (rel.isNotEmpty() || k == "bundle")) {
                 counts[fid] = (counts[fid] ?: 0) + 1
             }
@@ -1996,18 +2168,18 @@ class LocalControllerEngine(
     }
 
     private fun inferModelFilename(m: JSONObject): String? {
-        val explicit = m.optString("filename", "").trim().ifEmpty { null }
+        val explicit = m.optStr("filename", "").trim().ifEmpty { null }
         if (explicit != null) {
-            val fmt = m.optString("file_format", "").trim().ifEmpty { null }
+            val fmt = m.optStr("file_format", "").trim().ifEmpty { null }
             return if (fmt != null && '.' !in explicit) "$explicit.$fmt" else explicit
         }
         val norm = runCatching { normalizeDownloadPayload(JSONObject(m.toString())) }.getOrDefault(m)
-        val repoFile = norm.optString("repo_file", "").trim().ifEmpty { null }
+        val repoFile = norm.optStr("repo_file", "").trim().ifEmpty { null }
         if (repoFile != null) {
             val base = repoFile.substringAfterLast('/')
             return if (FILENAME_RE.matches(base)) base else null
         }
-        val url = norm.optString("url", "").trim().ifEmpty { null }
+        val url = norm.optStr("url", "").trim().ifEmpty { null }
         if (url != null) {
             val tail = percentDecode(url.substringBefore('?').substringAfterLast('/'))
             return if (FILENAME_RE.matches(tail)) tail else null
@@ -2020,8 +2192,8 @@ class LocalControllerEngine(
         manifest.optJSONArray("custom_nodes")?.let { nodes ->
             for (i in 0 until nodes.length()) {
                 val n = nodes.optJSONObject(i) ?: continue
-                if (n.optString("commit", "").isEmpty()) {
-                    val name = n.optString("name", "node")
+                if (n.optStr("commit", "").isEmpty()) {
+                    val name = n.optStr("name", "node")
                     arr.put(JSONObject().put("code", "unpinned_node").put("target", name).put("message", "Custom node '$name' does not pin a 40-char commit SHA."))
                 }
             }
@@ -2034,17 +2206,17 @@ class LocalControllerEngine(
         val seen = mutableMapOf<String, Pair<String, String>>()
         val comfyCommits = linkedMapOf<String, MutableList<String>>()
         for (p in plugins.filter { it.optBoolean("enabled", true) }) {
-            val pid = p.optString("id", "")
+            val pid = p.optStr("id", "")
             val manifest = p.optJSONObject("manifest") ?: continue
-            val commit = manifest.optJSONObject("runtime")?.optString("comfy_commit", "")?.trim().orEmpty()
+            val commit = manifest.optJSONObject("runtime")?.optStr("comfy_commit", "")?.trim().orEmpty()
             if (commit.isNotEmpty()) {
                 comfyCommits.getOrPut(commit) { mutableListOf() }.add(pid)
             }
             val nodes = manifest.optJSONArray("custom_nodes") ?: continue
             for (i in 0 until nodes.length()) {
                 val n = nodes.optJSONObject(i) ?: continue
-                val name = n.optString("name", "")
-                val sig = "${n.optString("repo").trimEnd('/')}@${n.optString("commit")}@${n.optString("ref")}"
+                val name = n.optStr("name", "")
+                val sig = "${n.optStr("repo").trimEnd('/')}@${n.optStr("commit")}@${n.optStr("ref")}"
                 val prev = seen[name.lowercase(Locale.US)]
                 if (prev != null && prev.second != sig) {
                     arr.put(JSONObject().put("code", "node_version_conflict").put("target", name).put("message", "Custom node '$name' conflicts between '${prev.first}' and '$pid'."))
@@ -2070,14 +2242,14 @@ class LocalControllerEngine(
         val models = m.optJSONArray("models") ?: JSONArray()
         val wfs = m.optJSONArray("workflows") ?: JSONArray()
         var unpinned = 0
-        for (i in 0 until nodes.length()) if (nodes.optJSONObject(i)?.optString("commit", "").isNullOrEmpty()) unpinned++
+        for (i in 0 until nodes.length()) if (nodes.optJSONObject(i)?.optStr("commit", "").isNullOrEmpty()) unpinned++
         return JSONObject()
-            .put("id", rec.optString("id", ""))
-            .put("name", m.optString("name", ""))
-            .put("version", m.optString("version", "1.0.0"))
-            .put("description", m.optString("description", ""))
+            .put("id", rec.optStr("id", ""))
+            .put("name", m.optStr("name", ""))
+            .put("version", m.optStr("version", "1.0.0"))
+            .put("description", m.optStr("description", ""))
             .put("enabled", rec.optBoolean("enabled", true))
-            .put("recommended_gpu", rt?.optString("recommended_gpu", "")?.ifEmpty { JSONObject.NULL } ?: JSONObject.NULL)
+            .put("recommended_gpu", rt?.optStr("recommended_gpu", "")?.ifEmpty { JSONObject.NULL } ?: JSONObject.NULL)
             .put("workflows_count", wfs.length())
             .put("models_count", models.length())
             .put("custom_nodes_count", nodes.length())
@@ -2098,7 +2270,10 @@ class LocalControllerEngine(
         private const val MAX_WORKFLOW_BYTES = 4 * 1024 * 1024
         private const val MAX_SAMPLE_INPUT_BYTES = 10 * 1024 * 1024
         private const val MAX_PLUGIN_SETTINGS_BYTES = 64 * 1024
+        private const val COMFY_PROXY_MAX_BYTES = 8 * 1024 * 1024
+        private const val MAX_PLUGIN_REDIRECTS = 7
 
+        private val REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)
         private val ACTIVE_PHASES = setOf("queued", "allocating", "booting", "running", "stopping", "release_pending")
         private val ACTIVE_PLUGIN_JOB_STATES = setOf("queued", "syncing_assets", "launching_cpu", "downloading", "releasing_cpu")
         private val RETRYABLE_ALLOC_CODES = setOf("colab_allocation_503", "colab_allocation_timeout", "colab_allocation_connection")
@@ -2182,10 +2357,14 @@ class LocalControllerEngine(
             } else lowered
             val ipv4 = IPV4_RE.matchEntire(stripped)
             if (ipv4 != null) {
-                val a = ipv4.groupValues[1].toInt()
-                val b = ipv4.groupValues[2].toInt()
-                val c = ipv4.groupValues[3].toInt()
-                val d = ipv4.groupValues[4].toInt()
+                val octets = listOf(ipv4.groupValues[1], ipv4.groupValues[2], ipv4.groupValues[3], ipv4.groupValues[4])
+                if (octets.any { it.length > 1 && it.startsWith('0') }) {
+                    throw LocalProblemException("invalid_plugin_url", "Plugin URLs cannot use octal or leading-zero IPv4 addresses.", 422)
+                }
+                val a = octets[0].toInt()
+                val b = octets[1].toInt()
+                val c = octets[2].toInt()
+                val d = octets[3].toInt()
                 if (a > 255 || b > 255 || c > 255 || d > 255 || !isPublicIpv4(a, b, c, d)) {
                     throw LocalProblemException("invalid_plugin_url", "Plugin URLs cannot point to local or private IP addresses.", 422)
                 }
@@ -2259,10 +2438,20 @@ class LocalControllerEngine(
             }
             if (addr is Inet6Address) {
                 val b = addr.address
-                if ((b[0].toInt() and 0xFE) == 0xFC) return false // ULA fc00::/7
-                if ((b[0].toInt() and 0xFF) == 0x20 && (b[1].toInt() and 0xFF) == 0x01 &&
-                    (b[2].toInt() and 0xFF) == 0x0D && (b[3].toInt() and 0xFF) == 0xB8
-                ) return false // 2001:db8::/32
+                val b0 = b[0].toInt() and 0xFF
+                val b1 = b[1].toInt() and 0xFF
+                val b2 = b[2].toInt() and 0xFF
+                val b3 = b[3].toInt() and 0xFF
+                val b4 = b[4].toInt() and 0xFF
+                val b5 = b[5].toInt() and 0xFF
+                if ((b0 and 0xFE) == 0xFC) return false // ULA fc00::/7
+                if (b0 == 0x20 && b1 == 0x02) return false // 6to4 2002::/16
+                if (b0 == 0x20 && b1 == 0x01) {
+                    if (b2 == 0x0D && b3 == 0xB8) return false // Documentation 2001:db8::/32
+                    if (b2 == 0x00 && b3 == 0x00) return false // Teredo 2001:0000::/32
+                    if (b2 == 0x00 && b3 == 0x02 && b4 == 0x00 && b5 == 0x00) return false // Benchmarking 2001:2::/48
+                    if (b2 == 0x00 && ((b3 and 0xF0) == 0x10 || (b3 and 0xF0) == 0x20)) return false // ORCHID 2001:10::/28 & 2001:20::/28
+                }
                 val firstTenZero = (0..9).all { b[it].toInt() == 0 }
                 if (firstTenZero && (b[10].toInt() and 0xFF) == 0xFF && (b[11].toInt() and 0xFF) == 0xFF) {
                     return isPublicIpv4(b[12].toInt() and 0xFF, b[13].toInt() and 0xFF, b[14].toInt() and 0xFF, b[15].toInt() and 0xFF)
@@ -2276,31 +2465,31 @@ class LocalControllerEngine(
             if (m.optInt("schema_version", 0) != 1) {
                 throw LocalProblemException("plugin_invalid_manifest", "Unsupported plugin schema_version.", 422)
             }
-            val pid = m.optString("id", "").trim()
+            val pid = m.optStr("id", "").trim()
             if (!PLUGIN_ID_RE.matches(pid)) {
                 throw LocalProblemException("plugin_invalid_manifest", "Invalid plugin id '$pid'.", 422)
             }
-            val name = m.optString("name", "").trim()
-            val version = m.optString("version", "").trim()
+            val name = m.optStr("name", "").trim()
+            val version = m.optStr("version", "").trim()
             if (name.isEmpty() || name.length > 100 || version.isEmpty() || version.length > 40) {
                 throw LocalProblemException("plugin_invalid_manifest", "Plugin name and version are required.", 422)
             }
-            val homepage = if (m.isNull("homepage")) "" else m.optString("homepage", "").trim()
+            val homepage = if (m.isNull("homepage")) "" else m.optStr("homepage", "").trim()
             if (homepage.isNotEmpty()) validatePublicHttpsUrl(homepage)
 
             m.optJSONObject("runtime")?.let { rt ->
-                val recGpu = if (rt.isNull("recommended_gpu")) "" else rt.optString("recommended_gpu", "").trim()
+                val recGpu = if (rt.isNull("recommended_gpu")) "" else rt.optStr("recommended_gpu", "").trim()
                 if (recGpu.isNotEmpty() && recGpu !in RECOMMENDED_GPUS) {
                     throw LocalProblemException("plugin_invalid_manifest", "Unsupported recommended_gpu '$recGpu'.", 422)
                 }
-                val commit = if (rt.isNull("comfy_commit")) "" else rt.optString("comfy_commit", "").trim()
+                val commit = if (rt.isNull("comfy_commit")) "" else rt.optStr("comfy_commit", "").trim()
                 if (commit.isNotEmpty() && !COMMIT_RE.matches(commit)) {
                     throw LocalProblemException("plugin_invalid_manifest", "Invalid runtime.comfy_commit.", 422)
                 }
                 rt.optJSONArray("extra_pip")?.let { arr ->
                     if (arr.length() > 30) throw LocalProblemException("plugin_invalid_manifest", "Too many runtime.extra_pip entries.", 422)
                     for (i in 0 until arr.length()) {
-                        val spec = arr.optString(i, "")
+                        val spec = arr.optStr(i, "")
                         if (!isSafePipSpec(spec)) {
                             throw LocalProblemException("plugin_invalid_manifest", "Unsafe pip requirement: '$spec'.", 422)
                         }
@@ -2309,7 +2498,7 @@ class LocalControllerEngine(
                 rt.optJSONArray("required_nodes")?.let { arr ->
                     if (arr.length() > 120) throw LocalProblemException("plugin_invalid_manifest", "Too many required_nodes entries.", 422)
                     for (i in 0 until arr.length()) {
-                        val rn = arr.optString(i, "").trim()
+                        val rn = arr.optStr(i, "").trim()
                         if (rn.isEmpty() || rn.length > 120) {
                             throw LocalProblemException("plugin_invalid_manifest", "Invalid required_nodes entry.", 422)
                         }
@@ -2327,8 +2516,8 @@ class LocalControllerEngine(
                 if (wfs.length() > 40) throw LocalProblemException("plugin_invalid_manifest", "Too many workflows.", 422)
                 for (i in 0 until wfs.length()) {
                     val wf = wfs.optJSONObject(i) ?: throw LocalProblemException("plugin_invalid_manifest", "Invalid workflow entry.", 422)
-                    val rel = validateRelPath(wf.optString("path", ""), setOf(".json"))
-                    val fname = if (wf.isNull("filename")) "" else wf.optString("filename", "").trim()
+                    val rel = validateRelPath(wf.optStr("path", ""), setOf(".json"))
+                    val fname = if (wf.isNull("filename")) "" else wf.optStr("filename", "").trim()
                     val resolved = if (fname.isNotEmpty()) fname else rel.substringAfterLast('/')
                     if (!resolved.lowercase(Locale.US).endsWith(".json") || !FILENAME_RE.matches(resolved)) {
                         throw LocalProblemException("plugin_invalid_manifest", "Invalid workflow filename '$resolved'.", 422)
@@ -2343,8 +2532,8 @@ class LocalControllerEngine(
                 if (samples.length() > 20) throw LocalProblemException("plugin_invalid_manifest", "Too many sample_inputs.", 422)
                 for (i in 0 until samples.length()) {
                     val s = samples.optJSONObject(i) ?: throw LocalProblemException("plugin_invalid_manifest", "Invalid sample_input entry.", 422)
-                    val rel = validateRelPath(s.optString("path", ""), ALLOWED_INPUT_EXTS)
-                    val fname = if (s.isNull("filename")) "" else s.optString("filename", "").trim()
+                    val rel = validateRelPath(s.optStr("path", ""), ALLOWED_INPUT_EXTS)
+                    val fname = if (s.isNull("filename")) "" else s.optStr("filename", "").trim()
                     if (fname.isNotEmpty() && (!FILENAME_RE.matches(fname) || ALLOWED_INPUT_EXTS.none { fname.lowercase(Locale.US).endsWith(it) })) {
                         throw LocalProblemException("plugin_invalid_manifest", "Invalid sample input filename '$fname'.", 422)
                     }
@@ -2360,28 +2549,28 @@ class LocalControllerEngine(
                 if (nodes.length() > 40) throw LocalProblemException("plugin_invalid_manifest", "Too many custom_nodes.", 422)
                 for (i in 0 until nodes.length()) {
                     val n = nodes.optJSONObject(i) ?: throw LocalProblemException("plugin_invalid_manifest", "Invalid custom_node entry.", 422)
-                    val nName = n.optString("name", "").trim()
+                    val nName = n.optStr("name", "").trim()
                     if (!NODE_NAME_RE.matches(nName)) {
                         throw LocalProblemException("plugin_invalid_manifest", "Invalid custom node name '$nName'.", 422)
                     }
                     if (!seenNodes.add(nName.lowercase(Locale.US))) {
                         throw LocalProblemException("plugin_invalid_manifest", "Duplicate custom node name '$nName'.", 422)
                     }
-                    validatePublicHttpsUrl(n.optString("repo", ""), requireNonRootPath = true, forbidQuery = true)
-                    val commit = if (n.isNull("commit")) "" else n.optString("commit", "").trim()
+                    validatePublicHttpsUrl(n.optStr("repo", ""), requireNonRootPath = true, forbidQuery = true)
+                    val commit = if (n.isNull("commit")) "" else n.optStr("commit", "").trim()
                     if (commit.isNotEmpty() && !COMMIT_RE.matches(commit)) {
                         throw LocalProblemException("plugin_invalid_manifest", "Invalid commit SHA for '$nName'.", 422)
                     }
-                    val ref = if (n.isNull("ref")) "" else n.optString("ref", "").trim()
+                    val ref = if (n.isNull("ref")) "" else n.optStr("ref", "").trim()
                     if (ref.isNotEmpty() && (".." in ref || !REF_RE.matches(ref))) {
                         throw LocalProblemException("plugin_invalid_manifest", "Invalid Git ref for '$nName'.", 422)
                     }
-                    val reqFile = if (n.isNull("requirements_file")) "requirements.txt" else n.optString("requirements_file", "requirements.txt")
+                    val reqFile = if (n.isNull("requirements_file")) "requirements.txt" else n.optStr("requirements_file", "requirements.txt")
                     validateRelPath(reqFile, setOf(".txt"), 160)
                     n.optJSONArray("pip")?.let { pArr ->
                         if (pArr.length() > 30) throw LocalProblemException("plugin_invalid_manifest", "Too many pip entries on '$nName'.", 422)
                         for (j in 0 until pArr.length()) {
-                            val spec = pArr.optString(j, "")
+                            val spec = pArr.optStr(j, "")
                             if (!isSafePipSpec(spec)) {
                                 throw LocalProblemException("plugin_invalid_manifest", "Unsafe pip requirement on '$nName': '$spec'.", 422)
                             }
@@ -2391,8 +2580,8 @@ class LocalControllerEngine(
                         if (cfs.length() > 20) throw LocalProblemException("plugin_invalid_manifest", "Too many config_files on '$nName'.", 422)
                         for (j in 0 until cfs.length()) {
                             val cf = cfs.optJSONObject(j) ?: throw LocalProblemException("plugin_invalid_manifest", "Invalid config_file entry.", 422)
-                            validateRelPath(cf.optString("source", ""), ALLOWED_CONFIG_EXTS)
-                            validateRelPath(cf.optString("target", ""), ALLOWED_CONFIG_EXTS, 200)
+                            validateRelPath(cf.optStr("source", ""), ALLOWED_CONFIG_EXTS)
+                            validateRelPath(cf.optStr("target", ""), ALLOWED_CONFIG_EXTS, 200)
                         }
                     }
                     n.optJSONObject("inline_config")?.let { ic ->
@@ -2416,19 +2605,19 @@ class LocalControllerEngine(
                 if (models.length() > 60) throw LocalProblemException("plugin_invalid_manifest", "Too many models.", 422)
                 for (i in 0 until models.length()) {
                     val md = models.optJSONObject(i) ?: throw LocalProblemException("plugin_invalid_manifest", "Invalid model entry.", 422)
-                    val mid = md.optString("id", "").trim()
+                    val mid = md.optStr("id", "").trim()
                     if (!MODEL_ID_RE.matches(mid) || !seenModels.add(mid)) {
                         throw LocalProblemException("plugin_invalid_manifest", "Invalid or duplicate model id '$mid'.", 422)
                     }
-                    val target = md.optString("target", "").trim()
+                    val target = md.optStr("target", "").trim()
                     if (target !in ALL_MODEL_CATEGORY_SET) {
                         throw LocalProblemException("plugin_invalid_manifest", "Unknown ComfyUI model category '$target'.", 422)
                     }
-                    val fname = if (md.isNull("filename")) "" else md.optString("filename", "").trim()
+                    val fname = if (md.isNull("filename")) "" else md.optStr("filename", "").trim()
                     if (fname.isNotEmpty() && !FILENAME_RE.matches(fname)) {
                         throw LocalProblemException("plugin_invalid_manifest", "Invalid model filename '$fname'.", 422)
                     }
-                    val rawModelUrl = if (md.isNull("url")) "" else md.optString("url", "").trim()
+                    val rawModelUrl = if (md.isNull("url")) "" else md.optStr("url", "").trim()
                     if (rawModelUrl.isNotEmpty() && !rawModelUrl.all { it.isDigit() }) {
                         validatePublicHttpsUrl(rawModelUrl)
                     }
@@ -2488,8 +2677,8 @@ class LocalControllerEngine(
         }
 
         internal fun normalizeDownloadPayload(req: JSONObject): JSONObject {
-            val source = req.optString("source", "auto").ifEmpty { "auto" }
-            val raw = if (req.isNull("url")) "" else req.optString("url", "").trim()
+            val source = req.optStr("source", "auto").ifEmpty { "auto" }
+            val raw = if (req.isNull("url")) "" else req.optStr("url", "").trim()
             if (raw.isNotEmpty() && Regex("^\\d+$").matches(raw) && source in setOf("auto", "civitai")) {
                 req.put("source", "civitai").put("version_id", raw.toLong()).remove("url")
                 return req
@@ -2531,7 +2720,7 @@ class LocalControllerEngine(
             if (source == "auto") {
                 when {
                     req.optLong("version_id", 0L) > 0L || req.optLong("model_id", 0L) > 0L -> req.put("source", "civitai")
-                    req.optString("repo_id", "").isNotEmpty() && req.optString("repo_file", "").isNotEmpty() -> req.put("source", "huggingface")
+                    req.optStr("repo_id", "").isNotEmpty() && req.optStr("repo_file", "").isNotEmpty() -> req.put("source", "huggingface")
                 }
             }
             return req
