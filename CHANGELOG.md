@@ -2,6 +2,20 @@
 
 All notable changes to **XIcolab** are documented in this file.
 
+## [1.4.2] - 2026-12-03
+
+### Highlights
+- **Full-Stack Security, Stability & Concurrency Hardening (#3)**:
+  - **Backend & Worker**: Hardened ASGI security/GZip middleware ordering and request body limits, raised `/v1/comfy/proxy` cap to 8 MiB with truncation signaling, stabilized OAuth progress state during token exchange, strengthened worker hot-reload recovery and PEP 440/508 pip safety, and optimized `Store.events` tail reading.
+  - **Windows & Android Local Direct Engines**: Added DNS + IP-pinning SSRF guards (including IPv6 special ranges, octal/hex IPv4, and Windows reserved filenames), eliminated shutdown/retry billing leaks, tightened OAuth refresh & token locking, hardened Android Foreground Service (`startForeground` before `stopSelf`, WakeLock/timeout handling) and WebView auth guards, and brought Local Direct parity across platforms.
+  - **Web Console**: Fixed 1120px Autumn Pond Techo sidebar layout, polling/dropdown reset across connection epochs, lazy asset loading, and unified session-state cleanup.
+- **Friendly Google OAuth & Drive Error Parity (Windows / Android / Web)**: Added full Chinese & English friendly error mappings for `google_grant_rejected`, `google_sign_in_required`, `google_unavailable`, `google_scopes_missing`, `drive_denied`, `drive_missing`, and related OAuth/Drive codes—eliminating generic "operation could not be completed" prompts when a Testing-mode Google OAuth refresh token expires after 7 days.
+- **Linux One-Line Installer (`scripts/install-server.sh`) Fixes**:
+  - Added `--noproxy '*'` to the local `/v1/ping` readiness probe so proxied shells (`http_proxy` / `HTTP_PROXY`) no longer falsely report startup failure.
+  - Fixed `xicolab-ctl url` / `xicolab-ctl urls` returning exit code `1` when `XICOLAB_PUBLIC_ORIGIN` is unset.
+  - Added fallback warning when `XICOLAB_DRIVE_OAUTH_CONFIG` points to a non-existent path so `server.env` stays aligned with the post-install guidance.
+  - Clarified Desktop OAuth vs Web OAuth HTTPS callback validation error message in `comfy_backend/google.py` and linked the standalone [XI-colab-plugin-protocol](https://github.com/longdaydream40/XI-colab-plugin-protocol) repository.
+
 ## [1.4.1] - 2026-11-29
 
 ### Highlights

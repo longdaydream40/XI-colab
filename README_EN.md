@@ -163,6 +163,7 @@ XIcolab uses an OAuth 2.0 client from **your own Google Cloud project** for Goog
 3. Configure **OAuth consent screen** (or **Google Auth Platform → Audience**):
    - Choose **External**, fill in app name and contact email.
    - Add your Google Drive email under **Test users**.
+   - > **Tip**: Google Cloud OAuth apps left in **Testing** mode automatically expire refresh tokens after **7 days** (requiring re-authorization in Settings). To avoid weekly re-auth for personal use, click **Publish App** to move the app to Production (you do not need Google verification for personal use—click *Advanced → Continue* once when signing in).
 4. Go to **Credentials → Create Credentials → OAuth client ID**:
    - **Local / LAN / Tailscale (recommended)**: select **Desktop app** and download the JSON file.
    - **Public HTTPS Domain**: select **Web application**, add `https://<your-domain>/google/callback` under **Authorized redirect URIs**, and download the JSON file.
@@ -417,7 +418,8 @@ Workflow authors can place a declarative `xicolab-plugin.json` (`schema_version:
 - **Low-Cost Smart Orchestration**: Missing Drive folders are auto-created under your shared root when confirmed; workflows sync to `workflows/<plugin_id>/`; existing Drive weights are detected and skipped automatically; missing weights reuse an active runtime or auto-launch and auto-release a temporary **CPU Download Mode** instance.
 - **Multi-Plugin Management**: Install multiple packs concurrently with per-plugin enable/disable toggles, upstream update sync, safe uninstall (keeps Drive weights by default), and pre-launch conflict detection for custom node versions or `comfy_commit` mismatches.
 
-See the full specification, JSON Schema, and starter template:
+See the full specification, JSON Schema, validator CLI, and starter template:
+- [Standalone Plugin Protocol Repository (`longdaydream40/XI-colab-plugin-protocol`)](https://github.com/longdaydream40/XI-colab-plugin-protocol)
 - [Plugin Protocol Specification (`docs/protocol/README.md`)](docs/protocol/README.md)
 - [JSON Schema (`docs/protocol/xicolab-plugin.schema.json`)](docs/protocol/xicolab-plugin.schema.json)
 - [Sample Plugin Template (`docs/protocol/examples/sample-plugin/xicolab-plugin.json`)](docs/protocol/examples/sample-plugin/xicolab-plugin.json)

@@ -47,6 +47,13 @@ class Google:
                 {k: data[form][k] for k in ("client_id", "client_secret")}
             )
             url = urlsplit(callback_url)
+            if form == "installed" and not (
+                url.scheme == "http" and url.hostname == "127.0.0.1" and url.path == "/google/callback"
+            ):
+                raise ValueError(
+                    "Desktop OAuth client only supports http://127.0.0.1:<port>/google/callback; "
+                    "use a Web application OAuth client for HTTPS domains"
+                )
             if (
                 url.scheme not in ("https", "http")
                 or url.path != "/google/callback"
@@ -55,7 +62,6 @@ class Google:
                 or url.password
                 or url.query
                 or url.fragment
-                or (form == "installed" and not (url.scheme == "http" and url.hostname == "127.0.0.1"))
                 or (url.scheme == "http" and url.hostname not in ("localhost", "127.0.0.1"))
             ):
                 raise ValueError("set a valid Google callback ending in /google/callback")

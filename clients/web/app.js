@@ -1515,7 +1515,7 @@
       oauth_step: ["请先完成第 1 步 Google Drive 授权，再进行 Colab 授权", "Complete Step 1 (Drive consent) before Colab consent."],
       google_auth_required: ["请先在设置页完成 Google Drive 与 Colab 授权", "Please authorize Google Drive and Colab in Settings first."],
       google_sign_in_required: ["Google 账号授权已失效，请前往设置页重新授权", "Google authorization is required. Re-link in Settings."],
-      google_grant_rejected: ["Google 拒绝了本次授权码或已过期，请重新获取授权码", "Google rejected or expired the authorization code. Please retry."],
+      google_grant_rejected: ["Google 授权已过期或被拒绝（测试态 OAuth 刷新令牌 7 天会自动失效），请前往设置页重新授权", "Google authorization expired or was rejected (Testing-mode OAuth refresh tokens expire after 7 days). Re-authorize in Settings."],
       google_identity_unavailable: ["暂时无法获取 Google 账号信息，请稍后重试", "Could not retrieve Google account identity. Please retry."],
       google_scopes_missing: ["授权权限不完整，请重新授权并勾选所需的 Drive / Colab 权限", "Missing required Google scopes. Please re-authorize and grant all requested permissions."],
       google_unavailable: ["连接 Google 认证服务失败，请检查控制端网络或代理", "Could not reach Google auth servers. Check controller network."],

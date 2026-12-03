@@ -163,6 +163,7 @@ XIcolab 需要你使用**自己 Google Cloud 项目**的 OAuth 2.0 客户端来�
 3. 进入 **API 和服务 → OAuth 同意屏幕**（或 **Google Auth Platform → 受众群**）：
    - 用户类型选择 **外部（External）**，填写应用名称与联系邮箱。
    - 在 **测试用户（Test users）** 中添加你准备用来存模型的 Google 账号邮箱。
+   - > **提示**：Google Cloud 处于「测试中（Testing）」状态的 OAuth 应用，其刷新令牌（Refresh Token）会在 **7 天后自动过期**，过期后需在设置页重新授权；若希望长期免反复授权，可在受众群页面点击 **发布应用（Publish App）** 切换至生产状态（个人自用无需提交审核，登录时点一次「高级 → 继续前往」即可）。
 4. 进入 **凭据 → 创建凭据 → OAuth 客户端 ID**：
    - **本机 / 局域网 / Tailscale 场景（推荐）**：应用类型选择 **桌面应用（Desktop app）**，创建后下载 JSON 文件。
    - **公网 HTTPS 域名场景**：应用类型选择 **Web 应用（Web application）**，在「已获授权的重定向 URI」中添加 `https://<你的域名>/google/callback`，创建后下载 JSON 文件。
@@ -420,7 +421,8 @@ journalctl -u xicolab.service -f
 - **低成本一键部署**：导入时若存在共同网盘根目录可自动补建缺失分类目录；工作流自动同步至 `workflows/<plugin_id>/`；模型下载自动对比 Google Drive 已有文件跳过重复下载，若当前无合适运行实例则自动拉起临时 **CPU 无卡下载实例** 串行拉取缺失模型并在完成后自动释放。
 - **多插件共存与冲突检测**：支持同时安装多个插件、独立启用/停用、拉取上游更新与安全卸载（默认保留网盘大模型）；GPU 启动前自动检测不同插件间的同名节点版本冲突或 `comfy_commit` 冲突。
 
-完整协议规范、JSON Schema 与可直接复用的仓库模板见：
+完整协议规范、JSON Schema、独立校验工具与可直接复用的仓库模板见：
+- [独立插件协议公开仓库 (`longdaydream40/XI-colab-plugin-protocol`)](https://github.com/longdaydream40/XI-colab-plugin-protocol)
 - [插件协议规范 (`docs/protocol/README.md`)](docs/protocol/README.md)
 - [JSON Schema (`docs/protocol/xicolab-plugin.schema.json`)](docs/protocol/xicolab-plugin.schema.json)
 - [示例插件仓库模板 (`docs/protocol/examples/sample-plugin/xicolab-plugin.json`)](docs/protocol/examples/sample-plugin/xicolab-plugin.json)

@@ -541,4 +541,24 @@ class ControlModelsTest {
         // HTML escaping escapes quotes too
         assertEquals("&lt;a href=&quot;x&quot; title=&#39;y&#39;&gt;&amp;&lt;/a&gt;", LocalHttpServer.escapeHtml("<a href=\"x\" title='y'>&</a>"))
     }
+
+    @Test
+    fun `friendlyError covers Google OAuth expiry and Drive errors in both languages`() {
+        assertTrue(
+            HumanLabels.friendlyError("google_grant_rejected", "Google rejected the drive grant; authorize again.", en = false)
+                .contains("重新授权")
+        )
+        assertTrue(
+            HumanLabels.friendlyError("google_grant_rejected", "Google rejected the drive grant; authorize again.", en = true)
+                .contains("Re-authorize")
+        )
+        assertTrue(
+            HumanLabels.friendlyError("google_sign_in_required", "Complete drive authorization.", en = false)
+                .contains("重新授权")
+        )
+        assertTrue(
+            HumanLabels.friendlyError("drive_denied", "Access denied", en = false)
+                .contains("无权访问")
+        )
+    }
 }

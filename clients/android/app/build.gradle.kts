@@ -9,7 +9,7 @@ plugins {
 
 val repoRoot: File = rootProject.projectDir.parentFile.parentFile
 val versionFile = File(repoRoot, "VERSION")
-val appVersionName: String = if (versionFile.exists()) versionFile.readText().trim().ifEmpty { "1.4.1" } else "1.4.1"
+val appVersionName: String = if (versionFile.exists()) versionFile.readText().trim().ifEmpty { "1.4.2" } else "1.4.2"
 
 // Persistent Release keystore stored in clients/android/.signing/ (gitignored)
 val keystoreDir = File(rootProject.projectDir, ".signing")
@@ -75,7 +75,7 @@ android {
         applicationId = "app.xicolab.studio"
         minSdk = 26
         targetSdk = 37
-        versionCode = 20401
+        versionCode = 20402
         versionName = appVersionName
         vectorDrawables {
             useSupportLibrary = true

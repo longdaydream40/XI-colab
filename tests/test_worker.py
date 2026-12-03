@@ -261,17 +261,19 @@ def test_real_nginx_guards_ingress_and_upgrades(worker):
     proc = worker.spawn("nginx", ["nginx", "-p", worker.root, "-c", path])
     base = f"http://127.0.0.1:{ingress}"
     auth = ("xicolab", password)
+    local_http = requests.Session()
+    local_http.trust_env = False
     try:
         Worker.check_ingress(base, base64.b64encode(":".join(auth).encode()).decode())
-        assert requests.get(base + "/queue", auth=("xicolab", "bad"), timeout=3).status_code == 401
+        assert local_http.get(base + "/queue", auth=("xicolab", "bad"), timeout=3).status_code == 401
         assert (
-            requests.get(
+            local_http.get(
                 base + "/queue", auth=auth, headers={"Origin": "https://foreign.example"}, timeout=3
             ).status_code
             == 403
         )
         assert (
-            requests.get(
+            local_http.get(
                 base + "/ws",
                 auth=auth,
                 headers={"Upgrade": "websocket", "Connection": "Upgrade"},
@@ -280,13 +282,13 @@ def test_real_nginx_guards_ingress_and_upgrades(worker):
             == 101
         )
         assert (
-            requests.post(
+            local_http.post(
                 base + "/_xicolab/idle", auth=auth, json={"minutes": 8}, timeout=3
             ).status_code
             == 401
         )
         assert (
-            requests.post(
+            local_http.post(
                 base + "/_xicolab/idle",
                 headers={"Authorization": "Bearer runtime-key"},
                 json={"minutes": 8},
@@ -296,6 +298,7 @@ def test_real_nginx_guards_ingress_and_upgrades(worker):
         )
         assert worker.config["idle_minutes"] == 8
     finally:
+        local_http.close()
         proc.terminate()
         proc.wait(timeout=6)
         server.shutdown()
@@ -493,10 +496,13 @@ def test_cpu_worker_mode_health_and_command(tmp_path):
     assert w.cpu_only is True
     assert w.state["mode"] == "download_only"
     port = w.admin()
+    local_http = requests.Session()
+    local_http.trust_env = False
     try:
-        q = requests.get(f"http://127.0.0.1:{port}/queue", timeout=3).json()
+        q = local_http.get(f"http://127.0.0.1:{port}/queue", timeout=3).json()
         assert q["mode"] == "cpu_download" and q["queue_running"] == []
     finally:
+        local_http.close()
         w.cleanup()
     assert w.control_server is None
     # Second cleanup call is a safe no-op

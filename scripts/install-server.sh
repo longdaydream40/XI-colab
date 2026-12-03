@@ -498,6 +498,10 @@ main() {
   # Drive OAuth JSON
   local DRIVE_OAUTH="${XICOLAB_DRIVE_OAUTH_CONFIG:-}"
   local saved_oauth="${default_config_dir}/drive-client.json"
+  if [[ -n "${DRIVE_OAUTH}" && ! -f "${DRIVE_OAUTH}" ]]; then
+    warn "XICOLAB_DRIVE_OAUTH_CONFIG file not found: ${DRIVE_OAUTH} (falling back to ${saved_oauth})"
+    DRIVE_OAUTH=""
+  fi
   if [[ -n "${DRIVE_OAUTH}" && -f "${DRIVE_OAUTH}" ]] && is_root && [[ "${DRIVE_OAUTH}" != "${saved_oauth}" ]]; then
     (
       umask 077
@@ -643,9 +647,13 @@ ARGS=(
 )
 if [[ -n "${XICOLAB_DRIVE_OAUTH_CONFIG:-}" && -f "${XICOLAB_DRIVE_OAUTH_CONFIG}" ]]; then
   ARGS+=(--drive-oauth-config "${XICOLAB_DRIVE_OAUTH_CONFIG}")
+else
+  unset XICOLAB_DRIVE_OAUTH_CONFIG
 fi
 if [[ "${XICOLAB_DEV_MODE:-0}" == "1" ]]; then
   ARGS+=(--dev-mode)
+else
+  unset XICOLAB_DEV_MODE
 fi
 exec "${XICOLAB_INSTALL_DIR}/.venv/bin/python" -m comfy_backend serve "${ARGS[@]}"
 EOF
@@ -899,7 +907,9 @@ case "${1:-status}" in
     ;;
   url|urls)
     echo "Bind URL: http://${XICOLAB_HOST}:${XICOLAB_PORT}/"
-    [[ -n "${XICOLAB_PUBLIC_ORIGIN:-}" ]] && echo "Public:   ${XICOLAB_PUBLIC_ORIGIN}/"
+    if [[ -n "${XICOLAB_PUBLIC_ORIGIN:-}" ]]; then
+      echo "Public:   ${XICOLAB_PUBLIC_ORIGIN}/"
+    fi
     ;;
   token)
     if [[ -n "${XICOLAB_UV_PYTHON_DIR:-}" ]]; then
@@ -937,11 +947,11 @@ EOF
   } > "${CTL_PATH}"
   chmod 755 "${CTL_PATH}"
 
-  # 5. Wait for /v1/ping readiness (pass token via stdin config, never CLI argv)
+  # 5. Wait for /v1/ping readiness (pass token via stdin config, never CLI argv; bypass proxy for local probe)
   info "Waiting for XIcolab controller to respond on http://${HOST}:${PORT}/v1/ping ..."
   local ready=0
   for _ in $(seq 1 20); do
-    if require_cmd curl && printf 'header = "Authorization: Bearer %s"\n' "${PAIR_TOKEN}" | curl -fsS --max-time 2 -K - "http://${HOST}:${PORT}/v1/ping" >/dev/null 2>&1; then
+    if require_cmd curl && printf 'header = "Authorization: Bearer %s"\n' "${PAIR_TOKEN}" | curl -fsS --noproxy '*' --max-time 2 -K - "http://${HOST}:${PORT}/v1/ping" >/dev/null 2>&1; then
       ready=1
       break
     fi

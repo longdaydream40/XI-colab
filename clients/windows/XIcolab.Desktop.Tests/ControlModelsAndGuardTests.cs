@@ -355,4 +355,21 @@ AssertTrue(!PluginValidation.IsSafeRelativePath("sub/aux.txt", out _, PluginVali
 AssertTrue(!PluginValidation.IsSafeRelativePath("foo.", out _), "Trailing-dot relative path rejected");
 AssertTrue(!PluginValidation.IsSafeRelativePath("a./b.json", out _, PluginValidation.AllowedConfigExts), "Trailing-dot parent segment rejected");
 
+// 11. FriendlyError Google OAuth & Drive error code coverage (ZH + EN)
+AssertTrue(
+    PhaseHelpers.FriendlyError("google_grant_rejected", "Google rejected the drive grant; authorize again.", enOverride: false).Contains("重新授权"),
+    "google_grant_rejected ZH message should direct user to re-authorize");
+AssertTrue(
+    PhaseHelpers.FriendlyError("google_grant_rejected", "Google rejected the drive grant; authorize again.", enOverride: true).Contains("Re-authorize"),
+    "google_grant_rejected EN message should direct user to re-authorize");
+AssertTrue(
+    PhaseHelpers.FriendlyError("google_sign_in_required", "Complete drive authorization.", enOverride: false).Contains("重新授权"),
+    "google_sign_in_required ZH message should direct user to re-authorize");
+AssertTrue(
+    PhaseHelpers.FriendlyError("google_unavailable", "unavailable", enOverride: false).Contains("Google"),
+    "google_unavailable ZH message should mention Google");
+AssertTrue(
+    PhaseHelpers.FriendlyError("drive_denied", "denied", enOverride: false).Contains("无权访问"),
+    "drive_denied ZH message should explain permission issue");
+
 Console.WriteLine("XIcolab Windows desktop model, multi-session, smart download, plugin protocol, dual-mode, i18n and security guard tests PASSED.");
