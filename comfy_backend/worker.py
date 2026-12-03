@@ -36,6 +36,9 @@ TUNNEL = (
     "https://github.com/cloudflare/cloudflared/releases/download/2026.11.2/cloudflared-linux-amd64",
     "56f13335143ec0e22772963290683a84a04114a35ec64cbc794a4d39ff9bb8cf",
 )
+QUICK_TUNNEL_URL = "https://api.trycloudflare.com/tunnel"
+QUICK_TUNNEL_UA = "cloudflared/2026.11.2"
+QUICK_HOST_RE = re.compile(r"^[a-z0-9-]+\.trycloudflare\.com$")
 COMFY_COMMIT = "355cd6b14c92c19ac3188fe528e47a3f21ef5178"
 CORE = frozenset("torch torchvision torchaudio triton".split())
 COMFY_SETTINGS = "comfy.settings.json"
@@ -110,6 +113,79 @@ def startup_error(log, returncode):
         if errors:
             return f"ComfyUI exited during startup (code {returncode}): {errors[-1]}."
     return f"ComfyUI exited during startup (code {returncode})."
+
+
+def valid_quick_tunnel(raw):
+    if not raw or len(raw) > 32_768:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw)
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(data, dict) or data.get("success") is not True:
+        return None
+    result = data.get("result")
+    if not isinstance(result, dict):
+        return None
+    hostname = str(result.get("hostname") or "").strip().lower()
+    tunnel_id = str(result.get("id") or "").strip()
+    account_tag = str(result.get("account_tag") or "").strip()
+    secret = str(result.get("secret") or "").strip()
+    if (
+        not QUICK_HOST_RE.fullmatch(hostname)
+        or not tunnel_id
+        or not account_tag
+        or not secret
+        or len(secret) > 512
+    ):
+        return None
+    clean = {
+        "success": True,
+        "result": {
+            "id": tunnel_id,
+            "name": str(result.get("name") or "qt")[:120],
+            "hostname": hostname,
+            "account_tag": account_tag,
+            "secret": secret,
+        },
+        "errors": [],
+    }
+    return json.dumps(clean).encode("utf-8")
+
+
+def tunnel_error(log, returncode=None):
+    reason = ""
+    with contextlib.suppress(OSError):
+        with log.open("rb") as stream:
+            stream.seek(max(0, log.stat().st_size - 24_000))
+            tail = stream.read().decode(errors="replace")
+        lower = tail.lower()
+        status = re.search(r"status(?:_code)?[=\s]+(\d{3})", tail, re.IGNORECASE)
+        if (status and status.group(1) == "429") or "too many requests" in lower:
+            reason = "rate limited (HTTP 429)"
+        elif status:
+            reason = f"HTTP {status.group(1)}"
+        elif "tls handshake" in lower:
+            reason = "TLS handshake failed"
+        elif "context deadline exceeded" in lower or "i/o timeout" in lower:
+            reason = "connection timed out"
+        elif "no such host" in lower or ("lookup " in lower and "failed" in lower):
+            reason = "DNS resolution failed"
+        elif "failed to request quick tunnel" in lower:
+            reason = "quick tunnel request failed"
+        elif "failed to unmarshal quick tunnel" in lower:
+            reason = "quick tunnel response error"
+        elif "connection refused" in lower:
+            reason = "edge connection refused"
+        elif "unable to establish connection" in lower:
+            reason = "edge connection failed"
+    if reason and returncode is not None:
+        return f"Cloudflare did not establish the public tunnel (code {returncode}: {reason})."
+    if reason:
+        return f"Cloudflare did not establish the public tunnel ({reason})."
+    if returncode is not None:
+        return f"Cloudflare did not establish the public tunnel (code {returncode})."
+    return "Cloudflare did not establish the public tunnel."
 
 
 def local_json(port, path, data=None, timeout=12):
@@ -234,6 +310,9 @@ class Worker:
         self.relay_server = None
         self.drive_token_file = (
             root.parent / f"xicolab-{config['session_id'].replace('-', '')}-drive.json"
+        )
+        self.quick_tunnel_file = (
+            root.parent / f"xicolab-{config['session_id'].replace('-', '')}-tunnel.json"
         )
         self.status_file = root.parent / f"xicolab-{config['session_id'].replace('-', '')}-status.json"
         self.rc = []
@@ -1345,6 +1424,90 @@ token = {token}
         threading.Thread(target=self.control_server.serve_forever, daemon=True).start()
         return self.control_server.server_port
 
+    def _consume_quick_tunnel_file(self):
+        if not self.quick_tunnel_file.is_file():
+            return None
+        raw = None
+        with contextlib.suppress(OSError):
+            raw = self.quick_tunnel_file.read_bytes()
+        with contextlib.suppress(OSError):
+            self.quick_tunnel_file.unlink(missing_ok=True)
+        return valid_quick_tunnel(raw)
+
+    @staticmethod
+    def _provision_quick_tunnel_direct():
+        req = urllib.request.Request(
+            QUICK_TUNNEL_URL,
+            data=b"",
+            headers={"Content-Type": "application/json", "User-Agent": QUICK_TUNNEL_UA},
+            method="POST",
+        )
+        try:
+            with OPENER.open(req, timeout=15) as reply:
+                raw = reply.read(32_769)
+            clean = valid_quick_tunnel(raw)
+            return (clean, None) if clean else (None, "quick tunnel response error")
+        except urllib.error.HTTPError as error:
+            if error.code == 429:
+                return None, "rate limited (HTTP 429)"
+            return None, f"HTTP {error.code}"
+        except OSError:
+            return None, "quick tunnel request failed"
+
+    def _acquire_quick_tunnel(self, seq):
+        delays = (3.0, 5.0, 7.0, 10.0, 12.0, 15.0, 15.0, 20.0, 20.0)
+        last_reason = "quick tunnel request failed"
+        with self.lock:
+            self.state["need_quick_tunnel"] = seq
+            self.snapshot()
+        try:
+            for attempt in range(len(delays) + 1):
+                supplied = self._consume_quick_tunnel_file()
+                if supplied:
+                    return supplied, None
+                direct, reason = self._provision_quick_tunnel_direct()
+                if direct:
+                    return direct, None
+                if reason:
+                    last_reason = reason
+                if attempt >= len(delays):
+                    break
+                wait_until = time.monotonic() + delays[attempt]
+                while time.monotonic() < wait_until:
+                    supplied = self._consume_quick_tunnel_file()
+                    if supplied:
+                        return supplied, None
+                    time.sleep(min(0.5, max(0.05, wait_until - time.monotonic())))
+            supplied = self._consume_quick_tunnel_file()
+            if supplied:
+                return supplied, None
+            return None, last_reason
+        finally:
+            with self.lock:
+                self.state["need_quick_tunnel"] = 0
+                self.snapshot()
+
+    @staticmethod
+    def _start_quick_service(payload_bytes):
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                if self.path != "/tunnel":
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload_bytes)))
+                self.end_headers()
+                self.wfile.write(payload_bytes)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        server.block_on_close = False
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
     def publish(self):
         self.record("checking_authenticated_tunnel", 88)
         control, ingress = self.admin(), free_port()
@@ -1368,23 +1531,79 @@ token = {token}
         tool = self.cloudflared or self.binary("cloudflared", TUNNEL)
         cf = self.root / "cloudflared.yml"
         cf.write_text("{}\n")
-        self.tunnel = self.spawn(
-            "tunnel",
-            [tool, "tunnel", "--config", cf, "--no-autoupdate", "--protocol", "http2", "--url", url],
-        )
         public_url = None
-        for _ in range(170):
-            if self.tunnel.poll() is not None:
+        last_code = None
+        ran_cloudflared = False
+        provision_reason = ""
+        rounds = ((1, ("http2", "quic")), (2, ("http2",)))
+        for seq, protocols in rounds:
+            payload, reason = self._acquire_quick_tunnel(seq)
+            if not payload:
+                provision_reason = reason or provision_reason
                 break
-            log = (self.root / "tunnel.log").read_text(errors="replace")[-30000:]
-            match = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com\b", log)
-            if match and "Registered tunnel connection" in log:
-                public_url = match.group(0)
+            for protocol in protocols:
+                qs = self._start_quick_service(payload)
+                try:
+                    ran_cloudflared = True
+                    self.tunnel = self.spawn(
+                        "tunnel",
+                        [
+                            tool,
+                            "tunnel",
+                            "--config",
+                            cf,
+                            "--no-autoupdate",
+                            "--protocol",
+                            protocol,
+                            "--quick-service",
+                            f"http://127.0.0.1:{qs.server_port}",
+                            "--url",
+                            url,
+                        ],
+                    )
+                    candidate = None
+                    last_code = None
+                    for _ in range(90):
+                        code = self.tunnel.poll()
+                        if code is not None:
+                            last_code = code
+                            break
+                        log = ""
+                        with contextlib.suppress(OSError):
+                            log = (self.root / "tunnel.log").read_text(errors="replace")[-30000:]
+                        match = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com\b", log)
+                        if match and "Registered tunnel connection" in log:
+                            candidate = match.group(0)
+                            break
+                        time.sleep(0.5)
+                    if candidate:
+                        time.sleep(2.5)
+                        if self.tunnel.poll() is None:
+                            public_url = candidate
+                            break
+                        last_code = self.tunnel.poll()
+                finally:
+                    qs.shutdown()
+                    qs.server_close()
+                proc = self.tunnel
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        with contextlib.suppress(subprocess.TimeoutExpired):
+                            proc.wait(timeout=2)
+                with self.lock:
+                    self.processes = [p for p in self.processes if p is not proc]
+            if public_url:
                 break
-            time.sleep(0.5)
         if not public_url:
+            if ran_cloudflared:
+                raise WorkerError(tunnel_error(self.root / "tunnel.log", last_code))
+            if provision_reason:
+                raise WorkerError(f"Cloudflare did not establish the public tunnel ({provision_reason}).")
             raise WorkerError("Cloudflare did not establish the public tunnel.")
-        time.sleep(2.5)
         self.last_active = time.monotonic()
         self.record("ready", 100, state="running", url=public_url, health="ok")
 
@@ -1942,6 +2161,7 @@ token = {token}
             self.relay_server.server_close()
             self.relay_server = None
         self.drive_token_file.unlink(missing_ok=True)
+        self.quick_tunnel_file.unlink(missing_ok=True)
         for dest, _, _ in self.mounts.values():
             if dest.is_mount():
                 try:

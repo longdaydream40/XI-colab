@@ -32,6 +32,7 @@ from .plugins import (
 from .schema import MODELS, Binding, Download, Problem, Start
 from .store import stamp
 from .transfer import TransferError, normalize_download, source_spec
+from .worker import QUICK_TUNNEL_UA, QUICK_TUNNEL_URL, valid_quick_tunnel
 
 ACTIVE = frozenset(("queued", "allocating", "booting", "running", "stopping", "release_pending"))
 ACTIVE_PLUGIN_JOBS = frozenset(
@@ -66,6 +67,7 @@ class Controller:
         self.monitor = None
         self.in_progress: set[str] = set()
         self.worker_seen: dict[str, float] = {}
+        self.tunnel_provisions: dict[str, int] = {}
         self.archive_busy = threading.Lock()
         self.tick_busy = threading.Lock()
         self.alloc_retry_delays = ALLOC_RETRY_DELAYS
@@ -694,9 +696,63 @@ class Controller:
             if not worker:
                 raise ValueError("worker has not reported status")
             self._worker_status(sid, current, worker)
+            req_seq = int(worker.get("need_quick_tunnel") or 0)
+            if req_seq > 0 and worker.get("state") == "booting":
+                self._maybe_provision_quick_tunnel(sid, assignment, req_seq)
         except Exception:
             if phase == "running" and now - self.worker_seen.get(sid, now) > 120:
                 self.stop("worker_unreachable", session_id=sid)
+
+    def _maybe_provision_quick_tunnel(self, sid, assignment, req_seq):
+        with self.lock:
+            if self.tunnel_provisions.get(sid) == req_seq or self.quit.is_set():
+                return
+            self.tunnel_provisions[sid] = req_seq
+        threading.Thread(
+            target=self._provision_quick_tunnel_for_worker,
+            args=(sid, assignment, req_seq),
+            daemon=True,
+        ).start()
+
+    def _provision_quick_tunnel_for_worker(self, sid, assignment, req_seq):
+        delays = (2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 10.0, 10.0, 12.0, 15.0)
+        uploaded = False
+        try:
+            with requests.Session() as client:
+                for attempt in range(len(delays) + 1):
+                    if self.quit.is_set():
+                        return
+                    with self.lock:
+                        latest = self._get_session(sid) or {}
+                        if latest.get("phase") != "booting" or self.tunnel_provisions.get(sid) != req_seq:
+                            return
+                    try:
+                        resp = client.post(
+                            QUICK_TUNNEL_URL,
+                            headers={
+                                "Content-Type": "application/json",
+                                "User-Agent": QUICK_TUNNEL_UA,
+                            },
+                            data=b"",
+                            timeout=(7, 15),
+                            allow_redirects=False,
+                        )
+                        if resp.status_code == 200:
+                            clean = valid_quick_tunnel(resp.content)
+                            if clean:
+                                nonce = sid.replace("-", "")
+                                self.colab.upload(assignment, f"xicolab-{nonce}-tunnel.json", clean)
+                                uploaded = True
+                                return
+                    except Exception:
+                        pass
+                    if attempt < len(delays) and self.quit.wait(delays[attempt]):
+                        return
+        finally:
+            if not uploaded:
+                with self.lock:
+                    if self.tunnel_provisions.get(sid) == req_seq:
+                        self.tunnel_provisions.pop(sid, None)
 
     def _worker_status(self, sid, current, worker):
         if abs(time.time() - worker["updated_at"]) > 100:
@@ -732,9 +788,11 @@ class Controller:
             status = worker["state"]
             if status == "failed":
                 self._stop_keepalive(sid)
+                failed_delta = {k: v for k, v in delta.items() if k != "detail"}
                 self._update(
                     sid,
                     "release_pending",
+                    **failed_delta,
                     detail="worker_failed",
                     reason="startup_failed",
                     error=str(worker.get("error", "Worker failed."))[:340],
@@ -810,6 +868,7 @@ class Controller:
             )
             self._remove_lease(sid)
             self.worker_seen.pop(sid, None)
+            self.tunnel_provisions.pop(sid, None)
             self._close_broker(sid)
             if not any(s.get("phase") in ACTIVE for s in self._load_sessions().values()):
                 self._close_broker(None)

@@ -20,7 +20,9 @@ from comfy_backend.worker import (
     free_port,
     nginx_config,
     startup_error,
+    tunnel_error,
     unpack,
+    valid_quick_tunnel,
 )
 
 
@@ -507,3 +509,149 @@ def test_cpu_worker_mode_health_and_command(tmp_path):
     assert w.control_server is None
     # Second cleanup call is a safe no-op
     w.cleanup()
+
+
+def test_valid_quick_tunnel_validates_and_sanitizes():
+    raw = json.dumps(
+        {
+            "success": True,
+            "result": {
+                "id": "11111111-2222-3333-4444-555555555555",
+                "name": "qt-demo",
+                "hostname": "demo-node.trycloudflare.com",
+                "account_tag": "00000000000000000000000000000000",
+                "secret": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                "unexpected": "ignored",
+            },
+            "errors": [],
+        }
+    ).encode()
+    clean = valid_quick_tunnel(raw)
+    assert clean is not None
+    parsed = json.loads(clean)
+    assert parsed["result"]["hostname"] == "demo-node.trycloudflare.com"
+    assert "unexpected" not in parsed["result"]
+
+    bad_host = json.dumps(
+        {
+            "success": True,
+            "result": {
+                "id": "11111111-2222-3333-4444-555555555555",
+                "hostname": "evil.example.com",
+                "account_tag": "a",
+                "secret": "b",
+            },
+        }
+    ).encode()
+    assert valid_quick_tunnel(bad_host) is None
+    assert valid_quick_tunnel(b"not-json") is None
+
+
+def test_tunnel_error_classifies_common_cloudflared_failures(tmp_path):
+    log = tmp_path / "tunnel.log"
+    log.write_text("quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed\n")
+    assert (
+        tunnel_error(log, 1)
+        == "Cloudflare did not establish the public tunnel (code 1: rate limited (HTTP 429))."
+    )
+    log.write_text("ERR failed to request quick Tunnel: status_code=429 Too Many Requests\n")
+    assert (
+        tunnel_error(log, 1)
+        == "Cloudflare did not establish the public tunnel (code 1: rate limited (HTTP 429))."
+    )
+    log.write_text('ERR Unable to establish connection error="TLS handshake with edge error: EOF"\n')
+    assert (
+        tunnel_error(log, None)
+        == "Cloudflare did not establish the public tunnel (TLS handshake failed)."
+    )
+    log.write_text("")
+    assert tunnel_error(log, None) == "Cloudflare did not establish the public tunnel."
+
+
+def test_publish_uses_controller_quick_tunnel_and_switches_protocol(worker, monkeypatch):
+    worker.config["password"] = "fake-test-password-1234567890"
+    worker.nginx = "nginx"
+    worker.cloudflared = "cloudflared"
+    monkeypatch.setattr(worker, "admin", lambda: 18001)
+    monkeypatch.setattr(worker, "check_ingress", lambda *args: None)
+    monkeypatch.setattr(
+        "comfy_backend.worker.subprocess.run",
+        lambda *args, **kwargs: SimpleNamespace(stdout="$6$hashed\n", returncode=0),
+    )
+    monkeypatch.setattr("comfy_backend.worker.time.sleep", lambda *_: None)
+
+    supplied_payload = json.dumps(
+        {
+            "success": True,
+            "result": {
+                "id": "11111111-2222-3333-4444-555555555555",
+                "name": "qt-demo",
+                "hostname": "retry-ok-demo.trycloudflare.com",
+                "account_tag": "00000000000000000000000000000000",
+                "secret": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            },
+            "errors": [],
+        }
+    ).encode()
+    worker.quick_tunnel_file.write_bytes(supplied_payload)
+
+    seen_protocols = []
+    local_http = requests.Session()
+    local_http.trust_env = False
+
+    def fake_spawn(name, cmd, cwd=None):
+        if name == "proxy":
+            return SimpleNamespace(poll=lambda: None, terminate=lambda: None, wait=lambda timeout=None: 0)
+        proto = cmd[cmd.index("--protocol") + 1]
+        qs_url = cmd[cmd.index("--quick-service") + 1]
+        resp = local_http.post(f"{qs_url}/tunnel", timeout=3)
+        assert resp.status_code == 200
+        assert resp.json()["result"]["hostname"] == "retry-ok-demo.trycloudflare.com"
+        seen_protocols.append(proto)
+        if len(seen_protocols) == 1:
+            (worker.root / "tunnel.log").write_text(
+                'ERR Unable to establish connection error="TLS handshake with edge error: EOF"\n'
+            )
+            return SimpleNamespace(poll=lambda: 1, terminate=lambda: None, wait=lambda timeout=None: 1)
+        (worker.root / "tunnel.log").write_text(
+            "INF https://retry-ok-demo.trycloudflare.com\n"
+            "INF Registered tunnel connection protocol=quic\n"
+        )
+        return SimpleNamespace(poll=lambda: None, terminate=lambda: None, wait=lambda timeout=None: 0)
+
+    monkeypatch.setattr(worker, "spawn", fake_spawn)
+    try:
+        worker.publish()
+    finally:
+        local_http.close()
+    assert not worker.quick_tunnel_file.exists()
+    assert seen_protocols == ["http2", "quic"]
+    assert worker.state["need_quick_tunnel"] == 0
+    assert worker.state["state"] == "running"
+    assert worker.state["url"] == "https://retry-ok-demo.trycloudflare.com"
+
+
+def test_publish_raises_classified_tunnel_error_when_provisioning_rate_limited(worker, monkeypatch):
+    worker.config["password"] = "fake-test-password-1234567890"
+    worker.nginx = "nginx"
+    worker.cloudflared = "cloudflared"
+    monkeypatch.setattr(worker, "admin", lambda: 18002)
+    monkeypatch.setattr(worker, "check_ingress", lambda *args: None)
+    monkeypatch.setattr(
+        "comfy_backend.worker.subprocess.run",
+        lambda *args, **kwargs: SimpleNamespace(stdout="$6$hashed\n", returncode=0),
+    )
+    clock = [0.0]
+    monkeypatch.setattr("comfy_backend.worker.time.monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        "comfy_backend.worker.time.sleep", lambda dt: clock.__setitem__(0, clock[0] + dt)
+    )
+    monkeypatch.setattr(worker, "spawn", lambda name, cmd, cwd=None: SimpleNamespace(poll=lambda: None))
+
+    def fake_direct():
+        return None, "rate limited (HTTP 429)"
+
+    monkeypatch.setattr(worker, "_provision_quick_tunnel_direct", fake_direct)
+    with pytest.raises(WorkerError, match=r"rate limited \(HTTP 429\)"):
+        worker.publish()
+    assert worker.state["need_quick_tunnel"] == 0

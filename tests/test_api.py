@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import threading
@@ -836,3 +837,94 @@ def test_manual_drive_callback_endpoint_parses_full_url_and_guards_errors(tmp_pa
         json={"callback_url": f"state={state}&code=ignored"},
     )
     assert ok2.status_code == 200 and ok2.json()["step"] == "colab"
+
+
+def test_controller_provisions_quick_tunnel_for_booting_worker_and_preserves_fail_progress(
+    setup, monkeypatch
+):
+    ctl, _ = setup
+    sid = "11111111-2222-3333-4444-555555555555"
+    ctl._save_sessions(
+        {
+            sid: {
+                "id": sid,
+                "phase": "booting",
+                "detail": "starting_and_verifying_comfyui",
+                "progress": 70,
+                "gpu": "T4",
+                "mode": "comfyui",
+                "endpoint": "ep-1",
+                "password": "pw",
+                "booted_at": time.time(),
+                "max_runtime_minutes": 120,
+                "idle_minutes": 30,
+                "folders": {},
+                "at": time.time(),
+            }
+        }
+    )
+
+    uploaded = []
+    monkeypatch.setattr(
+        ctl.colab, "upload", lambda ep, name, data: uploaded.append((ep, name, data)), raising=False
+    )
+    monkeypatch.setattr(ctl.quit, "wait", lambda _s: False)
+
+    calls = [0]
+    good_payload = {
+        "success": True,
+        "result": {
+            "id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "name": "qt-ctl",
+            "hostname": "ctl-assisted-demo.trycloudflare.com",
+            "account_tag": "00000000000000000000000000000000",
+            "secret": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        },
+        "errors": [],
+    }
+
+    class FakeResp:
+        def __init__(self, code, payload):
+            self.status_code = code
+            self.content = json.dumps(payload).encode()
+
+    class FakeSession:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, *args, **kwargs):
+            calls[0] += 1
+            if calls[0] == 1:
+                return FakeResp(429, {"success": False, "errors": [{"code": 10000}]})
+            return FakeResp(200, good_payload)
+
+    monkeypatch.setattr("comfy_backend.controller.requests.Session", FakeSession)
+    ctl.tunnel_provisions[sid] = 1
+    ctl._provision_quick_tunnel_for_worker(sid, "assignment-1", 1)
+    assert calls[0] == 2
+    assert len(uploaded) == 1
+    assert uploaded[0][1] == f"xicolab-{sid.replace('-', '')}-tunnel.json"
+    assert json.loads(uploaded[0][2])["result"]["hostname"] == "ctl-assisted-demo.trycloudflare.com"
+
+    # Worker failure must preserve final progress/events rather than staying stuck on earlier poll
+    current = ctl._get_session(sid)
+    ctl._worker_status(
+        sid,
+        current,
+        {
+            "state": "failed",
+            "detail": "startup_failed",
+            "progress": 88,
+            "events": [{"event": "checking_authenticated_tunnel", "at": 100}],
+            "error": "Cloudflare did not establish the public tunnel (rate limited (HTTP 429)).",
+            "updated_at": time.time(),
+        },
+    )
+    updated = ctl._get_session(sid)
+    assert updated["phase"] == "release_pending"
+    assert updated["detail"] == "worker_failed"
+    assert updated["progress"] == 88
+    assert updated["events"][-1]["event"] == "checking_authenticated_tunnel"
