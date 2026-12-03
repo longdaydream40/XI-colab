@@ -1,6 +1,6 @@
 [project]
 name = "xicolab-backend"
-version = "1.4.3"
+version = "1.4.4"
 license = { text = "GPL-3.0-or-later" }
 requires-python = ">=3.12,<3.15"
 dependencies = [

@@ -37,6 +37,9 @@ public sealed class LocalControllerService : IDisposable
         { "colab_allocation_503", "colab_allocation_timeout", "colab_allocation_connection" };
 
     private static readonly Regex WorkbenchRx = new(@"\Ahttps://[a-z0-9-]+\.trycloudflare\.com\z", RegexOptions.CultureInvariant);
+    private static readonly Regex QuickHostRx = new(@"\A[a-z0-9-]+\.trycloudflare\.com\z", RegexOptions.CultureInvariant);
+    private const string QuickTunnelUrl = "https://api.trycloudflare.com/tunnel";
+    private const string QuickTunnelUserAgent = "cloudflared/2026.11.2";
     private static readonly Regex ArchiveIdRx = new(@"\A[0-9a-f]{32}\z", RegexOptions.CultureInvariant);
     private static readonly Regex CivitaiDownloadRx = new(@"^/api/download/models/(\d+)(?:/|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex CivitaiApiVerRx = new(@"^/api/v1/model-versions/(\d+)(?:/|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -72,6 +75,7 @@ public sealed class LocalControllerService : IDisposable
     private readonly HttpClient _pluginHttp;
     private readonly ConcurrentDictionary<string, double> _nextDriveRefresh = new();
     private readonly ConcurrentDictionary<string, double> _workerSeen = new();
+    private readonly ConcurrentDictionary<string, int> _tunnelProvisions = new();
     private readonly ConcurrentDictionary<string, bool> _inProgress = new();
     private readonly Dictionary<string, JsonObject> _pluginJobs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, CancellationTokenSource> _pluginCancels = new(StringComparer.Ordinal);
@@ -915,6 +919,7 @@ public sealed class LocalControllerService : IDisposable
                 });
                 _nextDriveRefresh.TryRemove(sid, out _);
                 _workerSeen.TryRemove(sid, out _);
+                _tunnelProvisions.TryRemove(sid, out _);
                 return;
             }
             Colab.TouchKeepalive(sid, assignment);
@@ -949,6 +954,9 @@ public sealed class LocalControllerService : IDisposable
                 UpdateSession(sid, null, s =>
                 {
                     if (s["phase"]?.GetValue<string>() is not ("booting" or "running")) return;
+                    if (status["progress"] is not null) s["progress"] = status["progress"]!.DeepClone();
+                    foreach (var k in new[] { "gpu_name", "mode", "mounts", "events" })
+                        if (status[k] is not null) s[k] = status[k]!.DeepClone();
                     s["phase"] = "release_pending";
                     s["detail"] = "worker_failed";
                     s["reason"] = "startup_failed";
@@ -999,6 +1007,9 @@ public sealed class LocalControllerService : IDisposable
                     s["drain_sent"] = true;
                 }
             });
+            var needQuickTunnel = status["need_quick_tunnel"] is JsonValue nqt && nqt.TryGetValue<int>(out var nqtVal) ? nqtVal : 0;
+            if (needQuickTunnel > 0 && wState == "booting")
+                MaybeProvisionQuickTunnel(sid, assignment, needQuickTunnel);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
@@ -1007,6 +1018,111 @@ public sealed class LocalControllerService : IDisposable
             {
                 StopSession(sid, "worker_unreachable");
             }
+        }
+    }
+
+    private void MaybeProvisionQuickTunnel(string sid, ColabAssignment assignment, int reqSeq)
+    {
+        if (_shutdownToken.IsCancellationRequested) return;
+        if (_tunnelProvisions.TryGetValue(sid, out var existing) && existing == reqSeq) return;
+        _tunnelProvisions[sid] = reqSeq;
+        _ = Task.Run(() => ProvisionQuickTunnelForWorkerAsync(sid, assignment, reqSeq, _shutdownToken));
+    }
+
+    private static byte[]? ValidateQuickTunnelPayload(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw) || raw.Length > 32_768) return null;
+        try
+        {
+            var node = JsonNode.Parse(raw) as JsonObject;
+            if (node is null || node["success"] is not JsonValue sv || !sv.TryGetValue<bool>(out var ok) || !ok) return null;
+            var res = node["result"] as JsonObject;
+            if (res is null) return null;
+            var hostname = (TryGetString(res["hostname"]) ?? "").Trim().ToLowerInvariant();
+            var id = (TryGetString(res["id"]) ?? "").Trim();
+            var accountTag = (TryGetString(res["account_tag"]) ?? "").Trim();
+            var secret = (TryGetString(res["secret"]) ?? "").Trim();
+            if (!QuickHostRx.IsMatch(hostname) || id.Length == 0 || accountTag.Length == 0 || secret.Length == 0 || secret.Length > 512)
+                return null;
+            var name = (TryGetString(res["name"]) ?? "qt").Trim();
+            if (name.Length > 120) name = name[..120];
+            var clean = new JsonObject
+            {
+                ["success"] = true,
+                ["result"] = new JsonObject
+                {
+                    ["id"] = id,
+                    ["name"] = name,
+                    ["hostname"] = hostname,
+                    ["account_tag"] = accountTag,
+                    ["secret"] = secret,
+                },
+                ["errors"] = new JsonArray(),
+            };
+            return Utf8NoBom.GetBytes(clean.ToJsonString());
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private async Task ProvisionQuickTunnelForWorkerAsync(string sid, ColabAssignment assignment, int reqSeq, CancellationToken ct)
+    {
+        int[] delays = [2, 3, 4, 5, 6, 7, 8, 10, 10, 12, 15];
+        var uploaded = false;
+        try
+        {
+            for (var attempt = 0; attempt <= delays.Length; attempt++)
+            {
+                if (ct.IsCancellationRequested) return;
+                var cur = GetSession(sid);
+                if (cur is null || TryGetString(cur["phase"]) != "booting") return;
+                if (!_tunnelProvisions.TryGetValue(sid, out var activeSeq) || activeSeq != reqSeq) return;
+                try
+                {
+                    using var callCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    callCts.CancelAfter(TimeSpan.FromSeconds(20));
+                    using var req = new HttpRequestMessage(HttpMethod.Post, QuickTunnelUrl)
+                    {
+                        Content = new ByteArrayContent(Array.Empty<byte>()),
+                    };
+                    req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+                    req.Headers.TryAddWithoutValidation("User-Agent", QuickTunnelUserAgent);
+                    using var resp = await _http.SendAsync(req, callCts.Token).ConfigureAwait(false);
+                    if ((int)resp.StatusCode == 200)
+                    {
+                        var body = await resp.Content.ReadAsStringAsync(callCts.Token).ConfigureAwait(false);
+                        var clean = ValidateQuickTunnelPayload(body);
+                        if (clean is not null)
+                        {
+                            var nonce = sid.Replace("-", "");
+                            await Colab.UploadFileAsync(assignment, $"xicolab-{nonce}-tunnel.json", clean, ct).ConfigureAwait(false);
+                            uploaded = true;
+                            return;
+                        }
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch
+                {
+                    // retry on transient network or 429 errors
+                }
+                if (attempt < delays.Length)
+                    await Task.Delay(TimeSpan.FromSeconds(delays[attempt]), ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // shutting down
+        }
+        finally
+        {
+            if (!uploaded && _tunnelProvisions.TryGetValue(sid, out var curSeq) && curSeq == reqSeq)
+                _tunnelProvisions.TryRemove(sid, out _);
         }
     }
 
@@ -1086,6 +1202,7 @@ public sealed class LocalControllerService : IDisposable
             });
             _nextDriveRefresh.TryRemove(sid, out _);
             _workerSeen.TryRemove(sid, out _);
+            _tunnelProvisions.TryRemove(sid, out _);
         }
         catch
         {

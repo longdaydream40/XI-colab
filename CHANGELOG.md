@@ -2,6 +2,14 @@
 
 All notable changes to **XIcolab** are documented in this file.
 
+## [1.4.4] - 2026-12-03
+
+### Highlights
+- **Resilient Dual-Path Cloudflare Quick Tunnel Provisioning (Backend, Worker, Windows & Android Local Engine)**: Eliminated startup failures at 88% when Colab's shared GCP egress IPs hit `api.trycloudflare.com` HTTP `429` (`[10000] Tunnelstore request failed`).
+  - `comfy_backend/worker.py` now validates and injects quick-tunnel credentials via a one-shot loopback `--quick-service` server, retries with extended 429 backoff + automatic `http2` → `quic` protocol fallback, and classifies cloudflared failure causes (`rate limited (HTTP 429)`, `TLS handshake failed`, etc.).
+  - Python `Controller`, Windows `LocalControllerService`, and Android `LocalControllerEngine` all support on-demand host-side quick-tunnel provisioning (`xicolab-<nonce>-tunnel.json`) when the worker enters the tunnel phase, bypassing Colab IP rate limits while keeping standard `*.trycloudflare.com` URLs intact.
+  - Preserved final worker progress & events on `worker_failed` transitions across Python, Windows, and Android controllers so failures at 88% no longer display stale 70% progress.
+
 ## [1.4.3] - 2026-12-03
 
 ### Highlights

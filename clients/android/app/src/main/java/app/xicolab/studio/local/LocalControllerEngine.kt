@@ -46,6 +46,7 @@ class LocalControllerEngine(
     private val inProgress = ConcurrentHashMap<String, Boolean>()
     private val workerSeen = ConcurrentHashMap<String, Long>()
     private val nextDriveRefresh = ConcurrentHashMap<String, Long>()
+    private val tunnelProvisions = ConcurrentHashMap<String, Int>()
     private val pluginJobs = LinkedHashMap<String, JSONObject>()
     private val pluginCancelled = HashMap<String, AtomicBoolean>()
     private var usageCache: JSONObject? = null
@@ -523,6 +524,7 @@ class LocalControllerEngine(
                 colab.stopKeepalive(sid)
                 workerSeen.remove(sid)
                 nextDriveRefresh.remove(sid)
+                tunnelProvisions.remove(sid)
                 var ended = false
                 synchronized(lock) {
                     val latest = getSession(sid)
@@ -569,6 +571,12 @@ class LocalControllerEngine(
                     val latest = getSession(sid)
                     if (latest != null && latest.optStr("phase") in setOf("booting", "running")) {
                         updateSession(sid, "release_pending") {
+                            if (status.has("progress") && !status.isNull("progress")) {
+                                it.put("progress", status.optInt("progress", it.optInt("progress", 0)))
+                            }
+                            for (k in listOf("gpu_name", "mode", "mounts", "events")) {
+                                if (status.has(k) && !status.isNull(k)) it.put(k, status.get(k))
+                            }
                             it.put("detail", "worker_failed")
                             it.put("reason", "startup_failed")
                             it.put("workbench_available", false)
@@ -617,12 +625,105 @@ class LocalControllerEngine(
             if (stoppedByWorker) {
                 colab.stopKeepalive(sid)
             }
+            val needQuickTunnel = status.optInt("need_quick_tunnel", 0)
+            if (needQuickTunnel > 0 && wState == "booting") {
+                maybeProvisionQuickTunnel(sid, assignment, needQuickTunnel)
+            }
         } catch (_: Exception) {
             if (phase == "running") {
                 val lastSeen = workerSeen.putIfAbsent(sid, now) ?: now
                 if (now - lastSeen > 120L) {
                     stopSession(sid, "worker_unreachable")
                 }
+            }
+        }
+    }
+
+    private fun maybeProvisionQuickTunnel(sid: String, assignment: LocalColabAssignment, reqSeq: Int) {
+        if (shuttingDown.get()) return
+        if (tunnelProvisions[sid] == reqSeq) return
+        tunnelProvisions[sid] = reqSeq
+        bgPool.execute {
+            provisionQuickTunnelForWorker(sid, assignment, reqSeq)
+        }
+    }
+
+    private fun validateQuickTunnelPayload(raw: String): ByteArray? {
+        if (raw.isBlank() || raw.length > 32_768) return null
+        return try {
+            val root = JSONObject(raw)
+            if (!root.optBoolean("success", false)) return null
+            val res = root.optJSONObject("result") ?: return null
+            val hostname = res.optStr("hostname", "").trim().lowercase(Locale.ROOT)
+            val id = res.optStr("id", "").trim()
+            val accountTag = res.optStr("account_tag", "").trim()
+            val secret = res.optStr("secret", "").trim()
+            if (!QUICK_HOST_RX.matches(hostname) || id.isEmpty() || accountTag.isEmpty() || secret.isEmpty() || secret.length > 512) {
+                return null
+            }
+            val name = res.optStr("name", "qt").trim().take(120)
+            JSONObject()
+                .put("success", true)
+                .put(
+                    "result",
+                    JSONObject()
+                        .put("id", id)
+                        .put("name", name)
+                        .put("hostname", hostname)
+                        .put("account_tag", accountTag)
+                        .put("secret", secret)
+                )
+                .put("errors", JSONArray())
+                .toString()
+                .toByteArray(StandardCharsets.UTF_8)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun provisionQuickTunnelForWorker(sid: String, assignment: LocalColabAssignment, reqSeq: Int) {
+        val delays = longArrayOf(2L, 3L, 4L, 5L, 6L, 7L, 8L, 10L, 10L, 12L, 15L)
+        var uploaded = false
+        try {
+            for (attempt in 0..delays.size) {
+                if (shuttingDown.get()) return
+                val cur = synchronized(lock) { getSession(sid) }
+                if (cur == null || cur.optStr("phase") != "booting") return
+                if (tunnelProvisions[sid] != reqSeq) return
+                try {
+                    val (code, body) = LocalGoogleAndDrive.httpCall(
+                        method = "POST",
+                        urlStr = QUICK_TUNNEL_URL,
+                        headers = mapOf(
+                            "Content-Type" to "application/json",
+                            "User-Agent" to QUICK_TUNNEL_UA
+                        ),
+                        body = ByteArray(0),
+                        readTimeoutMs = 20_000,
+                        maxBytes = 32_768
+                    )
+                    if (code == 200) {
+                        val clean = validateQuickTunnelPayload(body)
+                        if (clean != null) {
+                            colab.uploadFile(assignment, "xicolab-${sid.replace("-", "")}-tunnel.json", clean)
+                            uploaded = true
+                            return
+                        }
+                    }
+                } catch (_: Exception) {
+                    // retry on transient network or 429 errors
+                }
+                if (attempt < delays.size) {
+                    try {
+                        Thread.sleep(delays[attempt] * 1_000L)
+                    } catch (_: InterruptedException) {
+                        return
+                    }
+                }
+            }
+        } finally {
+            if (!uploaded && tunnelProvisions[sid] == reqSeq) {
+                tunnelProvisions.remove(sid)
             }
         }
     }
@@ -702,6 +803,7 @@ class LocalControllerEngine(
             }
             workerSeen.remove(sid)
             nextDriveRefresh.remove(sid)
+            tunnelProvisions.remove(sid)
             notifyActiveChanged()
         } catch (_: Exception) {
             if (curPhase == "stopping" && LocalGoogleAndDrive.nowEpoch() < stopDeadline) {
@@ -2279,6 +2381,9 @@ class LocalControllerEngine(
         private val RETRYABLE_ALLOC_CODES = setOf("colab_allocation_503", "colab_allocation_timeout", "colab_allocation_connection")
         private val ALLOWED_PROXY_METHODS = setOf("GET", "POST", "PUT", "DELETE")
         private val WORKBENCH_RX = Regex("^https://[a-z0-9-]+\\.trycloudflare\\.com$")
+        private val QUICK_HOST_RX = Regex("^[a-z0-9-]+\\.trycloudflare\\.com$")
+        private const val QUICK_TUNNEL_URL = "https://api.trycloudflare.com/tunnel"
+        private const val QUICK_TUNNEL_UA = "cloudflared/2026.11.2"
         private val ALL_GPUS = listOf("CPU", "T4", "L4", "G4", "A100", "H100")
         private val RECOMMENDED_GPUS = setOf("T4", "L4", "G4", "A100", "H100")
         internal val ALL_MODEL_CATEGORIES = listOf(
