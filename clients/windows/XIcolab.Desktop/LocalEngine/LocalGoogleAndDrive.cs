@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace Xi.XIcolab.Desktop.LocalEngine;
 
@@ -179,6 +180,58 @@ public sealed class LocalGoogleAndDrive : IDisposable
             flow.ColabUrl = BuildAuthorizeUrl(ColabOAuthClient.ClientId, ColabScopes, ColabRedirectUri, flow.State, flow.ColabVerifier, isColab: true);
             flow.Step = "colab";
         }
+    }
+
+    public static (string State, string Code) ParseDriveCallbackInput(string? raw)
+    {
+        var text = (raw ?? "").Trim();
+        if (text.Length == 0 || text.Length > 8192)
+            throw new LocalProblemException("oauth_invalid_callback", "Paste the full browser callback URL containing state and code parameters.", 422);
+        string query;
+        if (text.Contains("://", StringComparison.Ordinal))
+        {
+            if (!Uri.TryCreate(text, UriKind.Absolute, out var uri) ||
+                (uri.Scheme != "http" && uri.Scheme != "https") ||
+                string.IsNullOrEmpty(uri.Query))
+                throw new LocalProblemException("oauth_invalid_callback", "Paste the full browser callback URL containing state and code parameters.", 422);
+            query = uri.Query.TrimStart('?');
+        }
+        else
+        {
+            var qIdx = text.IndexOf('?');
+            query = (qIdx >= 0 ? text[(qIdx + 1)..] : text).TrimStart('?');
+        }
+        string? state = null, code = null, err = null;
+        foreach (var pair in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var eq = pair.IndexOf('=');
+            var k = Uri.UnescapeDataString((eq >= 0 ? pair[..eq] : pair).Replace('+', ' '));
+            var v = eq >= 0 ? Uri.UnescapeDataString(pair[(eq + 1)..].Replace('+', ' ')).Trim() : "";
+            if (k == "error" && !string.IsNullOrEmpty(v)) err = v;
+            else if (k == "state" && state is null) state = v;
+            else if (k == "code" && code is null) code = v;
+        }
+        if (!string.IsNullOrEmpty(err))
+            throw new LocalProblemException("google_grant_rejected", "Google Drive authorization was canceled or denied. Start sign-in again.", 400);
+        if (string.IsNullOrEmpty(state) || !Regex.IsMatch(state, @"\A[A-Za-z0-9_-]{20,100}\z", RegexOptions.CultureInvariant) ||
+            string.IsNullOrEmpty(code) || code.Length > 4096)
+            throw new LocalProblemException("oauth_invalid_callback", "Paste the full browser callback URL containing state and code parameters.", 422);
+        return (state, code);
+    }
+
+    public async Task<JsonObject> SubmitDriveCallbackAsync(string loginId, string callbackUrl, CancellationToken ct = default)
+    {
+        lock (_flowLock)
+        {
+            var f = _flow;
+            if (f is null || f.Until < NowEpoch() ||
+                !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(f.Id), Encoding.UTF8.GetBytes(loginId)))
+                throw new LocalProblemException("oauth_session_missing", "Start a new sign-in.", 404);
+            if (f.Step == "colab") return LoginProgress(loginId);
+        }
+        var (state, code) = ParseDriveCallbackInput(callbackUrl);
+        await HandleDriveCallbackAsync(state, code, ct).ConfigureAwait(false);
+        return LoginProgress(loginId);
     }
 
     public JsonObject LoginProgress(string loginId)

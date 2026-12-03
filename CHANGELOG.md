@@ -2,6 +2,11 @@
 
 All notable changes to **XIcolab** are documented in this file.
 
+## [1.4.3] - 2026-12-03
+
+### Highlights
+- **Manual Google Drive Callback URL Paste (Backend, Web, Windows & Android)**: Added `POST /v1/google/login/{id}/drive-callback` across both the Python controller and Windows/Android Local Direct engines, plus a dedicated Step 1 callback URL input box across Web Console, Windows Desktop, and Android App. When authorizing a remote Linux controller from another PC/phone and the browser shows connection refused on `http://127.0.0.1:8767/google/callback?state=...&code=...`, users can now paste the full address bar URL directly into XIcolab to advance straight to Step 2 (Colab) without setting up SSH port forwarding.
+
 ## [1.4.2] - 2026-12-03
 
 ### Highlights

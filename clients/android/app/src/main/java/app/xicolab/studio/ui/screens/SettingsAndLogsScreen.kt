@@ -568,6 +568,7 @@ private fun GoogleOAuthCard(ui: ComfyUiState, vm: ComfyViewModel, onOpenUrl: (St
     val pal = LocalGlassPalette.current
     val flow = ui.loginFlow
     val activeSession = ui.snapshot.hasAnyActiveSession
+    var callbackInput by remember { mutableStateOf("") }
     var codeInput by remember { mutableStateOf("") }
     val stripShape = RoundedCornerShape(8.dp)
 
@@ -655,8 +656,20 @@ private fun GoogleOAuthCard(ui: ComfyUiState, vm: ComfyViewModel, onOpenUrl: (St
                 if (flow.step == "drive") {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         flow.driveUrl?.let { url -> GlassSecondaryButton(t("打开页面", "Open Page"), icon = Icons.Rounded.OpenInBrowser, onClick = { onOpenUrl(url) }) }
-                        GlassPrimaryButton(t("检查进度", "Check Status"), onClick = { vm.checkGoogleLoginProgressNow() }, modifier = Modifier.weight(1f))
+                        GlassSecondaryButton(t("检查进度", "Check Status"), onClick = { vm.checkGoogleLoginProgressNow() }, modifier = Modifier.weight(1f))
                     }
+                    GlassTextField(
+                        value = callbackInput,
+                        onValueChange = { callbackInput = it },
+                        label = t("粘贴回调地址（若跳转 127.0.0.1 无法访问）", "Paste callback URL (if 127.0.0.1 fails)"),
+                        placeholder = "http://127.0.0.1:8767/google/callback?state=...&code=..."
+                    )
+                    GlassPrimaryButton(
+                        text = if (ui.isCompletingLogin) "…" else t("提交回调地址", "Submit Callback URL"),
+                        enabled = !ui.isCompletingLogin && callbackInput.trim().length >= 8,
+                        onClick = { vm.submitDriveCallback(callbackInput, onOpenUrl); callbackInput = "" },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 } else if (flow.step == "colab") {
                     flow.colabUrl?.let { url -> GlassSecondaryButton(t("打开 Colab 授权页", "Open Colab Auth Page"), icon = Icons.Rounded.OpenInBrowser, onClick = { onOpenUrl(url) }, modifier = Modifier.fillMaxWidth()) }
                     GlassTextField(codeInput, { codeInput = it }, t("粘贴授权码", "Paste Authorization Code"))

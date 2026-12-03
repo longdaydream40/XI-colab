@@ -156,6 +156,9 @@ public final class XIcolabClient {
     public CompletableFuture<JSONObject> events(int limit) { return call("GET", "/v1/events?limit=" + limit, null); }
     public CompletableFuture<JSONObject> beginLogin() { return call("POST", "/v1/google/login", null); }
     public CompletableFuture<JSONObject> loginProgress(String id) { return call("GET", "/v1/google/login/" + encoded(id), null); }
+    public CompletableFuture<JSONObject> submitDriveCallback(String id, String callbackUrl) {
+        return call("POST", "/v1/google/login/" + encoded(id) + "/drive-callback", value("callback_url", callbackUrl));
+    }
     public CompletableFuture<JSONObject> completeLogin(String id, String code) {
         return call("POST", "/v1/google/login/" + encoded(id) + "/complete", value("code", code));
     }

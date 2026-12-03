@@ -127,6 +127,17 @@ class ControlRepository(
         )
     }
 
+    suspend fun submitDriveCallback(loginId: String, callbackUrl: String, previousDriveUrl: String?): GoogleLoginFlowState {
+        val obj = awaitFuture { it.submitDriveCallback(loginId, callbackUrl.trim()) }
+        val step = obj.optString("step", "colab")
+        return GoogleLoginFlowState(
+            id = loginId,
+            step = step,
+            driveUrl = previousDriveUrl,
+            colabUrl = if (step == "colab") obj.optString("url").takeIf { it.isNotEmpty() } else null
+        )
+    }
+
     suspend fun completeGoogleLogin(loginId: String, oneTimeCode: String): GoogleAccounts =
         GoogleAccounts.fromJson(awaitFuture { it.completeLogin(loginId, oneTimeCode.trim()) })
 

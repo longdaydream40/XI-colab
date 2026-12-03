@@ -96,6 +96,8 @@ public sealed class XIcolabClient : IDisposable
     public Task<JsonElement> EventsAsync(int limit = 70, CancellationToken ct = default) => Get($"/v1/events?limit={limit}", ct);
     public Task<JsonElement> BeginLoginAsync(CancellationToken ct = default) => Post("/v1/google/login", null, ct);
     public Task<JsonElement> LoginProgressAsync(string id, CancellationToken ct = default) => Get($"/v1/google/login/{Uri.EscapeDataString(id)}", ct);
+    public Task<JsonElement> SubmitDriveCallbackAsync(string id, string callbackUrl, CancellationToken ct = default) =>
+        Post($"/v1/google/login/{Uri.EscapeDataString(id)}/drive-callback", new { callback_url = callbackUrl }, ct);
     public Task<JsonElement> CompleteLoginAsync(string id, string code, CancellationToken ct = default) =>
         Post($"/v1/google/login/{Uri.EscapeDataString(id)}/complete", new { code }, ct);
     public Task<JsonElement> SaveSecretsAsync(object keys, CancellationToken ct = default) => Put("/v1/secrets", keys, ct);

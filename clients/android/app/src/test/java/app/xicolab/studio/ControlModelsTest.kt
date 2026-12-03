@@ -560,5 +560,37 @@ class ControlModelsTest {
             HumanLabels.friendlyError("drive_denied", "Access denied", en = false)
                 .contains("无权访问")
         )
+        assertTrue(
+            HumanLabels.friendlyError("oauth_invalid_callback", "invalid", en = false)
+                .contains("回调地址")
+        )
+    }
+
+    @Test
+    fun `parseDriveCallbackInput parses full browser URL and query string and rejects invalid input`() {
+        val sampleState = "AbCdEf0123456789_-abcdefghij"
+        val (st1, c1) = LocalGoogleAndDrive.parseDriveCallbackInput(
+            "http://127.0.0.1:8767/google/callback?state=$sampleState&code=4%2F0A-test-code&scope=email"
+        )
+        assertEquals(sampleState, st1)
+        assertEquals("4/0A-test-code", c1)
+
+        val (st2, c2) = LocalGoogleAndDrive.parseDriveCallbackInput("state=$sampleState&code=abc12345")
+        assertEquals(sampleState, st2)
+        assertEquals("abc12345", c2)
+
+        try {
+            LocalGoogleAndDrive.parseDriveCallbackInput("http://127.0.0.1:8767/google/callback?error=access_denied")
+            fail("Expected google_grant_rejected")
+        } catch (ex: LocalProblemException) {
+            assertEquals("google_grant_rejected", ex.code)
+        }
+
+        try {
+            LocalGoogleAndDrive.parseDriveCallbackInput("not-a-callback")
+            fail("Expected oauth_invalid_callback")
+        } catch (ex: LocalProblemException) {
+            assertEquals("oauth_invalid_callback", ex.code)
+        }
     }
 }

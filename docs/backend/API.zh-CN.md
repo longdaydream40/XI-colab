@@ -22,6 +22,7 @@
 | `GET /v1/events?limit=70` | 返回事件时间线（上限 250），含启动、503 重试、下载与释放记录。 |
 | `POST /v1/google/login` | 发起两步 OAuth 登录，返回 `{id, step: "drive", url, expires_in}`。存在运行中实例时禁止切换账号。 |
 | `GET /v1/google/login/{id}` | 查询登录进度，`step` 为 `drive` / `colab` / `failed`。 |
+| `POST /v1/google/login/{id}/drive-callback` | 提交 `{"callback_url":"http://127.0.0.1:8767/google/callback?state=...&code=..."}` 手动完成第 1 步 Drive 回调（远程控制端无 SSH 端口转发时直接粘贴浏览器地址栏链接即可），返回 `{step: "colab", url}`。 |
 | `POST /v1/google/login/{id}/complete` | 提交 `{"code":"..."}` 完成 Colab 授权，返回 `{drive, colab}`。 |
 | `GET /google/callback` | Google Drive OAuth 2.0 重定向回调入口（由浏览器直接跳转，不要求 Bearer 令牌；校验 `state` 与 `code` 查询参数并完成 Drive 授权后返回 `Cache-Control: no-store` 最小 HTML 提示页）。 |
 | `PUT /v1/secrets` | 保存或清除 `civitai_key` / `huggingface_token`（传 `null` 清除）；仅返回布尔状态。 |

@@ -758,3 +758,81 @@ def test_google_drive_callback_never_exposes_transient_failed_during_exchange(tm
     assert not err
     prog = google.progress(login_id)
     assert prog["step"] == "colab" and prog["url"]
+
+
+def test_manual_drive_callback_endpoint_parses_full_url_and_guards_errors(tmp_path, monkeypatch):
+    store = Store(tmp_path / "state")
+    google = Google(store)
+    google.callback_url = "http://127.0.0.1:8767/google/callback"
+    google.clients = {
+        "drive": OAuthClient(client_id="drive-cid", client_secret="drive-sec"),
+        "colab": OAuthClient(client_id="colab-cid", client_secret="colab-sec"),
+    }
+
+    def fake_code(name, code):
+        assert name == "drive" and code == "4/0A-sample-auth-code"
+        return {
+            "email": "drive@example.test",
+            "scopes": ["openid"],
+            "access": "drive-tok",
+            "refresh": "drive-ref",
+            "expires": time.time() + 3600,
+        }
+
+    monkeypatch.setattr(google, "_code", fake_code)
+    ctl = Controller(store, google, StubDrive(), StubColab(), StubBroker())
+    api = TestClient(create_api(ctl, TOKEN))
+
+    # Start login flow
+    started = api.post("/v1/google/login", headers=HEADERS)
+    assert started.status_code == 201
+    login_id = started.json()["id"]
+    state = google.flow["state"]
+
+    # Unauthenticated request must be rejected
+    assert (
+        api.post(
+            f"/v1/google/login/{login_id}/drive-callback",
+            json={"callback_url": f"http://127.0.0.1:8767/google/callback?state={state}&code=abc"},
+        ).status_code
+        == 401
+    )
+
+    # Missing code/state -> 422 oauth_invalid_callback (does not break flow)
+    bad_fmt = api.post(
+        f"/v1/google/login/{login_id}/drive-callback",
+        headers=HEADERS,
+        json={"callback_url": "http://127.0.0.1:8767/google/callback?foo=bar"},
+    )
+    assert bad_fmt.status_code == 422 and bad_fmt.json()["code"] == "oauth_invalid_callback"
+
+    # Wrong state -> 400 oauth_invalid_state (does not break flow)
+    wrong_state = api.post(
+        f"/v1/google/login/{login_id}/drive-callback",
+        headers=HEADERS,
+        json={"callback_url": f"http://127.0.0.1:8767/google/callback?state={'z' * 32}&code=abc"},
+    )
+    assert wrong_state.status_code == 400 and wrong_state.json()["code"] == "oauth_invalid_state"
+
+    # Full browser URL pasted from 127.0.0.1:8767 -> transitions to step=colab
+    ok = api.post(
+        f"/v1/google/login/{login_id}/drive-callback",
+        headers=HEADERS,
+        json={
+            "callback_url": (
+                f"http://127.0.0.1:8767/google/callback?state={state}"
+                "&code=4%2F0A-sample-auth-code&scope=email%20openid"
+            )
+        },
+    )
+    assert ok.status_code == 200
+    body = ok.json()
+    assert body["step"] == "colab" and body["url"].startswith("https://accounts.google.com/")
+
+    # Submitting again once already on colab step is safely idempotent
+    ok2 = api.post(
+        f"/v1/google/login/{login_id}/drive-callback",
+        headers=HEADERS,
+        json={"callback_url": f"state={state}&code=ignored"},
+    )
+    assert ok2.status_code == 200 and ok2.json()["step"] == "colab"

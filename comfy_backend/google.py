@@ -1,10 +1,11 @@
 import base64
 import hashlib
+import re
 import secrets
 import threading
 import time
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import requests
 from colab_cli.auth import PUBLIC_SCOPES, REMOTE_REDIRECT_URI
@@ -18,6 +19,44 @@ EMAIL_SCOPE = "https://www.googleapis.com/auth/userinfo.email"
 PROFILE_SCOPE = "https://www.googleapis.com/auth/userinfo.profile"
 DRIVE_SCOPES = frozenset((DRIVE_SCOPE, "openid", EMAIL_SCOPE))
 COLAB_SCOPES = frozenset(PUBLIC_SCOPES)
+OAUTH_STATE_RE = re.compile(r"^[A-Za-z0-9_-]{20,100}$")
+
+
+def parse_drive_callback_input(raw: str) -> tuple[str, str]:
+    text = (raw or "").strip()
+    if not text or len(text) > 8192:
+        raise Problem(
+            "oauth_invalid_callback",
+            "Paste the full browser callback URL containing state and code parameters.",
+            422,
+        )
+    if "://" in text:
+        parsed = urlsplit(text)
+        if parsed.scheme not in ("http", "https") or not parsed.query:
+            raise Problem(
+                "oauth_invalid_callback",
+                "Paste the full browser callback URL containing state and code parameters.",
+                422,
+            )
+        query = parsed.query
+    else:
+        query = text.split("?", 1)[1] if "?" in text else text.lstrip("?")
+    params = parse_qs(query, keep_blank_values=True)
+    if (params.get("error") or [""])[0].strip():
+        raise Problem(
+            "google_grant_rejected",
+            "Google Drive authorization was canceled or denied. Start sign-in again.",
+            400,
+        )
+    state = (params.get("state") or [""])[0].strip()
+    code = (params.get("code") or [""])[0].strip()
+    if not OAUTH_STATE_RE.fullmatch(state) or not code or len(code) > 4096:
+        raise Problem(
+            "oauth_invalid_callback",
+            "Paste the full browser callback URL containing state and code parameters.",
+            422,
+        )
+    return state, code
 
 
 def scopes(payload):
@@ -230,6 +269,17 @@ class Google:
                 f["drive"] = drive_grant
                 f["colab_url"] = self._url("colab")
                 f["step"] = "colab"
+
+    def submit_drive_callback(self, login_id: str, callback_url: str) -> dict:
+        with self.store.lock:
+            f = self.flow
+            if not f or f["until"] < time.time() or not secrets.compare_digest(f["id"], login_id):
+                raise Problem("oauth_session_missing", "Start a new sign-in.", 404)
+            if f["step"] == "colab":
+                return self.progress(login_id)
+        state, code = parse_drive_callback_input(callback_url)
+        self.drive_callback(state, code)
+        return self.progress(login_id)
 
     def progress(self, login_id):
         with self.store.lock:

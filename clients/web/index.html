@@ -1696,6 +1696,13 @@
                     <button id="btn-oauth-poll" class="btn btn-secondary btn-sm" type="button" data-i18n="checkAuth">检查进度</button>
                     <button id="btn-oauth-cancel" class="btn btn-danger btn-sm" type="button" data-i18n="cancel">取消</button>
                   </div>
+                  <div id="oauth-drive-callback-wrap" class="form-stack hidden">
+                    <label for="input-oauth-callback-url" class="field-label" data-i18n="pasteCallbackLabel">粘贴浏览器回调地址（若跳转 127.0.0.1 无法访问，直接复制地址栏完整链接）</label>
+                    <div class="inline-form">
+                      <input id="input-oauth-callback-url" class="glass-input mono-text" type="text" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:8767/google/callback?state=...&code=..." />
+                      <button id="btn-oauth-drive-callback" class="btn btn-primary" type="button" data-i18n="submitCallback">提交回调</button>
+                    </div>
+                  </div>
                   <div id="oauth-code-wrap" class="form-stack hidden">
                     <label for="input-oauth-code" class="field-label" data-i18n="pasteCodeLabel">粘贴授权码</label>
                     <div class="inline-form">

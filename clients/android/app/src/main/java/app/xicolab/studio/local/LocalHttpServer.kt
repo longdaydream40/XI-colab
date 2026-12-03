@@ -126,6 +126,10 @@ class LocalHttpServer(
         if (m == "GET" && segs.size == 4 && segs[0] == "v1" && segs[1] == "google" && segs[2] == "login") {
             return 200 to engine.google.loginProgress(decPath(segs[3]))
         }
+        if (m == "POST" && segs.size == 5 && segs[0] == "v1" && segs[1] == "google" && segs[2] == "login" && segs[4] == "drive-callback") {
+            engine.requireInactive()
+            return 200 to engine.google.submitDriveCallback(decPath(segs[3]), bodyObj().optStr("callback_url", ""))
+        }
         if (m == "POST" && segs.size == 5 && segs[0] == "v1" && segs[1] == "google" && segs[2] == "login" && segs[4] == "complete") {
             engine.requireInactive()
             return 200 to engine.google.completeLogin(decPath(segs[3]), bodyObj().optStr("code", ""))

@@ -255,6 +255,12 @@ public sealed class LocalHttpServer : IDisposable
         }
         if (method == "GET" && segs.Length == 4 && segs[0] == "v1" && segs[1] == "google" && segs[2] == "login")
             return (200, Controller.Google.LoginProgress(Uri.UnescapeDataString(segs[3])));
+        if (method == "POST" && segs.Length == 5 && segs[0] == "v1" && segs[1] == "google" && segs[2] == "login" && segs[4] == "drive-callback")
+        {
+            Controller.RequireInactive();
+            var cbUrl = ReadOptionalString(BodyObj(), "callback_url") ?? "";
+            return (200, await Controller.Google.SubmitDriveCallbackAsync(Uri.UnescapeDataString(segs[3]), cbUrl, ct).ConfigureAwait(false));
+        }
         if (method == "POST" && segs.Length == 5 && segs[0] == "v1" && segs[1] == "google" && segs[2] == "login" && segs[4] == "complete")
         {
             Controller.RequireInactive();

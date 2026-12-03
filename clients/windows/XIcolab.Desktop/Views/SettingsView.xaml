@@ -246,6 +246,15 @@
                                     <Button Content="{Binding L.Cancel}" Click="CancelLogin_Click" Style="{StaticResource GlassDangerButtonStyle}" />
                                 </WrapPanel>
 
+                                <StackPanel Visibility="{Binding IsLoginDriveStep, Converter={StaticResource BoolToVis}}" Margin="0,0,0,8">
+                                    <TextBlock Text="{Binding L.PasteCallbackLabel}" Style="{StaticResource FieldLabelText}" TextWrapping="Wrap" />
+                                    <DockPanel>
+                                        <Button DockPanel.Dock="Right" Content="{Binding L.SubmitCallback}" Click="SubmitDriveCallback_Click" Margin="8,0,0,0"
+                                                Style="{StaticResource GlassPrimaryButtonStyle}" />
+                                        <TextBox Text="{Binding LoginDriveCallbackUrl, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource GlassTextBoxStyle}" />
+                                    </DockPanel>
+                                </StackPanel>
+
                                 <StackPanel Visibility="{Binding IsLoginColabStep, Converter={StaticResource BoolToVis}}">
                                     <TextBlock Text="{Binding L.PasteCodeLabel}" Style="{StaticResource FieldLabelText}" />
                                     <DockPanel>

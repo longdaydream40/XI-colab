@@ -733,14 +733,18 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private string? _loginDriveUrl;
     private string? _loginColabUrl;
     public bool HasActiveLoginFlow => !string.IsNullOrWhiteSpace(_loginId);
+    public bool IsLoginDriveStep => _loginStep == "drive";
     public bool IsLoginColabStep => _loginStep == "colab";
     public string LoginFlowStatusText => _loginStep switch
     {
-        "drive" => L.Pick("第 1 步：请在浏览器中完成 Google Drive 授权…", "Step 1: Complete Google Drive authorization in your browser..."),
+        "drive" => L.Pick("第 1 步：请在浏览器中完成 Google Drive 授权。若远程连接导致 127.0.0.1 打不开，直接复制地址栏完整链接粘贴到下方提交。", "Step 1: Complete Google Drive authorization in your browser. If 127.0.0.1 cannot be reached, paste the callback URL below."),
         "colab" => L.Pick("第 2 步：打开 Colab 授权页面，复制授权码并粘贴到下方。", "Step 2: Open the Colab auth page and paste the code below."),
         "failed" => L.Pick("授权未完成，请重新开始。", "Authorization expired or failed. Please try again."),
         _ => ""
     };
+
+    private string _loginDriveCallbackUrl = "";
+    public string LoginDriveCallbackUrl { get => _loginDriveCallbackUrl; set => Set(ref _loginDriveCallbackUrl, value); }
 
     private string _loginOneTimeCode = "";
     public string LoginOneTimeCode { get => _loginOneTimeCode; set => Set(ref _loginOneTimeCode, value); }
@@ -1223,6 +1227,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             _loginStep = JsonRead.NullableString(res, "step") ?? "drive";
             _loginDriveUrl = JsonRead.NullableString(res, "url");
             _loginColabUrl = null;
+            LoginDriveCallbackUrl = "";
+            LoginOneTimeCode = "";
             NotifyLoginProps();
             if (!string.IsNullOrWhiteSpace(_loginDriveUrl)) OpenExternalUrl(_loginDriveUrl);
             StartLoginProgressPolling();
@@ -1265,6 +1271,43 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         }
     }
 
+    public async Task SubmitDriveCallbackAsync()
+    {
+        var client = _client;
+        var loginId = _loginId;
+        if (client is null || string.IsNullOrWhiteSpace(loginId)) return;
+        var callbackUrl = LoginDriveCallbackUrl.Trim();
+        if (callbackUrl.Length < 8)
+        {
+            ShowToast(L.Pick("请从浏览器地址栏复制并粘贴完整回调链接", "Paste the full callback URL from your browser address bar."), true);
+            return;
+        }
+        try
+        {
+            var res = await client.SubmitDriveCallbackAsync(loginId, callbackUrl);
+            if (!ReferenceEquals(_client, client)) return;
+            _loginStep = JsonRead.NullableString(res, "step") ?? "colab";
+            _loginColabUrl = _loginStep == "colab" ? JsonRead.NullableString(res, "url") : null;
+            if (_loginStep == "colab")
+            {
+                CancelAndDispose(ref _loginPollCts);
+                LoginDriveCallbackUrl = "";
+                NotifyLoginProps();
+                ShowToast(L.Pick("Drive 授权完成，请继续第 2 步 Colab 授权", "Drive authorized! Continue with Step 2 (Colab)."));
+                if (!string.IsNullOrWhiteSpace(_loginColabUrl)) OpenExternalUrl(_loginColabUrl);
+            }
+            else
+            {
+                NotifyLoginProps();
+            }
+        }
+        catch (Exception ex)
+        {
+            if (!ReferenceEquals(_client, client)) return;
+            ShowToast(FormatError(ex), true);
+        }
+    }
+
     public async Task CompleteGoogleLoginAsync()
     {
         var client = _client;
@@ -1297,6 +1340,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         CancelAndDispose(ref _loginPollCts);
         _loginId = null; _loginStep = null; _loginDriveUrl = null; _loginColabUrl = null;
+        LoginDriveCallbackUrl = "";
+        LoginOneTimeCode = "";
         NotifyLoginProps();
     }
 
@@ -2246,6 +2291,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private void NotifyLoginProps()
     {
         OnPropertyChanged(nameof(HasActiveLoginFlow));
+        OnPropertyChanged(nameof(IsLoginDriveStep));
         OnPropertyChanged(nameof(IsLoginColabStep));
         OnPropertyChanged(nameof(LoginFlowStatusText));
     }

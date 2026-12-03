@@ -6,7 +6,9 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
+import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -136,6 +138,19 @@ class LocalGoogleAndDrive(private val store: LocalStateStore) {
             active.colabUrl = buildAuthorizeUrl(COLAB_CLIENT.clientId, COLAB_SCOPES, COLAB_REDIRECT_URI, active.state, active.colabVerifier, isColab = true)
             active.step = "colab"
         }
+    }
+
+    fun submitDriveCallback(loginId: String, callbackUrl: String): JSONObject {
+        synchronized(flowLock) {
+            val f = flow
+            if (f == null || f.until < nowEpoch() || !constantTimeEquals(f.id, loginId)) {
+                throw LocalProblemException("oauth_session_missing", "Start a new sign-in.", 404)
+            }
+            if (f.step == "colab") return loginProgress(loginId)
+        }
+        val (state, code) = parseDriveCallbackInput(callbackUrl)
+        handleDriveCallback(state, code)
+        return loginProgress(loginId)
     }
 
     fun loginProgress(loginId: String): JSONObject = synchronized(flowLock) {
@@ -720,6 +735,71 @@ class LocalGoogleAndDrive(private val store: LocalStateStore) {
         ): Pair<Int, String> {
             val resp = httpCallRaw(method, urlStr, headers, body, readTimeoutMs, maxBytes)
             return resp.status to resp.text()
+        }
+
+        private val OAUTH_STATE_REGEX = Regex("^[A-Za-z0-9_-]{20,100}$")
+
+        fun parseDriveCallbackInput(raw: String): Pair<String, String> {
+            val text = raw.trim()
+            if (text.isEmpty() || text.length > 8192) {
+                throw LocalProblemException(
+                    "oauth_invalid_callback",
+                    "Paste the full browser callback URL containing state and code parameters.",
+                    422
+                )
+            }
+            val query = if (text.contains("://")) {
+                val uri = try {
+                    URI(text)
+                } catch (_: Exception) {
+                    throw LocalProblemException(
+                        "oauth_invalid_callback",
+                        "Paste the full browser callback URL containing state and code parameters.",
+                        422
+                    )
+                }
+                val scheme = uri.scheme?.lowercase(Locale.US)
+                if ((scheme != "http" && scheme != "https") || uri.rawQuery.isNullOrBlank()) {
+                    throw LocalProblemException(
+                        "oauth_invalid_callback",
+                        "Paste the full browser callback URL containing state and code parameters.",
+                        422
+                    )
+                }
+                uri.rawQuery
+            } else {
+                val idx = text.indexOf('?')
+                (if (idx >= 0) text.substring(idx + 1) else text).trimStart('?')
+            }
+            var state: String? = null
+            var code: String? = null
+            var err: String? = null
+            for (pair in query.split('&')) {
+                if (pair.isEmpty()) continue
+                val eq = pair.indexOf('=')
+                val k = URLDecoder.decode(if (eq >= 0) pair.substring(0, eq) else pair, "UTF-8")
+                val v = if (eq >= 0) URLDecoder.decode(pair.substring(eq + 1), "UTF-8").trim() else ""
+                when (k) {
+                    "error" -> if (v.isNotEmpty()) err = v
+                    "state" -> if (state == null) state = v
+                    "code" -> if (code == null) code = v
+                }
+            }
+            if (!err.isNullOrEmpty()) {
+                throw LocalProblemException(
+                    "google_grant_rejected",
+                    "Google Drive authorization was canceled or denied. Start sign-in again.",
+                    400
+                )
+            }
+            if (state.isNullOrEmpty() || !OAUTH_STATE_REGEX.matches(state) || code.isNullOrEmpty() || code.length > 4096) {
+                throw LocalProblemException(
+                    "oauth_invalid_callback",
+                    "Paste the full browser callback URL containing state and code parameters.",
+                    422
+                )
+            }
+            return state to code
         }
     }
 }

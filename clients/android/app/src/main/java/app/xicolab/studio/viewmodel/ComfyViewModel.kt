@@ -857,6 +857,34 @@ class ComfyViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun submitDriveCallback(callbackUrl: String, onOpenColabUrl: ((String) -> Unit)? = null) {
+        val flow = _ui.value.loginFlow ?: return
+        val cleaned = callbackUrl.trim()
+        if (cleaned.length < 8) {
+            showToast(msg("请从浏览器地址栏复制并粘贴完整回调链接", "Paste the full callback URL from your browser."), isError = true)
+            return
+        }
+        viewModelScope.launch {
+            _ui.update { it.copy(isCompletingLogin = true, loginError = null) }
+            runCatching { repository.submitDriveCallback(flow.id, cleaned, flow.driveUrl) }
+                .onSuccess { updated ->
+                    if (updated.step == "colab") {
+                        loginPollJob?.cancel()
+                    }
+                    _ui.update { it.copy(isCompletingLogin = false, loginFlow = updated, loginError = null) }
+                    if (updated.step == "colab") {
+                        showToast(msg("Drive 授权完成，请继续第 2 步 Colab 授权", "Drive authorized. Continue with Step 2 (Colab)."))
+                        updated.colabUrl?.let { onOpenColabUrl?.invoke(it) }
+                    }
+                }
+                .onFailure { err ->
+                    val m = friendlyThrowable(err)
+                    _ui.update { it.copy(isCompletingLogin = false, loginError = m) }
+                    showToast(m, isError = true)
+                }
+        }
+    }
+
     fun completeGoogleLogin(oneTimeCode: String) {
         val flow = _ui.value.loginFlow ?: return
         val cleaned = oneTimeCode.trim()

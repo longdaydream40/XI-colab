@@ -103,6 +103,11 @@ public partial class SettingsView : UserControl
         if (Vm is not null) await Vm.PollLoginProgressOnceAsync();
     }
 
+    private async void SubmitDriveCallback_Click(object sender, RoutedEventArgs e)
+    {
+        if (Vm is not null) await Vm.SubmitDriveCallbackAsync();
+    }
+
     private async void CompleteLogin_Click(object sender, RoutedEventArgs e)
     {
         if (Vm is not null) await Vm.CompleteGoogleLoginAsync();

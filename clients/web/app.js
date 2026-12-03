@@ -440,6 +440,8 @@
       openAuthPage: "打开授权页",
       checkAuth: "检查进度",
       cancel: "取消",
+      pasteCallbackLabel: "粘贴浏览器回调地址（若跳转 127.0.0.1 无法访问，直接复制地址栏完整链接）",
+      submitCallback: "提交回调",
       pasteCodeLabel: "粘贴授权码",
       submitCode: "提交",
       siteKeysTitle: "模型站点密钥",
@@ -796,6 +798,8 @@
       openAuthPage: "Open Auth Page",
       checkAuth: "Check Status",
       cancel: "Cancel",
+      pasteCallbackLabel: "Paste callback URL from browser address bar (if 127.0.0.1 fails to load)",
+      submitCallback: "Submit URL",
       pasteCodeLabel: "Paste Authorization Code",
       submitCode: "Submit",
       siteKeysTitle: "Model Site Keys",
@@ -1509,6 +1513,7 @@
       archive_folder_missing: ["请先在网盘目录页配置可写的 logs 目录以保存反馈", "Configure a writable Drive logs folder to archive feedback."],
 
       // OAuth & Google accounts
+      oauth_invalid_callback: ["回调地址无效，请从浏览器地址栏复制包含 state 和 code 参数的完整链接", "Invalid callback URL. Paste the full browser address containing state and code parameters."],
       oauth_invalid_state: ["授权回调状态已失效，请重新发起 Google 授权", "Invalid or expired OAuth state. Please start authorization again."],
       oauth_not_configured: ["控制端尚未配置 Google OAuth 凭据，请检查服务端环境变量", "Google OAuth client is not configured on the controller."],
       oauth_session_missing: ["本次授权会话已过期，请点击「开始授权」重试", "Sign-in session expired. Start a new authorization flow."],
@@ -6871,6 +6876,39 @@
     }
   }
 
+  async function submitDriveCallback() {
+    if (!state.loginFlow) return;
+    const cbInp = $("input-oauth-callback-url");
+    const callbackUrl = cbInp ? cbInp.value.trim() : "";
+    if (callbackUrl.length < 8) {
+      showToast(tr("请从浏览器地址栏复制并粘贴完整回调链接", "Paste the full callback URL from your browser address bar."), "warning");
+      if (cbInp) cbInp.focus();
+      return;
+    }
+    const flowId = state.loginFlow.id;
+    const myEpoch = connectionEpoch;
+    try {
+      const res = await apiFetch(
+        "POST",
+        `/v1/google/login/${encodeURIComponent(flowId)}/drive-callback`,
+        { callback_url: callbackUrl }
+      );
+      if (myEpoch !== connectionEpoch || !state.loginFlow || state.loginFlow.id !== flowId) return;
+      state.loginFlow.step = res.step || "colab";
+      if (res.step === "colab") {
+        state.loginFlow.colabUrl = res.url || null;
+        stopLoginPolling();
+        if (cbInp) cbInp.value = "";
+        showToast(tr("Drive 授权完成，请继续第 2 步 Colab 授权", "Drive authorized. Continue with step 2 (Colab)."), "success");
+        if (res.url) openSafeHttpsUrl(res.url);
+      }
+      invalidateSections(["settings"]);
+    } catch (err) {
+      if (myEpoch !== connectionEpoch || (err instanceof ApiError && err.code === "aborted")) return;
+      showToast(formatApiError(err), "error");
+    }
+  }
+
   async function completeOAuth() {
     if (!state.loginFlow) return;
     const codeInp = $("input-oauth-code");
@@ -6999,8 +7037,10 @@
       if (desc) {
         desc.textContent = state.loginFlow.step === "colab"
           ? tr("第 2 步：打开 Colab 授权页面，复制授权码并粘贴到下方提交。", "Step 2: Open the Colab auth page, copy the code, and paste it below.")
-          : tr("第 1 步：在浏览器中完成 Google Drive 授权，进度会自动检测。", "Step 1: Complete Google Drive authorization in the browser.");
+          : tr("第 1 步：在浏览器中完成 Google Drive 授权。若远程连接导致跳转 127.0.0.1 打不开，直接复制地址栏链接粘贴到下方提交即可。", "Step 1: Complete Google Drive authorization in the browser. If 127.0.0.1 cannot be reached on this device, paste the callback URL below.");
       }
+      const cbWrap = $("oauth-drive-callback-wrap");
+      if (cbWrap) cbWrap.classList.toggle("hidden", state.loginFlow.step !== "drive");
       const codeWrap = $("oauth-code-wrap");
       if (codeWrap) codeWrap.classList.toggle("hidden", state.loginFlow.step !== "colab");
     }
@@ -7849,7 +7889,18 @@
     onId("btn-oauth-cancel", "click", () => {
       stopLoginPolling();
       state.loginFlow = null;
+      const cbInp = $("input-oauth-callback-url");
+      if (cbInp) cbInp.value = "";
+      const codeInp = $("input-oauth-code");
+      if (codeInp) codeInp.value = "";
       renderSettings();
+    });
+    onId("btn-oauth-drive-callback", "click", submitDriveCallback);
+    onId("input-oauth-callback-url", "keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        submitDriveCallback();
+      }
     });
     onId("btn-oauth-complete", "click", completeOAuth);
     onId("input-oauth-code", "keydown", (e) => {

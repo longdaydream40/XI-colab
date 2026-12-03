@@ -185,6 +185,8 @@ public sealed class Loc : INotifyPropertyChanged
     public string OpenAuthPage => Pick("打开授权页面", "Open Auth Page");
     public string CheckAuth => Pick("检查进度", "Check Status");
     public string Cancel => Pick("取消", "Cancel");
+    public string PasteCallbackLabel => Pick("粘贴浏览器回调地址（若跳转 127.0.0.1 无法访问，直接复制地址栏完整链接）", "Paste browser callback URL (if 127.0.0.1 fails to load)");
+    public string SubmitCallback => Pick("提交回调", "Submit URL");
     public string PasteCodeLabel => Pick("粘贴页面显示的授权码", "Paste the authorization code");
     public string SubmitCode => Pick("提交", "Submit");
     public string SiteKeysTitle => Pick("模型站点密钥", "Model Site Keys");

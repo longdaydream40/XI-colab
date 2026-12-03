@@ -88,6 +88,10 @@ class LoginComplete(Strict):
     code: SecretStr = Field(min_length=8, max_length=4096)
 
 
+class LoginDriveCallback(Strict):
+    callback_url: SecretStr = Field(min_length=8, max_length=8192)
+
+
 class BodyLimit:
     def __init__(self, app):
         self.app = app
@@ -190,7 +194,7 @@ def create_api(controller, api_key):
 
     api = FastAPI(
         title="XIcolab Control API",
-        version="1.4.2",
+        version="1.4.3",
         lifespan=lifespan,
         docs_url=None,
         redoc_url=None,
@@ -328,6 +332,16 @@ def create_api(controller, api_key):
     @api.get("/v1/google/login/{login_id}", dependencies=auth)
     def login_progress(login_id: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{20,80}$")]):
         return controller.google.progress(login_id)
+
+    @api.post("/v1/google/login/{login_id}/drive-callback", dependencies=auth)
+    def login_drive_callback(
+        login_id: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{20,80}$")], req: LoginDriveCallback
+    ):
+        with controller.lock:
+            controller.require_inactive()
+        return controller.google.submit_drive_callback(
+            login_id, req.callback_url.get_secret_value()
+        )
 
     @api.post("/v1/google/login/{login_id}/complete", dependencies=auth)
     def login_complete(

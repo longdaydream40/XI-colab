@@ -371,5 +371,11 @@ AssertTrue(
 AssertTrue(
     PhaseHelpers.FriendlyError("drive_denied", "denied", enOverride: false).Contains("无权访问"),
     "drive_denied ZH message should explain permission issue");
+AssertTrue(
+    PhaseHelpers.FriendlyError("oauth_invalid_callback", "invalid", enOverride: false).Contains("回调地址"),
+    "oauth_invalid_callback ZH message should guide user to paste callback URL");
+AssertTrue(
+    !string.IsNullOrWhiteSpace(Loc.Current.PasteCallbackLabel) && !string.IsNullOrWhiteSpace(Loc.Current.SubmitCallback),
+    "Manual Drive callback localization strings should be populated");
 
 Console.WriteLine("XIcolab Windows desktop model, multi-session, smart download, plugin protocol, dual-mode, i18n and security guard tests PASSED.");

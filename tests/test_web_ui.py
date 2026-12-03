@@ -122,3 +122,15 @@ def test_static_assets_cache_headers_and_gzip_compression(tmp_path):
 
     cb = api.get("/google/callback?state=invalid")
     assert cb.headers["cache-control"] == "no-store"
+
+
+def test_web_ui_includes_manual_drive_callback_input(tmp_path):
+    ctl = Controller(Store(tmp_path / "state"), Accounts(), StubDrive(), StubColab(), StubBroker())
+    api = TestClient(create_api(ctl, TOKEN))
+    html = api.get("/").text
+    js = api.get("/web/app.js").text
+    assert 'id="oauth-drive-callback-wrap"' in html
+    assert 'id="input-oauth-callback-url"' in html
+    assert 'id="btn-oauth-drive-callback"' in html
+    assert "/drive-callback" in js
+    assert "oauth_invalid_callback" in js
